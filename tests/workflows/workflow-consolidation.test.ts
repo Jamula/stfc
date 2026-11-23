@@ -1104,16 +1104,31 @@ describe("workflow consolidation", () => {
     );
   });
 
-  it("requires a manual release request and validates it before publication", () => {
+  it("requires an owner-approved manual release and freezes the 0.1.0 baseline", () => {
     const release = workflows.find(({ file }) => file === "release.yml");
     assert.ok(release, "release.yml must exist");
     const triggers = (release.workflow.on ?? {}) as Record<string, unknown>;
     assert.deepEqual(Object.keys(triggers), ["workflow_dispatch"]);
     const dispatch = triggers.workflow_dispatch as {
-      inputs?: { version?: { required?: boolean; type?: string } };
+      inputs?: { version?: { required?: boolean; type?: string; description?: string } };
     };
     assert.equal(dispatch.inputs?.version?.required, true);
     assert.equal(dispatch.inputs?.version?.type, "string");
+    assert.match(dispatch.inputs?.version?.description ?? "", /owner-approved/i);
+
+    const root = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
+    const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as {
+      version: string;
+      packages: Record<string, { version: string }>;
+    };
+    const changelog = readFileSync("CHANGELOG.md", "utf8");
+    assert.equal(root.version, "0.1.0", "a later version needs a reviewed owner-approved release PR");
+    assert.equal(lock.version, root.version);
+    assert.equal(lock.packages[""]?.version, root.version);
+    assert.ok(
+      changelog.includes("## [0.1.0] - 2026-11-08"),
+      "the published product baseline must remain recorded in the changelog",
+    );
 
     const steps = release.workflow.jobs?.release?.steps ?? [];
     const gate = steps.findIndex((step) => step.name === "Verify release request");
