@@ -1,10 +1,12 @@
 name: Release
 
+# Publishing is an explicit owner-approved action, not a side effect of a
+# routine commit to main. Dispatch on reviewed main with the exact version.
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Exact version separately approved by the owner"
+        description: "Exact owner-approved version (e.g. 0.2.0); must match package.json"
         required: true
         type: string
 
