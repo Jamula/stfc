@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-01 | 04:02 | main | Daily Mission Key Drop, Automated Combat Protocol Chip, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-11-30 | 13:25 | main | Automated Combat Protocol Chip, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-11-30 | 03:06 | main | Automated Combat Protocol Chip, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-11-29 | 21:53 | main | 10 Min Free Chest, Daily Mission Key Drop |
