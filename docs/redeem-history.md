@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-04 | 09:54 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-03 | 19:05 | main | Daily Mission Key Drop, Voting Token, 3, 10 Min Free Chest, 7 Day Loyalty Chest, 8 Year Anniversary Pass Points, Officer Command Pass Points |
 | 2026-12-02 | 17:48 | main | Daily Mission Key Drop, Voting Token, Automated Combat Protocol Chip, 8 Year Anniversary Pass Points, 4 Hr Free Chest, Festive Calendar +2 days, 10 Min Free Chest, 2 |
 | 2026-12-01 | 22:30 | main | Automated Combat Protocol Chip, 10 Min Free Chest, Archive Data Shard |
