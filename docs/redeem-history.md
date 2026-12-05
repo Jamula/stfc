@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-05 | 01:22 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-04 | 18:39 | main | Daily Mission Key Drop, 4 Hr Free Chest, 4, 10 Min Free Chest, 8 Year Anniversary Pass Points, Officer Command Pass Points |
 | 2026-12-04 | 09:54 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-03 | 19:05 | main | Daily Mission Key Drop, Voting Token, 3, 10 Min Free Chest, 7 Day Loyalty Chest, 8 Year Anniversary Pass Points, Officer Command Pass Points |
