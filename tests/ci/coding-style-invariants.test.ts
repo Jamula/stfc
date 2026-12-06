@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { parse as parseYaml } from "yaml";
@@ -480,5 +481,140 @@ describe("coding style & repository manifest invariants", () => {
 
     const apiNodeVersion = readFileSync(path.join(REPO_ROOT, "api", ".nvmrc"), "utf8").trim();
     assert.equal(apiNodeVersion, "22", "Azure SWA managed Functions runtime stays pinned to Node 22");
+  });
+
+  it("allows only the intentional check-api-auth fixture triplet as byte-identical tracked blobs", () => {
+    const lsFiles = spawnSync("git", ["ls-files", "-z"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(lsFiles.error);
+    assert.equal(lsFiles.status, 0, `git ls-files failed: ${lsFiles.stderr}`);
+
+    const trackedPaths = lsFiles.stdout.split("\0").filter(Boolean);
+    const byHash = new Map<string, string[]>();
+    for (const relPath of trackedPaths) {
+      const hash = createHash("sha256")
+        .update(readFileSync(path.join(REPO_ROOT, relPath)))
+        .digest("hex");
+      const group = byHash.get(hash) ?? [];
+      group.push(relPath);
+      byHash.set(hash, group);
+    }
+
+    const duplicateGroups = [...byHash.values()]
+      .filter((group) => group.length > 1)
+      .map((group) => group.sort())
+      .sort((a, b) => a[0]!.localeCompare(b[0]!));
+
+    assert.deepEqual(
+      duplicateGroups,
+      [
+        [
+          "tests/ci/fixtures/badPosition/_lib/auth.ts",
+          "tests/ci/fixtures/good/_lib/auth.ts",
+          "tests/ci/fixtures/goodTryWrap/_lib/auth.ts",
+        ],
+      ],
+      "Unexpected byte-identical tracked files found; deduplicate or document an explicit allowance in docs/CODEBASE-HYGIENE-AUDIT.md",
+    );
+  });
+
+  it("executes scripts/check-artifact-hygiene.ts end-to-end against both real repository fixtures", () => {
+    const scanner = path.join(REPO_ROOT, "scripts", "check-artifact-hygiene.ts");
+    const cleanFixture = "tests/fixtures/artifact-hygiene/clean-spec.md";
+    const contaminatedFixture = "fixtures/artifact-hygiene/contaminated-spec.md";
+
+    const cleanRun = spawnSync(process.execPath, [scanner, cleanFixture], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(cleanRun.error);
+    assert.equal(
+      cleanRun.status,
+      0,
+      `clean fixture must pass artifact hygiene scan (stderr: ${cleanRun.stderr})`,
+    );
+
+    const contaminatedRun = spawnSync(process.execPath, [scanner, contaminatedFixture], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(contaminatedRun.error);
+    assert.equal(
+      contaminatedRun.status,
+      1,
+      "contaminated fixture must fail artifact hygiene scan with exit code 1",
+    );
+    const combinedOutput = `${contaminatedRun.stdout}\n${contaminatedRun.stderr}`;
+    for (const patternName of [
+      "JWT",
+      "BEARER_TOKEN",
+      "GITHUB_TOKEN",
+      "AWS_ACCESS_KEY",
+      "API_KEY",
+      "STFC_ACCOUNT_DATA",
+    ]) {
+      assert.match(
+        combinedOutput,
+        new RegExp(`\\b${patternName}\\b`),
+        `contaminated fixture must trigger ${patternName}`,
+      );
+    }
+  });
+
+  it("keeps scripts/discord-ops/set-discord-app-metadata.ts CLI-only with zero exports or ESM importers", () => {
+    const targetRel = "scripts/discord-ops/set-discord-app-metadata.ts";
+    const source = readFileSync(path.join(REPO_ROOT, targetRel), "utf8").replace(/\r\n/g, "\n");
+    assert.doesNotMatch(
+      source,
+      /^\s*export\s+/m,
+      `${targetRel} is CLI-only (FR-009) and must not export internal declarations`,
+    );
+
+    const lsFiles = spawnSync("git", ["ls-files", "-z"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(lsFiles.error);
+    assert.equal(lsFiles.status, 0, `git ls-files failed: ${lsFiles.stderr}`);
+
+    const importers: string[] = [];
+    for (const relPath of lsFiles.stdout.split("\0").filter(Boolean)) {
+      if (relPath === targetRel || !/\.(?:ts|tsx|js|jsx|mjs|mts)$/.test(relPath)) continue;
+      const content = readFileSync(path.join(REPO_ROOT, relPath), "utf8");
+      if (/(?:from|import\s*\()\s*["'][^"']*set-discord-app-metadata(?:\.ts|\.js)?["']/.test(content)) {
+        importers.push(relPath);
+      }
+    }
+    assert.deepEqual(
+      importers,
+      [],
+      `${targetRel} must not be imported via ESM (found: ${importers.join(", ")})`,
+    );
+  });
+
+  it("publishes docs/CODEBASE-HYGIENE-AUDIT.md linked from docs/ARCHITECTURE.md and keeps .squad/ absent", () => {
+    const auditDocPath = path.join(REPO_ROOT, "docs", "CODEBASE-HYGIENE-AUDIT.md");
+    assert.ok(existsSync(auditDocPath), "docs/CODEBASE-HYGIENE-AUDIT.md must exist");
+
+    const architecture = readFileSync(path.join(REPO_ROOT, "docs", "ARCHITECTURE.md"), "utf8");
+    assert.match(
+      architecture,
+      /docs\/CODEBASE-HYGIENE-AUDIT\.md/,
+      "docs/ARCHITECTURE.md must link to docs/CODEBASE-HYGIENE-AUDIT.md",
+    );
+
+    const squadFiles = spawnSync("git", ["ls-files", "-z", "--", ".squad"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(squadFiles.error);
+    assert.equal(squadFiles.status, 0, `git ls-files failed: ${squadFiles.stderr}`);
+    assert.deepEqual(
+      squadFiles.stdout.split("\0").filter(Boolean),
+      [],
+      "Retired .squad/ directory must not re-enter tracked files",
+    );
   });
 });
