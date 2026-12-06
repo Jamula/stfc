@@ -433,6 +433,45 @@ describe("crew optimizer", () => {
     );
   });
 
+  it("preserves boundary-score ties during dominance reduction when joined crew keys invert individual ID order", () => {
+    const tiedIds = Array.from({ length: 10 }, (_, i) => Array(i + 1).fill("a").join("-"));
+    const officers: Officer[] = [
+      officer("z", "captain", [], []),
+      ...tiedIds.map((id) => officer(id, "officer", ["hostile_crit"])),
+      officer("low-score-decoy", "officer", ["mining_rate"]),
+    ];
+    const database: OfficerDatabase = {
+      officers,
+      byId: new Map(officers.map((o) => [o.id, o])),
+      getOfficerById: (id) => {
+        const found = officers.find((o) => o.id === id);
+        if (!found) throw new Error(id);
+        return found;
+      },
+    };
+    const roster: Roster = {
+      account: "tie-boundary",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: officers.map((o) => ({ id: o.id, owned: true as const, level: 30, rank: 5, promotions: 4 })),
+    };
+
+    const result = optimizeCrew({
+      database,
+      roster,
+      task: {
+        id: "tie-boundary-task",
+        name: "Tie Boundary Task",
+        tag_weights: { hostile_crit: 5 },
+        synergy_bonus: 0,
+        slot_constraints: { captain: 1, bridge: 1, below_deck: 0 },
+      },
+      top: 1,
+    });
+
+    assert.equal(result.ranked_crews[0]?.crew.captain, "z");
+    assert.deepEqual(result.ranked_crews[0]?.crew.bridge, ["a-a-a-a-a-a-a-a-a-a"]);
+  });
+
   it("optimizes a realistic 220+ owned-officer roster within bounded latency across all tasks and below-deck slots", async () => {
     const database = await loadOfficerDatabase(path.join(process.cwd(), "data/crew/officers.json"));
     const tasks = await loadTaskDefinitions(path.join(process.cwd(), "data/crew/tasks"));

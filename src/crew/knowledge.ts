@@ -17,7 +17,7 @@ import { promises as fs } from "node:fs";
 import * as path from "node:path";
 
 /** Versioned chunker identity — bump when chunking semantics change so caches invalidate. */
-export const CHUNKER_VERSION = "v1";
+export const CHUNKER_VERSION = "v2";
 
 /** Default embedding dimensionality (MiniLM-L6-v2 produces 384-dim vectors). */
 export const EMBEDDING_DIM = 384;
@@ -194,13 +194,17 @@ export function chunkOfficers(source: string, content: string): KnowledgeChunk[]
       : "";
     const captain = renderAbility(entry.captain_maneuver);
     const officer = renderAbility(entry.officer_ability);
-    const text = [
+    const chunkLines = [
       `Officer ${name} (id: ${id})`,
       `Faction: ${faction}. Role: ${role}.`,
       `Synergy groups: ${groups || "none"}.`,
       `Captain maneuver: ${captain}`,
       `Officer ability: ${officer}`,
-    ].join("\n");
+    ];
+    if (entry.below_deck_ability && typeof entry.below_deck_ability === "object") {
+      chunkLines.push(`Below-deck ability: ${renderAbility(entry.below_deck_ability)}`);
+    }
+    const text = chunkLines.join("\n");
 
     const startLine = idLineFor.get(id) ?? 1;
     // End line: scan forward until we find the matching brace at depth zero.

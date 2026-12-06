@@ -33,17 +33,19 @@ const SpocksClubOfficerCollectionSchema = z.union([
 ]);
 
 const SpocksClubPayloadSchema = z.union([
-  z.array(SpocksClubOfficerInputSchema),
+  z.array(SpocksClubOfficerInputSchema).transform((collection) => ({ collection })),
   z
     .object({
       officers: SpocksClubOfficerCollectionSchema,
     })
-    .passthrough(),
+    .passthrough()
+    .transform((payload) => ({ collection: payload.officers })),
   z
     .object({
       roster: SpocksClubOfficerCollectionSchema,
     })
-    .passthrough(),
+    .passthrough()
+    .transform((payload) => ({ collection: payload.roster })),
   z
     .object({
       data: z
@@ -52,7 +54,8 @@ const SpocksClubPayloadSchema = z.union([
         })
         .passthrough(),
     })
-    .passthrough(),
+    .passthrough()
+    .transform((payload) => ({ collection: payload.data.officers })),
 ]);
 
 export interface SpocksClubExportOfficer {
@@ -130,17 +133,7 @@ function normalizeCollection(
 function extractRawOfficers(
   data: z.infer<typeof SpocksClubPayloadSchema>,
 ): Array<SpocksClubOfficerInput & { _mapKey?: string }> {
-  if (Array.isArray(data)) return data;
-  if ("officers" in data && data.officers !== undefined) {
-    return normalizeCollection(data.officers as SpocksClubOfficerCollection);
-  }
-  if ("roster" in data && data.roster !== undefined) {
-    return normalizeCollection(data.roster as SpocksClubOfficerCollection);
-  }
-  if ("data" in data && data.data && typeof data.data === "object" && "officers" in data.data) {
-    return normalizeCollection((data.data as { officers: SpocksClubOfficerCollection }).officers);
-  }
-  return [];
+  return normalizeCollection(data.collection);
 }
 
 function toTrimmedKey(value: string | number | undefined): string | undefined {
@@ -186,8 +179,8 @@ export function importSpocksClubRoster(args: {
       toTrimmedKey(item.id),
       toTrimmedKey(item.officerId),
       toTrimmedKey(item.officer_id),
-      displayName,
       toTrimmedKey(item._mapKey),
+      displayName,
     ].filter((value): value is string => Boolean(value));
     if (candidateKeys.length === 0) {
       if (!seenUnmatched.has("(unnamed-entry)")) {

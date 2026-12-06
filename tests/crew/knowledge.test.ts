@@ -114,7 +114,7 @@ describe("crew knowledge — chunking", () => {
     }
   });
 
-  it("emits one chunk per officer with id-anchored line numbers", () => {
+  it("emits one chunk per officer with id-anchored line numbers and renders below_deck_ability when present", () => {
     const inputs = syntheticInputs();
     const chunks = chunkOfficers(inputs.officers.source, inputs.officers.content);
     assert.equal(chunks.length, 2);
@@ -122,7 +122,33 @@ describe("crew knowledge — chunking", () => {
     assert.ok(alpha, "expected alpha chunk");
     assert.match(alpha!.text, /Faction: federation/);
     assert.match(alpha!.text, /Synergy groups: alpha_crew/);
+    assert.doesNotMatch(alpha!.text, /Below-deck ability:/);
     assert.ok(alpha!.startLine >= 1 && alpha!.endLine >= alpha!.startLine);
+
+    const withBelowDeck = chunkOfficers(
+      "data/with-bd.json",
+      JSON.stringify(
+        [
+          {
+            id: "belanna-torres",
+            name: "B'Elanna Torres",
+            faction: "federation",
+            synergy_groups: ["voyager_engineering"],
+            bda_role: "officer",
+            captain_maneuver: { text: "Boosts armada damage.", tags: ["armada_damage"] },
+            officer_ability: { text: "Increases armada damage.", tags: ["armada_damage"] },
+            below_deck_ability: { text: "Boosts below-deck hostile crit.", tags: ["hostile_crit"] },
+          },
+        ],
+        null,
+        2,
+      ),
+    );
+    assert.equal(withBelowDeck.length, 1);
+    assert.match(
+      withBelowDeck[0]!.text,
+      /Below-deck ability: Boosts below-deck hostile crit\. \(tags: hostile_crit\)/,
+    );
   });
 
   it("emits a single full-file chunk per task yaml", () => {

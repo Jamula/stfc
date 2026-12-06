@@ -285,6 +285,54 @@ describe("spocksClub — JSON roster import/export compatibility (#472)", () => 
     );
   });
 
+  it("ignores invalid passthrough officers field when roster or data.officers validates, and prioritizes map keys over display names", async () => {
+    const db = await loadOfficerDatabase();
+    const fixedNow = new Date("2026-12-06T00:00:00.000Z");
+
+    const nullOfficersWithRoster = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: null,
+        roster: [{ id: "spock", owned: true, level: 20, rank: 3 }],
+      }),
+      account: "fallback-roster",
+      database: db,
+      now: fixedNow,
+    });
+    assert.deepEqual(nullOfficersWithRoster.roster.officers, [
+      { id: "spock", owned: true, level: 20, rank: 3, promotions: 2 },
+    ]);
+
+    const invalidOfficersWithData = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: "not-a-collection",
+        data: { officers: [{ id: "kirk", owned: true, level: 30, tier: 4 }] },
+      }),
+      account: "fallback-data",
+      database: db,
+      now: fixedNow,
+    });
+    assert.deepEqual(invalidOfficersWithData.roster.officers, [
+      { id: "kirk", owned: true, level: 30, rank: 4, promotions: 3 },
+    ]);
+
+    const mapKeyPrecedence = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: {
+          "snw-spock": { name: "Spock", owned: true, level: 20, rank: 3 },
+          "12345": { name: "Spock", owned: true, level: 15, rank: 2 },
+        },
+      }),
+      account: "variant-map",
+      database: db,
+      now: fixedNow,
+    });
+    assert.equal(mapKeyPrecedence.unmatchedOfficers.length, 0);
+    assert.deepEqual(mapKeyPrecedence.roster.officers, [
+      { id: "snw-spock", owned: true, level: 20, rank: 3, promotions: 2 },
+      { id: "spock", owned: true, level: 15, rank: 2, promotions: 1 },
+    ]);
+  });
+
   it("round-trips a 220+ officer spocks.club export cleanly across the full dataset", async () => {
     const db = await loadOfficerDatabase();
     const fixedNow = new Date("2026-12-06T00:00:00.000Z");

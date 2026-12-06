@@ -300,9 +300,17 @@ function reducePoolByDominance(
       if (byId !== 0) return byId;
       return b.level - a.level;
     });
-    const limit = Math.min(list.length, perBucketLimit);
-    for (let i = 0; i < limit; i++) {
-      kept.push(list[i]!);
+    if (list.length <= perBucketLimit) {
+      for (const node of list) kept.push(node);
+      continue;
+    }
+    // Only prune candidates strictly below the boundary score; equal-score ties
+    // must be preserved because tieBreakerKey orders joined crew keys (`a+z` vs
+    // `a-a+z`), which can invert individual ID order.
+    const boundaryScore = scoreOf(list[perBucketLimit - 1]!);
+    for (const node of list) {
+      if (scoreOf(node) < boundaryScore) break;
+      kept.push(node);
     }
   }
 
