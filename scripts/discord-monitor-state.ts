@@ -6,7 +6,7 @@ import process from "node:process";
 import { pathToFileURL } from "node:url";
 import { mergePromoCodeFiles } from "./merge-promo-codes.ts";
 
-export const DISCORD_MONITOR_STATE_FILES: readonly string[] = [
+const DISCORD_MONITOR_STATE_FILES: readonly string[] = [
   "data/discord/cursors.json",
   "data/discord/command-acks.json",
   "data/discord/candidates.jsonl",
@@ -14,11 +14,11 @@ export const DISCORD_MONITOR_STATE_FILES: readonly string[] = [
   "data/discord/cooldowns.json",
 ];
 
-export const DISCORD_MONITOR_STATE_DIRECTORIES: readonly string[] = [
+const DISCORD_MONITOR_STATE_DIRECTORIES: readonly string[] = [
   "data/digests",
 ];
 
-export const DISCORD_MONITOR_PROMO_CODES = "promo-codes.txt";
+const DISCORD_MONITOR_PROMO_CODES = "promo-codes.txt";
 const DISCORD_MONITOR_DEAD_CODES = "data/promo-code-dead.json";
 const DISCORD_MONITOR_ALLOWLIST = "config/discord-allowlist.json";
 
