@@ -20,6 +20,7 @@ on:
       - 'SECURITY.md'
       - 'CONTRIBUTING.md'
       - 'CHANGELOG.md'
+      - 'THIRD_PARTY_NOTICES.md'
       - 'config/**'
       - '.github/**'
       - 'data/digests/**'
@@ -86,7 +87,7 @@ jobs:
           FILES=()
           for file in "${CANDIDATES[@]}"; do
             case "$file" in
-              README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|\
+              README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|THIRD_PARTY_NOTICES.md|\
               specs/*|plans/*|tasks/*|docs/*|config/*|.github/*|data/digests/*|data/discord/*|\
               data/crew/roster/*|discord/*|\
               src/*|scripts/*|tests/*|api/*|web/*|worker/*|shared/*)

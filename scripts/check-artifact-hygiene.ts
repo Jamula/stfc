@@ -51,6 +51,7 @@ const WATCHED_ROOT_FILES = new Set([
   "CHANGELOG.md",
   "SECURITY.md",
   "CONTRIBUTING.md",
+  "THIRD_PARTY_NOTICES.md",
 ]);
 
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;

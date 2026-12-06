@@ -17,7 +17,7 @@ still lead readers to the original source.
 | **Author(s) / contributors** | Previously recorded attribution: JulesVern; Quasel; BlueMandalorian; STFC Officer Tool Discord `#data-collection` community ([invite](https://discord.gg/BRhru6Vcnj)). This is attribution metadata, not confirmation of ownership or permission. |
 | **Captured on** | Not applicable — source links only. Previous snapshots were recorded as captured on 2026-11-02 (UTC) and removed from the current tree on 2026-11-14 (UTC). |
 | **License / attribution requirements** | Redistribution permission has not been established. Public availability, attribution, read-only access, and an instruction to make a copy of a calculator do not establish permission to redistribute the workbook. Consult the original source and its contributors for applicable terms. |
-| **Refresh strategy** | Check the original workbook for current tabs and content; manually update source links only. The former `node scripts/fetch-community-sheet.mjs` command is disabled and exits with an error before fetching or writing. |
+| **Refresh strategy** | Check the original workbook for current tabs and content; manually update source links only. The retired `node scripts/fetch-community-sheet.ts` guard (formerly `scripts/fetch-community-sheet.mjs`) is disabled and exits with an error before fetching or writing. |
 
 ## Original tabs
 
@@ -65,9 +65,12 @@ and refresh instructions; it does not ingest this directory.
 
 ## Rights and history remain unresolved
 
-This replacement implements the user's selected path for
-[issue #402](https://github.com/Jamula/stfc/issues/402). It does not establish
-code ownership, change `LICENSE`, certify other third-party material, or
-authorize publication. Previous mirrors remain in Git history; history
-acceptance and any separately authorized remediation require a rights-holder
-decision. No history was rewritten. Issue #402 remains open as a release gate.
+This replacement implements the link-only path for
+[issue #402](https://github.com/Jamula/stfc/issues/402). It does not certify
+other third-party material or resolve historical rights (see
+[`NOTICE`](../../../NOTICE) and
+[`THIRD_PARTY_NOTICES.md`](../../../THIRD_PARTY_NOTICES.md) for the current
+`LICENSE` scope and full provenance inventory).
+Previous mirrors remain in Git history; history acceptance and any separately
+authorized remediation require a rights-holder decision. No history was
+rewritten. Issue #402 remains open as a release gate.

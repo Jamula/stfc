@@ -564,6 +564,15 @@ describe("workflow consolidation", () => {
       "the workflow must retain its tracked-path checks",
     );
     assert.ok(
+      steps.some(
+        (step) =>
+          step.run?.includes("LICENSE") &&
+          step.run?.includes("NOTICE") &&
+          step.run?.includes("THIRD_PARTY_NOTICES.md"),
+      ),
+      "protected-paths must guard LICENSE, NOTICE, and THIRD_PARTY_NOTICES.md",
+    );
+    assert.ok(
       !steps.some((step) => step.uses?.startsWith("actions/setup-node@")),
       "the shell-only workflow must not spend time setting up Node",
     );
@@ -807,6 +816,10 @@ describe("workflow consolidation", () => {
     assert.ok(paths.includes("README.md"), "root README changes must trigger the scan");
     assert.ok(paths.includes("SECURITY.md"), "security policy changes must trigger the scan");
     assert.ok(paths.includes("CONTRIBUTING.md"), "contribution guidance changes must trigger the scan");
+    assert.ok(
+      paths.includes("THIRD_PARTY_NOTICES.md"),
+      "third-party notices changes must trigger the scan",
+    );
     for (const directory of ["src", "scripts", "tests", "api", "web", "worker", "shared"]) {
       assert.ok(paths.includes(`${directory}/**`), `${directory} changes must trigger the scan`);
     }

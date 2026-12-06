@@ -94,6 +94,7 @@ import "./skills/swaConfig.test.ts";
 import "./web/shell.test.ts";
 import "./ci/check-bundle-budget.test.ts";
 import "./ci/coding-style-invariants.test.ts";
+import "./ci/license-provenance-invariants.test.ts";
 import "./api/auth.test.ts";
 import "./api/entrypoint.test.ts";
 import "./api/token-accounts.test.ts";
