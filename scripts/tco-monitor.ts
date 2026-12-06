@@ -69,13 +69,17 @@ export interface TcoAlertEvaluation {
 }
 
 const AUTH_HEADER_RE =
-  /(authorization\s*["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
+  /(authorization["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const CLOUDFLARE_R2_ENDPOINT_RE =
+  /(https?:\/\/)[A-Za-z0-9-]+(\.(?:[A-Za-z0-9-]+\.)?r2\.cloudflarestorage\.com\b)/gi;
 const NAMED_ID_RE =
-  /((?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9._-]{4,})/gi;
-const STORAGE_KEY_RE = /((?:AccountKey|SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
+  /(\b(?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[A-Za-z0-9._-]+)/gi;
+const SECRET_FIELD_RE =
+  /(\b(?:AccountKey|CLOUDFLARE_API_TOKEN|CLOUDFLARE_R2_ACCESS_KEY_ID|CLOUDFLARE_R2_SECRET_ACCESS_KEY|PWA_TOKEN_API_KEY|PWA_BROWSER_KEY|STFC_PWA_BACKEND_KEY|PWA_GITHUB_DISPATCH_TOKEN|GH_DISPATCH_TOKEN|DISCORD_BOT_TOKEN|AZURE_STATIC_WEB_APPS_API_TOKEN|AUTO_MERGE_APP_PRIVATE_KEY|GITHUB_OAUTH_CLIENT_SECRET|STFC_ACCOUNTS|STFC_PASSWORD|STFC_REFRESH_PAT|STFC_ACCOUNT_REFRESH_[A-Z0-9]+|(?:access|refresh|id|session|player)_?token|api[_-]?key|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[^;\s&'",})`]+)/gi;
+const STORAGE_SAS_RE = /(\b(?:SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
 export function redactTcoText(input: string): string {
@@ -84,8 +88,10 @@ export function redactTcoText(input: string): string {
     .replace(JWT_RE, "[REDACTED-JWT]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED-TOKEN]")
     .replace(AZURE_SUBSCRIPTION_PATH_RE, "$1[REDACTED-SUBSCRIPTION]")
+    .replace(CLOUDFLARE_R2_ENDPOINT_RE, "$1[REDACTED-ACCOUNT-ID]$2")
     .replace(NAMED_ID_RE, "$1[REDACTED]")
-    .replace(STORAGE_KEY_RE, "$1[REDACTED]")
+    .replace(SECRET_FIELD_RE, "$1[REDACTED]")
+    .replace(STORAGE_SAS_RE, "$1[REDACTED]")
     .replace(EMAIL_RE, "[REDACTED-EMAIL]");
 }
 

@@ -132,6 +132,10 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     const fakeOpaqueUnquoted = ["opaque", "Unquoted", "SecretValue321098"].join("");
     const fakeGhPat = ["ghp", "_", "A".repeat(36)].join("");
     const fakeAccountKey = ["AccountKey", "=", "SuperSecretStorageKeyBase64Value=="].join("");
+    const fakeJsonAccountKey = ["JsonStorageKey", "Base64Secret99=="].join("");
+    const fakeCfToken = ["cfOpaqueApiToken", "Value987654321"].join("");
+    const fakePwaKey = ["pwaOpaqueTokenApiKey", "Value123456789"].join("");
+    const fakeR2AccountId = ["f0e1d2c3b4a5", "968778695a4b3c2d1e0f"].join("");
     const fakeCfAccount = ["cloudflare_account_id", "=", "a1b2c3d4e5f678901234567890abcdef"].join("");
     const fakeEmail = ["operator", "@", "example.com"].join("");
     const fakeGameDetails = [
@@ -139,6 +143,7 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       `"alliance_${"id"}": 54321`,
       `"bal${"ance"}": 123456`,
     ].join(", ");
+    const fakeShortGameDetails = `{"bal${"ance"}":123, 'account_${"id"}':'7654321'}`;
 
     const snapshot = makeHealthySnapshot({
       notes: [
@@ -147,10 +152,14 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `Header Authorization: 'Bearer ${fakeOpaqueSingle}', status=ok`,
         `Header "authorization": "Bearer ${fakeOpaqueDouble}", status=ok`,
         `Header Authorization: Bearer ${fakeOpaqueUnquoted} status=ok`,
+        `Env CLOUDFLARE_API_TOKEN=${fakeCfToken} PWA_TOKEN_API_KEY='${fakePwaKey}'`,
+        `Json {"AccountKey":"${fakeJsonAccountKey}"}`,
+        `R2 endpoint https://${fakeR2AccountId}.r2.cloudflarestorage.com/stfc-game-state/2026-12-06/shot.png`,
         `Standalone token ${fakeJwt}`,
         `Token ${fakeGhPat} and ${fakeAccountKey}`,
         `${fakeCfAccount} contact ${fakeEmail}`,
         `Private game payload {${fakeGameDetails}}`,
+        `Short/single-quoted payload ${fakeShortGameDetails}`,
         "Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
       ],
     });
@@ -164,12 +173,18 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       fakeOpaqueDouble,
       fakeOpaqueUnquoted,
       fakeGhPat,
+      fakeCfToken,
+      fakePwaKey,
+      fakeJsonAccountKey,
+      fakeR2AccountId,
       "SuperSecretStorageKeyBase64Value==",
       "a1b2c3d4e5f678901234567890abcdef",
       fakeEmail,
       "987654321",
+      "7654321",
       "54321",
       "123456",
+      ":123",
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -178,6 +193,7 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     }
 
     assert.match(summary, /\[REDACTED-SUBSCRIPTION\]/);
+    assert.match(summary, /\[REDACTED-ACCOUNT-ID\]/);
     assert.match(summary, /\[REDACTED-JWT\]/);
     assert.match(summary, /\[REDACTED-TOKEN\]/);
     assert.match(summary, /\[REDACTED-EMAIL\]/);
@@ -186,6 +202,20 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.ok(summaryLines.includes("- Header Authorization: [REDACTED], status=ok"));
     assert.ok(summaryLines.includes('- Header "authorization": [REDACTED], status=ok'));
     assert.ok(summaryLines.includes("- Header Authorization: [REDACTED] status=ok"));
+    assert.ok(
+      summaryLines.includes("- Env CLOUDFLARE_API_TOKEN=[REDACTED] PWA_TOKEN_API_KEY=[REDACTED]"),
+    );
+    assert.ok(summaryLines.includes('- Json {"AccountKey":[REDACTED]}'));
+    assert.ok(
+      summaryLines.includes(
+        "- R2 endpoint https://[REDACTED-ACCOUNT-ID].r2.cloudflarestorage.com/stfc-game-state/2026-12-06/shot.png",
+      ),
+    );
+    assert.ok(
+      summaryLines.includes(
+        `- Short/single-quoted payload {"bal${"ance"}":[REDACTED], 'account_${"id"}':[REDACTED]}`,
+      ),
+    );
     assert.ok(
       summaryLines.includes(
         "- Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
