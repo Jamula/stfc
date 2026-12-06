@@ -228,7 +228,7 @@ export async function runGetSystemHealth(
     deps.dataSource.readTextFile("data/discord/cursors.json", "automation-state"),
     deps.dataSource.listDirectory("data/digests", "automation-state"),
     deps.dataSource.listWorkflowRuns("discord-monitor", 5),
-    deps.dataSource.listWorkflowRuns("swa-deploy", 5),
+    deps.dataSource.listWorkflowRuns("swa-deploy", 20),
     deps.dataSource.listWorkflowRuns("refresh-token", 5),
   ]);
 
@@ -250,12 +250,26 @@ export async function runGetSystemHealth(
       : null;
   const latestRedeemRun = redeemRuns.runs[0];
   const latestHistoryTs = parsedHistory?.rows[0]?.timestampUtc ?? null;
-  const redeemObservedAt = latestTimestamp([
+  const redeemRunObservedAt = latestTimestamp([
     latestRedeemRun?.finishedAt,
     latestRedeemRun?.createdAt,
-    latestHistoryTs,
   ]);
-  const redeemAgeSec = computeAgeSeconds(redeemObservedAt, nowMs);
+  const redeemRunAgeSec = computeAgeSeconds(redeemRunObservedAt, nowMs);
+  const historyAgeSec = computeAgeSeconds(latestHistoryTs, nowMs);
+  // Keep workflow evidence age separate from history row age so a recent
+  // history entry cannot make an old workflow snapshot appear fresh.
+  const redeemObservedAt = redeemRunObservedAt ?? latestHistoryTs;
+  const redeemAgeSec = redeemRunObservedAt !== null ? redeemRunAgeSec : historyAgeSec;
+
+  const hasExplicitCleanRedeemOutcome =
+    latestRedeemRun !== undefined &&
+    latestRedeemRun.conclusion === "success" &&
+    latestRedeemRun.businessResult !== null &&
+    latestRedeemRun.businessResult.infra_errors.length === 0 &&
+    degradedStateFile.status === "available" &&
+    degradedSummary !== null &&
+    degradedSummary.valid &&
+    degradedSummary.degradedGiftCount === 0;
 
   let redeemStatus: HealthStatus;
   let redeemSummary: string;
@@ -280,12 +294,20 @@ export async function runGetSystemHealth(
     redeemSummary = parsedHistory?.isSeedFile
       ? "Only the frozen main seed redeem-history file is present and no live redeem run telemetry is available."
       : "No timestamped redeem workflow run or claim history evidence is available.";
-  } else if (redeemAgeSec !== null && redeemAgeSec > thresholdsSec.redeem) {
+  } else if (redeemRunAgeSec !== null && redeemRunAgeSec > thresholdsSec.redeem) {
     redeemStatus = "stale";
-    redeemSummary = `Latest redeem signal is stale (${Math.round(redeemAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.redeem / 3600)}h).`;
-  } else if (latestRedeemRun && latestRedeemRun.conclusion === "success") {
+    redeemSummary = `Latest redeem workflow run is stale (${Math.round(redeemRunAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.redeem / 3600)}h).`;
+  } else if (redeemRunAgeSec === null && historyAgeSec !== null && historyAgeSec > thresholdsSec.redeem) {
+    redeemStatus = "stale";
+    redeemSummary = `Latest redeem history entry is stale (${Math.round(historyAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.redeem / 3600)}h).`;
+  } else if (hasExplicitCleanRedeemOutcome) {
     redeemStatus = "healthy";
-    redeemSummary = "Latest redeem workflow run succeeded within freshness threshold with no degraded gifts.";
+    redeemSummary =
+      "Latest redeem workflow run succeeded within freshness threshold with explicit clean outcome telemetry and no degraded gifts.";
+  } else if (latestRedeemRun && latestRedeemRun.conclusion === "success") {
+    redeemStatus = "unknown";
+    redeemSummary =
+      "Latest redeem workflow run concluded success, but explicit clean per-account outcome telemetry or degraded-gift state is unavailable (exit 0 permits degraded accounts).";
   } else {
     redeemStatus = "unknown";
     redeemSummary =
@@ -308,12 +330,14 @@ export async function runGetSystemHealth(
     signals: includeDetails
       ? {
           historyRowsObserved: parsedHistory?.rows.length ?? 0,
+          latestHistoryTimestamp: latestHistoryTs,
           isSeedHistory: parsedHistory?.isSeedFile ?? false,
           degradedAccountCount: degradedSummary?.degradedAccountCount ?? null,
           degradedGiftCount: degradedSummary?.degradedGiftCount ?? null,
           activeBackoffCount: degradedSummary?.activeBackoffCount ?? null,
           latestRunConclusion: latestRedeemRun?.conclusion ?? null,
           latestRunStatus: latestRedeemRun?.status ?? null,
+          hasExplicitCleanOutcome: hasExplicitCleanRedeemOutcome,
         }
       : {},
   };
@@ -375,14 +399,23 @@ export async function runGetSystemHealth(
   }
 
   const latestDiscordRun = discordRuns.runs[0];
-  const discordObservedAt = latestTimestamp([
-    latestDiscordRun?.finishedAt,
-    latestDiscordRun?.createdAt,
+  const digestObservedAt = latestTimestamp([
     latestDigest?.health.finishedAt,
     latestDigest?.generatedAt,
+  ]);
+  const digestAgeSec = computeAgeSeconds(digestObservedAt, nowMs);
+  const nonDigestObservedAt = latestTimestamp([
+    latestDiscordRun?.finishedAt,
+    latestDiscordRun?.createdAt,
     latestCursorRunAt,
   ]);
-  const discordAgeSec = computeAgeSeconds(discordObservedAt, nowMs);
+  // Measure freshness against the digest that proves scan coverage when present,
+  // so newer cursor/workflow timestamps cannot mask an old digest scan.
+  const discordObservedAt = digestObservedAt ?? nonDigestObservedAt;
+  const discordAgeSec =
+    digestObservedAt !== null
+      ? digestAgeSec
+      : computeAgeSeconds(nonDigestObservedAt, nowMs);
 
   // Only compute promo scan status from real digest evidence (or 0-channel allowlist);
   // never fabricate `promoChannelsRead: 0` when digests are missing/unavailable.
@@ -429,10 +462,13 @@ export async function runGetSystemHealth(
     discordStatus = "unknown";
     discordSummary =
       "Discord channels are configured, but no cursor, digest, or workflow run timestamp is available.";
-  } else if (discordAgeSec !== null && discordAgeSec > thresholdsSec.discord) {
+  } else if (digestAgeSec !== null && digestAgeSec > thresholdsSec.discord) {
+    discordStatus = "stale";
+    discordSummary = `Latest Discord scan digest is stale (${Math.round(digestAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.discord / 3600)}h).`;
+  } else if (digestAgeSec === null && discordAgeSec !== null && discordAgeSec > thresholdsSec.discord) {
     discordStatus = "stale";
     discordSummary = `Latest Discord monitor signal is stale (${Math.round(discordAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.discord / 3600)}h).`;
-  } else if (digestHasCompleteCoverage) {
+  } else if (digestHasCompleteCoverage && digestAgeSec !== null) {
     discordStatus = "healthy";
     discordSummary = scanStatusLine ?? "Discord monitor completed cleanly within freshness threshold.";
   } else if (latestDiscordRun && latestDiscordRun.conclusion === "success" && latestDigest === null) {
@@ -465,11 +501,19 @@ export async function runGetSystemHealth(
       : {},
   };
 
-  // ── 3. Dashboard / deployment subsystem ────────────────────────────────────
-  const latestDashboardRun = dashboardRuns.runs[0];
+  // ── 3. Dashboard / deployment subsystem (production deployments only) ──────
+  // `.github/workflows/swa-deploy.yml` runs production deploys on `push` to
+  // `main`; `pull_request` events deploy/tear down PR previews and must never
+  // degrade or refresh production dashboard health.
+  const isProductionDeployRun = (run: WorkflowRunSnapshot): boolean =>
+    run.trigger === "push" &&
+    (run.headBranch === undefined || run.headBranch === null || run.headBranch === "main");
+  const latestProductionRun = dashboardRuns.runs.find(isProductionDeployRun);
+  const latestPreviewRun = dashboardRuns.runs.find((run) => !isProductionDeployRun(run));
+
   const dashboardObservedAt = latestTimestamp([
-    latestDashboardRun?.finishedAt,
-    latestDashboardRun?.createdAt,
+    latestProductionRun?.finishedAt,
+    latestProductionRun?.createdAt,
   ]);
   const dashboardAgeSec = computeAgeSeconds(dashboardObservedAt, nowMs);
 
@@ -479,21 +523,35 @@ export async function runGetSystemHealth(
     dashboardStatus = "unknown";
     dashboardSummary =
       "Dashboard deployment telemetry is unavailable from the current read-only data source; status is unknown (not inferred healthy).";
-  } else if (!latestDashboardRun) {
+  } else if (!latestProductionRun) {
     dashboardStatus = "unknown";
-    dashboardSummary = "No swa-deploy workflow runs recorded.";
-  } else if (isRunFailed(latestDashboardRun)) {
+    dashboardSummary = latestPreviewRun
+      ? "Only pull-request preview/teardown swa-deploy runs were observed; no recent production push deployment to main was found."
+      : "No production swa-deploy workflow runs recorded.";
+  } else if (isRunFailed(latestProductionRun)) {
     dashboardStatus = "degraded";
-    dashboardSummary = `Latest dashboard deployment (swa-deploy) ended with conclusion "${latestDashboardRun.conclusion ?? "unknown"}".`;
+    dashboardSummary = `Latest production dashboard deployment (swa-deploy push to main) ended with conclusion "${latestProductionRun.conclusion ?? "unknown"}".`;
+  } else if (latestProductionRun.deployJobConclusion === "skipped") {
+    dashboardStatus = "skipped";
+    dashboardSummary =
+      "Latest production swa-deploy workflow ran with the deploy job skipped (AZURE_STATIC_WEB_APPS_API_TOKEN absent).";
   } else if (dashboardAgeSec !== null && dashboardAgeSec > thresholdsSec.dashboard) {
     dashboardStatus = "stale";
-    dashboardSummary = `Latest dashboard deployment record is older than ${Math.round(thresholdsSec.dashboard / 3600)}h threshold.`;
-  } else if (latestDashboardRun.conclusion === "success") {
+    dashboardSummary = `Latest production dashboard deployment record is older than ${Math.round(thresholdsSec.dashboard / 3600)}h threshold.`;
+  } else if (
+    latestProductionRun.conclusion === "success" &&
+    latestProductionRun.deployJobConclusion === "success"
+  ) {
     dashboardStatus = "healthy";
-    dashboardSummary = "Latest SWA dashboard deployment succeeded within threshold.";
+    dashboardSummary =
+      "Latest production SWA dashboard deployment (push to main, deploy job succeeded) completed within threshold.";
+  } else if (latestProductionRun.conclusion === "success") {
+    dashboardStatus = "unknown";
+    dashboardSummary =
+      "Latest production swa-deploy workflow concluded success, but deploy-job execution evidence is unavailable (swa-deploy.yml can succeed with the deploy job skipped when its token is absent).";
   } else {
     dashboardStatus = "unknown";
-    dashboardSummary = `Latest dashboard deployment status is "${latestDashboardRun.status}" (${latestDashboardRun.conclusion ?? "pending"}).`;
+    dashboardSummary = `Latest production dashboard deployment status is "${latestProductionRun.status}" (${latestProductionRun.conclusion ?? "pending"}).`;
   }
 
   const dashboard: SubsystemHealth = {
@@ -505,51 +563,40 @@ export async function runGetSystemHealth(
     provenance: [dashboardRuns.provenance],
     signals: includeDetails
       ? {
-          latestRunStatus: latestDashboardRun?.status ?? null,
-          latestRunConclusion: latestDashboardRun?.conclusion ?? null,
-          latestRunTrigger: latestDashboardRun?.trigger ?? null,
+          productionRunStatus: latestProductionRun?.status ?? null,
+          productionRunConclusion: latestProductionRun?.conclusion ?? null,
+          productionDeployJobConclusion: latestProductionRun?.deployJobConclusion ?? null,
+          productionRunTrigger: latestProductionRun?.trigger ?? null,
+          productionHeadBranch: latestProductionRun?.headBranch ?? null,
+          latestPreviewRunConclusion: latestPreviewRun?.conclusion ?? null,
+          latestPreviewRunObservedAt: latestTimestamp([
+            latestPreviewRun?.finishedAt,
+            latestPreviewRun?.createdAt,
+          ]),
         }
       : {},
   };
 
   // ── 4. Token-source subsystem (metadata-only, zero token access) ───────────
-  const latestRefreshRun = refreshRuns.runs[0];
-  const tokenObservedAt = latestTimestamp([
-    latestRefreshRun?.finishedAt,
-    latestRefreshRun?.createdAt,
+  // `.github/workflows/refresh-token.yml` is a one-time manual migration into
+  // private Azure Blob Storage; ongoing token updates happen in the PWA. Do not
+  // treat one-time migration runs as a recurring health check or mark them stale.
+  const latestMigrationRun = refreshRuns.runs[0];
+  const migrationObservedAt = latestTimestamp([
+    latestMigrationRun?.finishedAt,
+    latestMigrationRun?.createdAt,
   ]);
-  const tokenAgeSec = computeAgeSeconds(tokenObservedAt, nowMs);
-
-  let tokenStatus: HealthStatus;
-  let tokenSummary: string;
-  if (refreshRuns.status === "unavailable") {
-    tokenStatus = "unknown";
-    tokenSummary =
-      "Live token-source health telemetry is unavailable (MCP never reads private Azure Blob or bearer tokens directly; awaiting non-secret health signal from B01 #451).";
-    notes.push(
-      "Token-source health is reported as unknown because read-only MCP never accesses STFC_ACCOUNTS_FILE or raw JWTs.",
-    );
-  } else if (!latestRefreshRun) {
-    tokenStatus = "unknown";
-    tokenSummary = "No refresh-token run telemetry observed.";
-  } else if (isRunFailed(latestRefreshRun)) {
-    tokenStatus = "degraded";
-    tokenSummary = `Latest token-refresh check ended with conclusion "${latestRefreshRun.conclusion ?? "unknown"}".`;
-  } else if (tokenAgeSec !== null && tokenAgeSec > thresholdsSec.tokenSource) {
-    tokenStatus = "stale";
-    tokenSummary = `Latest token-source telemetry is stale (${Math.round(tokenAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.tokenSource / 3600)}h).`;
-  } else if (latestRefreshRun.conclusion === "success") {
-    tokenStatus = "healthy";
-    tokenSummary = "Latest token-source workflow check succeeded within freshness threshold.";
-  } else {
-    tokenStatus = "unknown";
-    tokenSummary = `Latest token-source workflow status is "${latestRefreshRun.status}".`;
-  }
+  const tokenStatus: HealthStatus = "unknown";
+  const tokenSummary =
+    "Live token-source health is unknown: no recurring non-secret health probe is configured yet (refresh-token.yml is a one-time Blob migration workflow, ongoing updates happen via the PWA, and MCP never accesses private Azure Blob tokens; awaiting B01 #451).";
+  notes.push(
+    "Token-source health remains unknown until a recurring non-secret health signal from #451 is available; read-only MCP never accesses STFC_ACCOUNTS_FILE or raw JWTs.",
+  );
 
   const tokenSource: SubsystemHealth = {
     status: tokenStatus,
-    observedAt: tokenObservedAt,
-    ageSeconds: tokenAgeSec,
+    observedAt: null,
+    ageSeconds: null,
     staleThresholdSeconds: thresholdsSec.tokenSource,
     summary: tokenSummary,
     provenance: [refreshRuns.provenance],
@@ -557,8 +604,9 @@ export async function runGetSystemHealth(
       ? {
           secretAccessAttempted: false,
           storageModel: "private-azure-blob-oidc",
-          latestRunStatus: latestRefreshRun?.status ?? null,
-          latestRunConclusion: latestRefreshRun?.conclusion ?? null,
+          recurringHealthSignalConfigured: false,
+          migrationWorkflowConclusion: latestMigrationRun?.conclusion ?? null,
+          migrationWorkflowObservedAt: migrationObservedAt,
         }
       : {},
   };

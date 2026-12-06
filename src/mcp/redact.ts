@@ -142,21 +142,36 @@ export interface BoundedSerializationResult {
 
 /**
  * Redact and serialize a structured tool payload, guaranteeing that the
- * UTF-8 JSON output never exceeds `maxBytes`. If the payload exceeds the cap
- * and has a list field (`entries` or `codes`), items are deterministically
- * trimmed from the tail and `truncated: true` is set.
+ * complete MCP JSON-RPC response (including BOTH escaped `content[0].text` and
+ * `structuredContent` plus JSON-RPC envelope overhead) never exceeds `maxBytes`.
+ * If the payload exceeds the cap and has a list field (`entries` or `codes`),
+ * items are deterministically trimmed from the tail and `truncated: true` is set.
  */
 export function serializeBoundedPayload(
   rawPayload: Record<string, unknown>,
   maxBytes: number = DEFAULT_MAX_PAYLOAD_BYTES,
+  envelopeOverheadBytes: number = 256,
 ): BoundedSerializationResult {
+  const measureTotalBytes = (candidate: Record<string, unknown>): { json: string; totalBytes: number } => {
+    const json = JSON.stringify(candidate);
+    const wrapped = JSON.stringify({
+      content: [{ type: "text", text: json }],
+      structuredContent: candidate,
+    });
+    return { json, totalBytes: Buffer.byteLength(wrapped, "utf8") + envelopeOverheadBytes };
+  };
+
   const redacted = redactMcpValue(rawPayload);
   let candidate: Record<string, unknown> = structuredClone(redacted);
-  let json = JSON.stringify(candidate);
-  let bytes = Buffer.byteLength(json, "utf8");
+  let measured = measureTotalBytes(candidate);
 
-  if (bytes <= maxBytes) {
-    return { json, bytes, truncated: Boolean(candidate.truncated), payload: candidate };
+  if (measured.totalBytes <= maxBytes) {
+    return {
+      json: measured.json,
+      bytes: measured.totalBytes,
+      truncated: Boolean(candidate.truncated),
+      payload: candidate,
+    };
   }
 
   // Progressively trim list-based responses (`entries` or `codes`).
@@ -169,7 +184,6 @@ export function serializeBoundedPayload(
   if (listKey !== null) {
     const items = [...(candidate[listKey] as unknown[])];
     while (items.length > 0) {
-      // Halve or step down deterministically for fast convergence.
       const nextLen = items.length > 8 ? Math.floor(items.length / 2) : items.length - 1;
       items.length = nextLen;
       candidate = {
@@ -179,10 +193,14 @@ export function serializeBoundedPayload(
         truncated: true,
         notes: appendTruncationNote(candidate.notes, maxBytes),
       };
-      json = JSON.stringify(candidate);
-      bytes = Buffer.byteLength(json, "utf8");
-      if (bytes <= maxBytes) {
-        return { json, bytes, truncated: true, payload: candidate };
+      measured = measureTotalBytes(candidate);
+      if (measured.totalBytes <= maxBytes) {
+        return {
+          json: measured.json,
+          bytes: measured.totalBytes,
+          truncated: true,
+          payload: candidate,
+        };
       }
     }
   }
@@ -195,9 +213,8 @@ export function serializeBoundedPayload(
     truncated: true,
     error: `Response exceeded max payload budget (${maxBytes} bytes) and was truncated.`,
   };
-  json = JSON.stringify(minimal);
-  bytes = Buffer.byteLength(json, "utf8");
-  return { json, bytes, truncated: true, payload: minimal };
+  measured = measureTotalBytes(minimal);
+  return { json: measured.json, bytes: measured.totalBytes, truncated: true, payload: minimal };
 }
 
 function appendTruncationNote(existing: unknown, maxBytes: number): string[] {

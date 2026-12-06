@@ -167,12 +167,24 @@ export class StfcCompanionMcpServer {
     const isNotification = rawMessage.id === undefined;
     const id = rawMessage.id ?? null;
 
+    const KNOWN_METHODS = new Set([
+      "initialize",
+      "notifications/initialized",
+      "notifications/cancelled",
+      "ping",
+      "tools/list",
+      "tools/call",
+    ]);
+    const safeMethodAction = KNOWN_METHODS.has(rawMessage.method)
+      ? `mcp:${rawMessage.method}`
+      : "mcp:unsupported_method";
+
     // Enforce rate limiting on every authenticated JSON-RPC call.
     const rateDecision: RateLimitDecision = this.rateLimiter.check(context.principal.principal);
     if (!rateDecision.allowed) {
       this.auditLogger.record({
         actor: context.principal.principal,
-        action: `mcp:${rawMessage.method}`,
+        action: safeMethodAction,
         result: "denied",
         latencyMs: Date.now() - startedMs,
         transport: context.transport,
@@ -291,7 +303,7 @@ export class StfcCompanionMcpServer {
         default: {
           this.auditLogger.record({
             actor: context.principal.principal,
-            action: `mcp:${rawMessage.method}`,
+            action: "mcp:unsupported_method",
             result: "denied",
             latencyMs: Date.now() - startedMs,
             transport: context.transport,
@@ -307,7 +319,7 @@ export class StfcCompanionMcpServer {
                   id,
                   error: {
                     code: JSON_RPC_ERRORS.METHOD_NOT_FOUND,
-                    message: `Unsupported MCP method "${redactMcpString(rawMessage.method)}". This server exposes read-only tools only.`,
+                    message: "Unsupported MCP method. This server exposes read-only tools only.",
                   },
                 },
               };
@@ -317,7 +329,7 @@ export class StfcCompanionMcpServer {
       if (err instanceof McpAuthError) {
         this.auditLogger.record({
           actor: context.principal.principal,
-          action: `mcp:${rawMessage.method}`,
+          action: safeMethodAction,
           result: "denied",
           latencyMs: Date.now() - startedMs,
           transport: context.transport,
@@ -344,7 +356,7 @@ export class StfcCompanionMcpServer {
 
       this.auditLogger.record({
         actor: context.principal.principal,
-        action: `mcp:${rawMessage.method}`,
+        action: safeMethodAction,
         result: "error",
         latencyMs: Date.now() - startedMs,
         transport: context.transport,

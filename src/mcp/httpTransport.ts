@@ -97,6 +97,23 @@ function sendJson(
   res.end(payload);
 }
 
+type RouteHandler = (req: IncomingMessage, res: ServerResponse) => void | Promise<void>;
+
+function handleHealthzRoute(req: IncomingMessage, res: ServerResponse): void {
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET") {
+    sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" }, { Allow: "GET" });
+    return;
+  }
+  // Unauthenticated liveness probe — returns static metadata ONLY, zero project data.
+  sendJson(res, 200, {
+    status: "ok",
+    server: MCP_SERVER_NAME,
+    version: MCP_SERVER_VERSION,
+    readOnly: true,
+  });
+}
+
 export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
   const auditLogger = opts.auditLogger ?? new McpAuditLogger();
   const maxRequestBytes = opts.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES;
@@ -104,31 +121,10 @@ export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
     ? new Set(opts.allowedOrigins.map((o) => o.trim()).filter(Boolean))
     : null;
 
-  return createServer(async (req, res) => {
+  const handleMcpRoute: RouteHandler = async (req, res) => {
     const startedMs = Date.now();
     const requestId = randomUUID();
-    const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
     const method = (req.method ?? "GET").toUpperCase();
-
-    // Unauthenticated liveness probe — returns static metadata ONLY, zero project data.
-    if (urlPath === "/healthz") {
-      if (method !== "GET") {
-        sendJson(res, 405, { error: "METHOD_NOT_ALLOWED" }, { Allow: "GET" });
-        return;
-      }
-      sendJson(res, 200, {
-        status: "ok",
-        server: MCP_SERVER_NAME,
-        version: MCP_SERVER_VERSION,
-        readOnly: true,
-      });
-      return;
-    }
-
-    if (urlPath !== "/mcp") {
-      sendJson(res, 404, { error: "NOT_FOUND" });
-      return;
-    }
 
     // Origin check when browser/connector origin allowlist is configured.
     const originHeader = req.headers.origin;
@@ -396,5 +392,20 @@ export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
     }
 
     sendJson(res, result.httpStatus, result.response, extraHeaders);
+  };
+
+  const routes = new Map<string, RouteHandler>([
+    ["/healthz", handleHealthzRoute],
+    ["/mcp", handleMcpRoute],
+  ]);
+
+  return createServer(async (req, res) => {
+    const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
+    const route = routes.get(urlPath);
+    if (!route) {
+      sendJson(res, 404, { error: "NOT_FOUND" });
+      return;
+    }
+    await route(req, res);
   });
 }

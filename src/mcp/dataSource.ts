@@ -51,6 +51,9 @@ export interface WorkflowRunSnapshot {
   startedAt: string | null;
   finishedAt: string | null;
   trigger: string;
+  headBranch?: string | null;
+  /** Optional explicit deploy job conclusion (e.g. `swa-deploy` `deploy` job). */
+  deployJobConclusion?: string | null;
   businessResult: RunResult["business_result"] | null;
   url?: string;
 }
@@ -128,6 +131,52 @@ function resolveInsideRoot(rootDir: string, relativePath: string): string {
   return resolvedTarget;
 }
 
+/**
+ * Verify that neither the target nor any intermediate directory component under
+ * `rootDir` is a symlink, and that the canonical realpath remains strictly
+ * inside the canonical root directory.
+ */
+async function assertNoSymlinkEscape(
+  rootDir: string,
+  relativePath: string,
+  expectedKind: "file" | "directory",
+): Promise<{ fullPath: string; stat: import("node:fs").Stats }> {
+  const resolvedRoot = path.resolve(rootDir);
+  const fullPath = resolveInsideRoot(resolvedRoot, relativePath);
+  const segments = relativePath.split("/").filter(Boolean);
+
+  let current = resolvedRoot;
+  let lastStat: import("node:fs").Stats | null = null;
+  for (const segment of segments) {
+    current = path.join(current, segment);
+    const lstat = await fs.lstat(current);
+    if (lstat.isSymbolicLink()) {
+      throw new PathNotAllowedError(`Symlink rejected on MCP read-only path: ${relativePath}`);
+    }
+    lastStat = lstat;
+  }
+
+  if (!lastStat) {
+    throw new PathNotAllowedError(`Invalid MCP read-only path: ${relativePath}`);
+  }
+  if (expectedKind === "file" && !lastStat.isFile()) {
+    throw new PathNotAllowedError(`Expected regular file on MCP read-only path: ${relativePath}`);
+  }
+  if (expectedKind === "directory" && !lastStat.isDirectory()) {
+    throw new PathNotAllowedError(`Expected directory on MCP read-only path: ${relativePath}`);
+  }
+
+  const [realRoot, realTarget] = await Promise.all([
+    fs.realpath(resolvedRoot),
+    fs.realpath(fullPath),
+  ]);
+  if (realTarget !== realRoot && !realTarget.startsWith(realRoot + path.sep)) {
+    throw new PathNotAllowedError("Canonical target path escaped allowed root directory.");
+  }
+
+  return { fullPath: realTarget, stat: lastStat };
+}
+
 // ── LocalFilesystemDataSource ────────────────────────────────────────────────
 
 export interface LocalDataSourceOptions {
@@ -167,14 +216,11 @@ export class LocalFilesystemDataSource implements McpDataSource {
   async readTextFile(relativePath: string, branchHint: RepoBranchHint): Promise<ReadFileOutcome> {
     const safePath = normalizeAndAssertAllowedPath(relativePath);
     const { root, ref } = this.rootFor(branchHint);
-    const fullPath = resolveInsideRoot(root, safePath);
     const url = githubBlobUrl(safePath, branchHint);
 
     try {
-      const [content, stat] = await Promise.all([
-        fs.readFile(fullPath, "utf8"),
-        fs.stat(fullPath),
-      ]);
+      const { fullPath, stat } = await assertNoSymlinkEscape(root, safePath, "file");
+      const content = await fs.readFile(fullPath, "utf8");
       const observedAt = Number.isFinite(stat.mtimeMs) ? new Date(stat.mtimeMs).toISOString() : null;
       return {
         status: "available",
@@ -190,6 +236,7 @@ export class LocalFilesystemDataSource implements McpDataSource {
         },
       };
     } catch (err) {
+      if (err instanceof PathNotAllowedError) throw err;
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ENOENT") {
         return {
@@ -229,13 +276,13 @@ export class LocalFilesystemDataSource implements McpDataSource {
   ): Promise<ListDirOutcome> {
     const safeDir = assertAllowedDir(relativeDir);
     const { root, ref } = this.rootFor(branchHint);
-    const fullDir = resolveInsideRoot(root, safeDir);
     const url = `${GITHUB_REPO_URL}/tree/${encodeURIComponent(branchHint)}/${safeDir}`;
 
     try {
+      const { fullPath: fullDir } = await assertNoSymlinkEscape(root, safeDir, "directory");
       const entries = await fs.readdir(fullDir, { withFileTypes: true });
       const files = entries
-        .filter((entry) => entry.isFile())
+        .filter((entry) => entry.isFile() && !entry.isSymbolicLink())
         .map((entry) => entry.name)
         .filter((name) =>
           safeDir === "data/digests"
@@ -256,6 +303,7 @@ export class LocalFilesystemDataSource implements McpDataSource {
         },
       };
     } catch (err) {
+      if (err instanceof PathNotAllowedError) throw err;
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "ENOENT") {
         return {
@@ -802,6 +850,7 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
           startedAt: typeof r.run_started_at === "string" ? r.run_started_at : null,
           finishedAt: typeof r.updated_at === "string" ? r.updated_at : null,
           trigger: typeof r.event === "string" ? r.event : "unknown",
+          headBranch: typeof r.head_branch === "string" ? r.head_branch : null,
           businessResult: null,
           url: typeof r.html_url === "string" ? r.html_url : webUrl,
         });

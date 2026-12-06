@@ -39,8 +39,8 @@ All data is read exclusively through `src/mcp/dataSource.ts` (`LocalFilesystemDa
 - **Owned sources**:
   - `redeem`: `docs/redeem-history.md` (`automation-state`), `data/redeem-degraded-state.json` (`automation-state`), `redeem.yml` workflow runs / `data/runs/*.json`
   - `discord`: `config/discord-allowlist.json` (`main`), `data/discord/cursors.json` (`automation-state`), newest `data/digests/YYYY-MM-DD.md` (`DIGEST_STATE_V1`), `discord-monitor.yml` workflow runs (reuses `formatPromoScanStatus` from `src/discord/scanStatus.ts` and Zod schemas from `src/discord/schemas.ts`)
-  - `dashboard`: `swa-deploy.yml` workflow runs
-  - `tokenSource`: `refresh-token.yml` workflow runs only (**never** accesses `STFC_ACCOUNTS_FILE`, Azure Blob Storage, `.env`, or raw JWTs; live token health remains `unknown` until non-secret health signals from `#451` exist)
+  - `dashboard`: `swa-deploy.yml` production deployment runs (`push` to `main` only; `pull_request` preview/teardown runs are surfaced separately in `signals` and never degrade or refresh production health)
+  - `tokenSource`: remains explicitly `unknown` until a recurring non-secret health signal from `#451` exists (`refresh-token.yml` is a one-time Blob migration workflow and ongoing updates happen in the PWA; MCP **never** accesses `STFC_ACCOUNTS_FILE`, Azure Blob Storage, `.env`, or raw JWTs)
 - **Input schema**:
   ```json
   {
@@ -199,11 +199,10 @@ STFC_MCP_PORT="8787" \
 npm run mcp:http
 ```
 
-**ChatGPT remote MCP connector setup** (once hosted behind TLS/HTTPS):
-1. Open ChatGPT Settings → Connectors / Developer Mode MCP Servers → Add Remote MCP Server.
-2. **Server URL**: `https://<deployed-host>/mcp` (Streamable HTTP transport).
-3. **Authentication**: Custom Header / Bearer Token → `Authorization: Bearer <REDACTED_MCP_TOKEN>`.
-4. Verify tool discovery lists **only** `get_system_health`, `get_redeem_codes`, and `get_redeem_history` marked read-only.
+**ChatGPT remote MCP connector compatibility (OAuth 2.1 pending)**:
+- OpenAI's documented ChatGPT custom MCP server setup (<https://developers.openai.com/api/docs/guides/custom-mcp-server>) supports **OAuth 2.1 (with PKCE)** or unauthenticated servers, and does **not** expose a static Custom Header / Bearer Token form in the ChatGPT UI.
+- Because this Phase-1 server fails closed and requires authenticated credentials (and must never run unauthenticated), **direct ChatGPT custom connector connectivity is pending an OAuth 2.1 authorization front-end** (e.g., an OAuth 2.1 broker in front of `POST /mcp` issuing scoped `mcp:read` access tokens verified by this server) before live ChatGPT verification can be marked complete.
+- Static Bearer token auth over Streamable HTTP (`POST /mcp`) is immediately usable by GitHub Copilot remote HTTP MCP clients, API/SDK MCP clients, and authenticated reverse proxies.
 
 **GitHub Copilot remote HTTP MCP config** (`.vscode/mcp.json` or Copilot CLI MCP config):
 

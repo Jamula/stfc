@@ -18,7 +18,29 @@ export interface McpAuditRecord extends AuditEvent {
 
 export type AuditSink = (event: McpAuditRecord) => void;
 
-const SAFE_ACTION_RE = /^[a-z0-9_:/.-]{1,64}$/i;
+const ALLOWED_AUDIT_ACTIONS: ReadonlySet<string> = new Set([
+  "mcp:initialize",
+  "mcp:notifications/initialized",
+  "mcp:notifications/cancelled",
+  "mcp:ping",
+  "mcp:tools/list",
+  "mcp:tools/call",
+  "mcp:unsupported_method",
+  "mcp:invalid_request",
+  "mcp:rate_limited",
+  "mcp:http_origin",
+  "mcp:http_auth",
+  "mcp:protocol_version",
+  "mcp:http_body",
+  "mcp:parse_error",
+  "mcp:batch_rejected",
+  "tool:get_system_health",
+  "tool:get_redeem_codes",
+  "tool:get_redeem_history",
+  "tool:invalid",
+  "tool:unknown",
+]);
+
 const SAFE_ACTOR_RE = /^[a-z0-9_.-]{1,64}$/i;
 const SAFE_ERROR_CODE_RE = /^[A-Z0-9_]{1,48}$/;
 
@@ -30,8 +52,7 @@ function sanitizeActor(actor: string | undefined | null): string {
 
 function sanitizeAction(action: string): string {
   const trimmed = action.trim();
-  if (!SAFE_ACTION_RE.test(trimmed)) return "mcp:unknown";
-  return trimmed;
+  return ALLOWED_AUDIT_ACTIONS.has(trimmed) ? trimmed : "mcp:unknown";
 }
 
 function sanitizeErrorCode(code: string | null | undefined): string | null {

@@ -212,6 +212,7 @@ function parseDeadCodeJson(raw: string): Map<string, DeadCodeRecord> | null {
 function parseCandidatesJsonl(raw: string): {
   latestByCode: Map<string, CandidateCode>;
   latestAttemptByCode: Map<string, CandidateCode>;
+  redeemedCodes: Set<string>;
   mentionCounts: Map<string, number>;
   firstSeenByCode: Map<string, string>;
   urlsByCode: Map<string, Set<string>>;
@@ -219,6 +220,7 @@ function parseCandidatesJsonl(raw: string): {
 } {
   const latestByCode = new Map<string, CandidateCode>();
   const latestAttemptByCode = new Map<string, CandidateCode>();
+  const redeemedCodes = new Set<string>();
   const mentionCounts = new Map<string, number>();
   const firstSeenByCode = new Map<string, string>();
   const urlsByCode = new Map<string, Set<string>>();
@@ -237,11 +239,15 @@ function parseCandidatesJsonl(raw: string): {
       const code = c.value.toUpperCase();
       latestByCode.set(code, c);
       if (isAttemptedCandidate(c)) {
-        // Preserve prior attempt/redemption records when later duplicate/already-known mentions arrive.
-        const prevAttempt = latestAttemptByCode.get(code);
-        if (!prevAttempt || prevAttempt.status !== "redeemed" || c.status === "redeemed") {
-          latestAttemptByCode.set(code, c);
-        }
+        // Track the newest attempted candidate record; trailing non-attempt
+        // duplicate/already-known lines never overwrite it.
+        latestAttemptByCode.set(code, c);
+      }
+      const redeemedOutcomes = c.perAccountOutcome.filter(
+        (o) => o.outcome === "REDEEMED" || o.outcome === "CODE_REDEEMED",
+      );
+      if (c.status === "redeemed" || redeemedOutcomes.length > 0) {
+        redeemedCodes.add(code);
       }
       mentionCounts.set(code, (mentionCounts.get(code) ?? 0) + 1);
       const prevFirst = firstSeenByCode.get(code);
@@ -256,7 +262,15 @@ function parseCandidatesJsonl(raw: string): {
       malformedLines += 1;
     }
   }
-  return { latestByCode, latestAttemptByCode, mentionCounts, firstSeenByCode, urlsByCode, malformedLines };
+  return {
+    latestByCode,
+    latestAttemptByCode,
+    redeemedCodes,
+    mentionCounts,
+    firstSeenByCode,
+    urlsByCode,
+    malformedLines,
+  };
 }
 
 function isAttemptedCandidate(c: CandidateCode): boolean {
@@ -357,10 +371,12 @@ export async function runGetRedeemCodes(
   }
 
   let deadMap = new Map<string, DeadCodeRecord>();
+  let deadParsedOk = false;
   if (deadFile.status === "available" && deadFile.content !== undefined) {
     const parsed = parseDeadCodeJson(deadFile.content);
     if (parsed) {
       deadMap = parsed;
+      deadParsedOk = true;
     } else {
       notes.push("data/promo-code-dead.json could not be parsed; dead-code status may be incomplete.");
     }
@@ -372,6 +388,7 @@ export async function runGetRedeemCodes(
       : {
           latestByCode: new Map<string, CandidateCode>(),
           latestAttemptByCode: new Map<string, CandidateCode>(),
+          redeemedCodes: new Set<string>(),
           mentionCounts: new Map<string, number>(),
           firstSeenByCode: new Map<string, string>(),
           urlsByCode: new Map<string, Set<string>>(),
@@ -384,13 +401,17 @@ export async function runGetRedeemCodes(
   }
 
   let cooldownMap: Record<string, CooldownEntry> = {};
+  let cooldownsParsedOk = false;
   if (cooldownsFile.status === "available" && cooldownsFile.content !== undefined) {
     try {
       const parsed = CooldownMapSchema.safeParse(JSON.parse(cooldownsFile.content));
       if (parsed.success) {
+        cooldownsParsedOk = true;
         for (const [k, v] of Object.entries(parsed.data)) {
           cooldownMap[k.toUpperCase()] = v;
         }
+      } else {
+        notes.push("data/discord/cooldowns.json failed schema validation.");
       }
     } catch {
       notes.push("data/discord/cooldowns.json could not be parsed.");
@@ -398,13 +419,17 @@ export async function runGetRedeemCodes(
   }
 
   let suppressionMap: Record<string, OperatorSuppressionRule> = {};
+  let suppressionParsedOk = false;
   if (suppressionFile.status === "available" && suppressionFile.content !== undefined) {
     try {
       const parsed = OperatorSuppressionMapSchema.safeParse(JSON.parse(suppressionFile.content));
       if (parsed.success) {
+        suppressionParsedOk = true;
         for (const [k, v] of Object.entries(parsed.data)) {
           suppressionMap[k.toUpperCase()] = v;
         }
+      } else {
+        notes.push("data/discord/suppression.json failed schema validation.");
       }
     } catch {
       notes.push("data/discord/suppression.json could not be parsed.");
@@ -413,6 +438,8 @@ export async function runGetRedeemCodes(
 
   // Read up to the 5 most recent daily digests for code provenance & outcomes.
   const digestObservations = new Map<string, DigestCodeObservation[]>();
+  let digestFilesParsed = 0;
+  let digestFilesUnavailable = 0;
   if (digestsDir.status === "available" && digestsDir.files.length > 0) {
     const recentFiles = digestsDir.files.slice(-5);
     const digestReads = await Promise.all(
@@ -422,9 +449,14 @@ export async function runGetRedeemCodes(
     );
     for (const read of digestReads) {
       provenance.push(read.provenance);
+      if (read.status === "unavailable") {
+        digestFilesUnavailable += 1;
+        continue;
+      }
       if (read.status !== "available" || !read.content) continue;
       const digest = parseDigestBlock(read.content);
       if (!digest) continue;
+      digestFilesParsed += 1;
       const pushObs = (codeRaw: string, obs: DigestCodeObservation) => {
         const code = codeRaw.trim().toUpperCase();
         const arr = digestObservations.get(code) ?? [];
@@ -476,16 +508,31 @@ export async function runGetRedeemCodes(
     }
   }
 
-  const allSourcesUnavailable =
-    promoFile.status === "unavailable" &&
-    deadFile.status === "unavailable" &&
-    candidatesFile.status === "unavailable";
-  const anySourceUnavailable =
-    promoFile.status === "unavailable" ||
-    deadFile.status === "unavailable" ||
-    candidatesFile.status === "unavailable";
+  // Track availability across ALL contributing sources (never discard valid digest/cooldown/suppression
+  // records just because one subset failed, and never report "available" when zero sources exist).
+  let availableSources = 0;
+  let unavailableSources = 0;
+  const countFileStatus = (status: "available" | "missing" | "unavailable", parsedOk: boolean = true) => {
+    if (status === "available") {
+      if (parsedOk) availableSources += 1;
+      else unavailableSources += 1;
+    } else if (status === "unavailable") {
+      unavailableSources += 1;
+    }
+  };
+  countFileStatus(promoFile.status, true);
+  countFileStatus(deadFile.status, deadFile.status !== "available" || deadParsedOk);
+  countFileStatus(candidatesFile.status, true);
+  countFileStatus(cooldownsFile.status, cooldownsFile.status !== "available" || cooldownsParsedOk);
+  countFileStatus(suppressionFile.status, suppressionFile.status !== "available" || suppressionParsedOk);
+  if (digestsDir.status === "unavailable") {
+    unavailableSources += 1;
+  } else if (digestsDir.status === "available") {
+    if (digestFilesParsed > 0) availableSources += 1;
+    if (digestFilesUnavailable > 0) unavailableSources += 1;
+  }
 
-  if (allSourcesUnavailable) {
+  if (availableSources === 0) {
     return {
       schemaVersion: MCP_SCHEMA_VERSION,
       generatedAt: nowDate.toISOString(),
@@ -498,9 +545,15 @@ export async function runGetRedeemCodes(
       truncated: false,
       codes: [],
       provenance,
-      notes: ["All promo-code data sources are currently unavailable."],
+      notes: [
+        unavailableSources > 0
+          ? "No promo-code data sources could be loaded (upstream or parse errors)."
+          : "No promo-code data sources were found in the configured data source.",
+      ],
     };
   }
+
+  const anySourceUnavailable = unavailableSources > 0;
 
   const allCodes = new Set<string>([
     ...promoMap.keys(),
@@ -521,7 +574,6 @@ export async function runGetRedeemCodes(
     const dead = deadMap.get(code);
     const candidate = candidateData.latestByCode.get(code);
     const attemptedCandidate = candidateData.latestAttemptByCode.get(code);
-    const effectiveCandidate = attemptedCandidate ?? candidate;
     const cooldown = cooldownMap[code];
     const suppression = suppressionMap[code];
     const digestObs = digestObservations.get(code) ?? [];
@@ -583,82 +635,260 @@ export async function runGetRedeemCodes(
     const inCooldown = Boolean(cooldown && Date.parse(cooldown.suppressedUntil) > nowDate.getTime());
 
     // Determine attempted vs redeemed vs dead truthfully (never infer from promo-codes.txt or dedup-only alreadyKnown).
-    const candidateOutcomes = effectiveCandidate?.perAccountOutcome ?? [];
-    const candidateRedeemed =
-      effectiveCandidate?.status === "redeemed" ||
-      candidateOutcomes.some((o) => o.outcome === "REDEEMED" || o.outcome === "CODE_REDEEMED");
+    const candidateRedeemed = candidateData.redeemedCodes.has(code);
     const digestRedeemed = digestObs.some((o) => o.bucket === "redeemed");
     const successfullyRedeemed = candidateRedeemed || digestRedeemed;
 
-    const candidateAttempted =
-      attemptedCandidate !== undefined && isAttemptedCandidate(attemptedCandidate);
-    const digestAttempted = digestObs.some(
-      (o) => o.bucket === "redeemed" || o.bucket === "failed",
-    );
-    const attempted = Boolean(dead || cooldown || candidateAttempted || digestAttempted);
+    // Collect every chronological attempt observation across sources so
+    // `lastKnownAttempt` and `lifecycleState` always reflect the newest actual
+    // evidence while `successfullyRedeemed` preserves historical redemption.
+    interface AttemptObservation {
+      outcome: string;
+      attemptedAt: string | null;
+      accountCount: number | null;
+      validationStatus: CodeValidationStatus;
+      isConfirmedDead: boolean;
+      isRedeemed: boolean;
+      /** Higher tie-break priority when timestamps are identical (dead-code cache > per-account > digest > cooldown). */
+      specificity: number;
+    }
 
-    // Inspect newest digest failed observation (digests are loaded in ascending date order).
-    const latestDigestFailed = [...digestObs].reverse().find((o) => o.bucket === "failed");
-    const digestFailedOutcome = latestDigestFailed?.outcome?.toLowerCase() ?? null;
-    const digestFailedInvalid =
-      digestFailedOutcome === "invalid-or-expired" ||
-      digestFailedOutcome === "code_invalid_or_expired";
-    const digestFailedAlreadyUsed =
-      digestFailedOutcome === "code-already-used" ||
-      digestFailedOutcome === "code_already_used";
+    const attempts: AttemptObservation[] = [];
 
-    // Derive lastKnownAttempt outcome + validationStatus.
+    if (dead) {
+      attempts.push({
+        outcome: dead.firstSeenOutcome,
+        attemptedAt: dead.markedDeadAt,
+        accountCount: dead.accountCount,
+        validationStatus: "verified_invalid_or_expired",
+        isConfirmedDead: true,
+        isRedeemed: false,
+        specificity: 4,
+      });
+    }
+
+    if (attemptedCandidate) {
+      const outcomes = attemptedCandidate.perAccountOutcome;
+      if (outcomes.length > 0) {
+        const latestOutcomeTs = maxIso([
+          attemptedCandidate.lastAttempted,
+          ...outcomes.map((o) => o.attemptedAt),
+        ]);
+        const normalizedOutcomes = outcomes.map((o) => o.outcome.trim().toUpperCase());
+        if (normalizedOutcomes.some((o) => o === "REDEEMED" || o === "CODE_REDEEMED")) {
+          attempts.push({
+            outcome: "CODE_REDEEMED",
+            attemptedAt: latestOutcomeTs,
+            accountCount: outcomes.length,
+            validationStatus: "verified_redeemed",
+            isConfirmedDead: false,
+            isRedeemed: true,
+            specificity: 3,
+          });
+        } else if (normalizedOutcomes.some((o) => o === "CODE_INVALID_OR_EXPIRED")) {
+          attempts.push({
+            outcome: "CODE_INVALID_OR_EXPIRED",
+            attemptedAt: latestOutcomeTs,
+            accountCount: outcomes.length,
+            validationStatus: "verified_invalid_or_expired",
+            isConfirmedDead: true,
+            isRedeemed: false,
+            specificity: 3,
+          });
+        } else if (normalizedOutcomes.every((o) => o === "CODE_ALREADY_USED")) {
+          attempts.push({
+            outcome: "CODE_ALREADY_USED",
+            attemptedAt: latestOutcomeTs,
+            accountCount: outcomes.length,
+            validationStatus: "verified_already_used",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 3,
+          });
+        } else if (
+          normalizedOutcomes.some((o) => o === "TRANSIENT" || o === "TOKEN_EXPIRED" || o === "ERROR")
+        ) {
+          const transientOutcome =
+            normalizedOutcomes.find((o) => o === "TOKEN_EXPIRED" || o === "TRANSIENT" || o === "ERROR") ??
+            "TRANSIENT";
+          attempts.push({
+            outcome: transientOutcome,
+            attemptedAt: latestOutcomeTs,
+            accountCount: outcomes.length,
+            validationStatus: "attempt_failed_transient",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 3,
+          });
+        } else {
+          // Preserve exact per-account outcome (e.g. LEVEL_TOO_LOW, UNKNOWN_RESULT)
+          // without fabricating `verified_invalid_or_expired`.
+          attempts.push({
+            outcome: normalizedOutcomes[normalizedOutcomes.length - 1] ?? "UNKNOWN_RESULT",
+            attemptedAt: latestOutcomeTs,
+            accountCount: outcomes.length,
+            validationStatus: "unknown",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 3,
+          });
+        }
+      } else {
+        // Fallback only when a candidate row has no perAccountOutcome detail:
+        // note that Discord's coarse `invalid-or-expired` status also covers
+        // LEVEL_TOO_LOW / TOKEN_EXPIRED / UNKNOWN_RESULT, so never fabricate
+        // `verified_invalid_or_expired` without explicit per-account or dead-cache evidence.
+        if (attemptedCandidate.status === "redeemed") {
+          attempts.push({
+            outcome: "CODE_REDEEMED",
+            attemptedAt: attemptedCandidate.lastAttempted,
+            accountCount: null,
+            validationStatus: "verified_redeemed",
+            isConfirmedDead: false,
+            isRedeemed: true,
+            specificity: 2,
+          });
+        } else if (attemptedCandidate.status === "code-already-used") {
+          attempts.push({
+            outcome: "CODE_ALREADY_USED",
+            attemptedAt: attemptedCandidate.lastAttempted,
+            accountCount: null,
+            validationStatus: "verified_already_used",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 2,
+          });
+        } else if (attemptedCandidate.status === "transient-failure") {
+          attempts.push({
+            outcome: "TRANSIENT",
+            attemptedAt: attemptedCandidate.lastAttempted,
+            accountCount: null,
+            validationStatus: "attempt_failed_transient",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 2,
+          });
+        } else {
+          attempts.push({
+            outcome: attemptedCandidate.status,
+            attemptedAt: attemptedCandidate.lastAttempted,
+            accountCount: null,
+            validationStatus: "unknown",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 1,
+          });
+        }
+      }
+    }
+
+    for (const obs of digestObs) {
+      if (obs.bucket === "redeemed") {
+        attempts.push({
+          outcome: "CODE_REDEEMED",
+          attemptedAt: obs.timestamp,
+          accountCount: obs.accountCount,
+          validationStatus: "verified_redeemed",
+          isConfirmedDead: false,
+          isRedeemed: true,
+          specificity: 2,
+        });
+      } else if (obs.bucket === "failed") {
+        const lower = (obs.outcome ?? "").toLowerCase();
+        if (lower === "code-already-used" || lower === "code_already_used") {
+          attempts.push({
+            outcome: "CODE_ALREADY_USED",
+            attemptedAt: obs.timestamp,
+            accountCount: null,
+            validationStatus: "verified_already_used",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 2,
+          });
+        } else if (lower === "transient-failure" || lower === "transient") {
+          attempts.push({
+            outcome: "TRANSIENT",
+            attemptedAt: obs.timestamp,
+            accountCount: null,
+            validationStatus: "attempt_failed_transient",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 2,
+          });
+        } else if (lower === "code_invalid_or_expired") {
+          attempts.push({
+            outcome: "CODE_INVALID_OR_EXPIRED",
+            attemptedAt: obs.timestamp,
+            accountCount: null,
+            validationStatus: "verified_invalid_or_expired",
+            isConfirmedDead: true,
+            isRedeemed: false,
+            specificity: 2,
+          });
+        } else {
+          // Coarse digest bucket (`invalid-or-expired` lacks per-account outcomes
+          // and may represent LEVEL_TOO_LOW / TOKEN_EXPIRED / UNKNOWN_RESULT).
+          attempts.push({
+            outcome: obs.outcome ?? "UNKNOWN_RESULT",
+            attemptedAt: obs.timestamp,
+            accountCount: null,
+            validationStatus: "unknown",
+            isConfirmedDead: false,
+            isRedeemed: false,
+            specificity: 1,
+          });
+        }
+      }
+    }
+
+    if (cooldown) {
+      const lastCooldownOutcome =
+        cooldown.failureOutcomes[cooldown.failureOutcomes.length - 1] ?? "TRANSIENT";
+      const upper = lastCooldownOutcome.trim().toUpperCase();
+      attempts.push({
+        outcome: upper,
+        attemptedAt: cooldown.lastFailedAt,
+        accountCount: null,
+        validationStatus:
+          upper === "CODE_INVALID_OR_EXPIRED"
+            ? "verified_invalid_or_expired"
+            : upper === "CODE_ALREADY_USED"
+              ? "verified_already_used"
+              : upper === "TRANSIENT" || upper === "TOKEN_EXPIRED" || upper === "ERROR"
+                ? "attempt_failed_transient"
+                : "unknown",
+        isConfirmedDead: upper === "CODE_INVALID_OR_EXPIRED",
+        isRedeemed: false,
+        specificity: 1,
+      });
+    }
+
+    const attempted = attempts.length > 0;
+
+    // Pick chronologically newest attempt observation (breaking timestamp ties by specificity).
+    let latestAttempt: AttemptObservation | null = null;
+    for (const obs of attempts) {
+      if (!latestAttempt) {
+        latestAttempt = obs;
+        continue;
+      }
+      const prevMs = latestAttempt.attemptedAt ? Date.parse(latestAttempt.attemptedAt) : -Infinity;
+      const nextMs = obs.attemptedAt ? Date.parse(obs.attemptedAt) : -Infinity;
+      if (nextMs > prevMs || (nextMs === prevMs && obs.specificity > latestAttempt.specificity)) {
+        latestAttempt = obs;
+      }
+    }
+
     let lastOutcome: string | null = null;
     let lastAttemptedAt: string | null = null;
     let accountCount: number | null = null;
-    let validationStatus: CodeValidationStatus = "unverified_not_attempted";
+    let validationStatus: CodeValidationStatus;
 
-    if (successfullyRedeemed) {
-      lastOutcome = "CODE_REDEEMED";
-      const redeemedDigest = [...digestObs].reverse().find((o) => o.bucket === "redeemed");
-      lastAttemptedAt = maxIso([
-        effectiveCandidate?.lastAttempted,
-        ...candidateOutcomes.map((o) => o.attemptedAt),
-        redeemedDigest?.timestamp,
-      ]);
-      accountCount =
-        candidateOutcomes.length > 0
-          ? candidateOutcomes.length
-          : (redeemedDigest?.accountCount ?? null);
-      validationStatus = "verified_redeemed";
-    } else if (dead) {
-      lastOutcome = dead.firstSeenOutcome;
-      lastAttemptedAt = dead.markedDeadAt;
-      accountCount = dead.accountCount;
-      validationStatus = "verified_invalid_or_expired";
-    } else if (effectiveCandidate?.status === "invalid-or-expired" || digestFailedInvalid) {
-      lastOutcome = "CODE_INVALID_OR_EXPIRED";
-      lastAttemptedAt = maxIso([
-        effectiveCandidate?.lastAttempted,
-        ...candidateOutcomes.map((o) => o.attemptedAt),
-        latestDigestFailed?.timestamp,
-      ]);
-      accountCount = candidateOutcomes.length || null;
-      validationStatus = "verified_invalid_or_expired";
-    } else if (effectiveCandidate?.status === "code-already-used" || digestFailedAlreadyUsed) {
-      lastOutcome = "CODE_ALREADY_USED";
-      lastAttemptedAt = maxIso([
-        effectiveCandidate?.lastAttempted,
-        ...candidateOutcomes.map((o) => o.attemptedAt),
-        latestDigestFailed?.timestamp,
-      ]);
-      accountCount = candidateOutcomes.length || null;
-      validationStatus = "verified_already_used";
-    } else if (effectiveCandidate?.status === "transient-failure" || cooldown) {
-      lastOutcome =
-        cooldown?.failureOutcomes[cooldown.failureOutcomes.length - 1] ?? "TRANSIENT";
-      lastAttemptedAt = maxIso([effectiveCandidate?.lastAttempted, cooldown?.lastFailedAt]);
-      accountCount = candidateOutcomes.length || null;
-      validationStatus = "attempt_failed_transient";
-    } else if (latestDigestFailed) {
-      lastOutcome = latestDigestFailed.outcome;
-      lastAttemptedAt = latestDigestFailed.timestamp;
-      validationStatus = "attempt_failed_transient";
+    if (latestAttempt) {
+      lastOutcome = latestAttempt.outcome;
+      lastAttemptedAt = latestAttempt.attemptedAt;
+      accountCount = latestAttempt.accountCount;
+      validationStatus = latestAttempt.validationStatus;
     } else if (
       suppressedByOperator ||
       candidate?.status === "suppressed-operator-deny" ||
@@ -676,10 +906,10 @@ export async function runGetRedeemCodes(
     }
 
     let lifecycleState: CodeLifecycleState;
-    if (successfullyRedeemed) {
-      lifecycleState = "successfully_redeemed";
-    } else if (dead || effectiveCandidate?.status === "invalid-or-expired" || digestFailedInvalid) {
+    if (latestAttempt?.isConfirmedDead) {
       lifecycleState = "dead_invalid_or_expired";
+    } else if (latestAttempt?.isRedeemed) {
+      lifecycleState = "successfully_redeemed";
     } else if (
       suppressedByOperator ||
       candidate?.status === "suppressed-operator-deny" ||

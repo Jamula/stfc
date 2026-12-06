@@ -27,25 +27,36 @@ import {
 
 const MAX_GIFTS_PER_ENTRY = 25;
 
+function isValidCalendarDateString(raw: string): boolean {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    const ms = Date.parse(`${raw}T00:00:00.000Z`);
+    return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === raw;
+  }
+  const match = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?Z$/.exec(raw);
+  if (!match?.[1] || !match[2] || !match[3]) return false;
+  const datePart = match[1];
+  const hours = Number.parseInt(match[2], 10);
+  const minutes = Number.parseInt(match[3], 10);
+  const seconds = match[4] ? Number.parseInt(match[4], 10) : 0;
+  if (hours > 23 || minutes > 59 || seconds > 59) return false;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === datePart;
+}
+
+const ValidUtcBoundarySchema = z
+  .string()
+  .trim()
+  .regex(
+    /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)?$/,
+    "must be YYYY-MM-DD or ISO-8601 UTC timestamp",
+  )
+  .refine(isValidCalendarDateString, "must be a valid calendar UTC date/timestamp");
+
 export const GetRedeemHistoryInputSchema = z
   .object({
     account: z.string().trim().min(1).max(64).optional(),
-    since: z
-      .string()
-      .trim()
-      .regex(
-        /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)?$/,
-        "must be YYYY-MM-DD or ISO-8601 UTC timestamp",
-      )
-      .optional(),
-    until: z
-      .string()
-      .trim()
-      .regex(
-        /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z)?$/,
-        "must be YYYY-MM-DD or ISO-8601 UTC timestamp",
-      )
-      .optional(),
+    since: ValidUtcBoundarySchema.optional(),
+    until: ValidUtcBoundarySchema.optional(),
     limit: z.number().int().min(1).max(100).optional(),
     offset: z.number().int().min(0).max(10_000).optional(),
   })

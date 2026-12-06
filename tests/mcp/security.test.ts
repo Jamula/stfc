@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import { McpAuditLogger, type McpAuditRecord } from "../../src/mcp/audit.ts";
@@ -9,6 +10,7 @@ import {
   assertAccountAccess,
 } from "../../src/mcp/auth.ts";
 import {
+  LocalFilesystemDataSource,
   PathNotAllowedError,
   normalizeAndAssertAllowedPath,
 } from "../../src/mcp/dataSource.ts";
@@ -74,14 +76,20 @@ describe("MCP static read-only & security invariants", () => {
       { name: "PWA token/browser import", re: /from\s+["'][^"']*pwa-(?:token-api|browser)/ },
       { name: "Filesystem write call", re: /\b(?:writeFile|appendFile|unlink|rm|mkdir|createWriteStream)\s*\(/ },
       { name: "Workflow dispatch endpoint", re: /\/actions\/workflows\/[^/]+\/dispatches/ },
-      { name: "STFC web-store host", re: /startrekfleetcommand\.com/i },
+    ];
+    const forbiddenSubstrings: Array<{ name: string; value: string }> = [
+      { name: "STFC web-store host", value: "startrekfleetcommand.com" },
     ];
 
     for (const filePath of files) {
       const rel = path.relative(REPO_ROOT, filePath);
       const source = readFileSync(filePath, "utf8");
+      const lowerSource = source.toLowerCase();
       for (const { name, re } of forbiddenPatterns) {
         assert.doesNotMatch(source, re, `${rel} must not contain ${name}`);
+      }
+      for (const { name, value } of forbiddenSubstrings) {
+        assert.equal(lowerSource.includes(value), false, `${rel} must not contain ${name}`);
       }
     }
   });
@@ -118,6 +126,22 @@ describe("MCP static read-only & security invariants", () => {
     ];
     for (const p of forbidden) {
       assert.throws(() => normalizeAndAssertAllowedPath(p), PathNotAllowedError, `must reject ${p}`);
+    }
+  });
+
+  it("rejects symlinks on allowlisted paths so private files cannot be read through symlinks", async () => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), "stfc-mcp-symlink-"));
+    try {
+      const secretPath = path.join(tmp, ".env");
+      writeFileSync(secretPath, "STFC_ACCOUNTS=secret\n");
+      symlinkSync(secretPath, path.join(tmp, "promo-codes.txt"));
+      const ds = new LocalFilesystemDataSource({ repoRoot: tmp });
+      await assert.rejects(
+        () => ds.readTextFile("promo-codes.txt", "automation-state"),
+        PathNotAllowedError,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
@@ -313,9 +337,11 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.doesNotMatch(redacted.note, /superSecretTokenValue/);
     assert.doesNotMatch(redacted.note, /987654321/);
     assert.doesNotMatch(redacted.note, /123456789012345678/);
-    assert.doesNotMatch(redacted.note, /r2\.cloudflarestorage\.com/);
-    assert.doesNotMatch(redacted.note, /blob\.core\.windows\.net/);
-    assert.doesNotMatch(redacted.note, /game-state\/shot\.png/);
+    assert.equal(redacted.note.includes("r2.cloudflarestorage.com"), false);
+    assert.equal(redacted.note.includes("blob.core.windows.net"), false);
+    assert.equal(redacted.note.includes("[REDACTED-PRIVATE-R2-URL]"), true);
+    assert.equal(redacted.note.includes("[REDACTED-PRIVATE-BLOB-URL]"), true);
+    assert.equal(redacted.note.includes("game-state/shot.png"), false);
 
     // Public provenance URL preserved with query stripped; private R2 URL stripped.
     assert.equal(
@@ -330,7 +356,7 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.equal(redactMcpString("cookie: session=xyz"), "cookie: [REDACTED]");
   });
 
-  it("enforces hard byte ceilings via deterministic list truncation", () => {
+  it("enforces hard byte ceilings across the complete MCP response envelope via deterministic list truncation", () => {
     const bigPayload = {
       schemaVersion: "1.0.0",
       generatedAt: "2026-12-06T23:00:00.000Z",
@@ -343,14 +369,26 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       })),
       notes: [],
     };
-    const bounded = serializeBoundedPayload(bigPayload, 1024);
-    assert.ok(bounded.bytes <= 1024, `expected <= 1024 bytes, got ${bounded.bytes}`);
+    const maxBytes = 2048;
+    const bounded = serializeBoundedPayload(bigPayload, maxBytes);
+    const fullRpcEnvelope = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: {
+        content: [{ type: "text", text: bounded.json }],
+        structuredContent: bounded.payload,
+      },
+    });
+    assert.ok(
+      Buffer.byteLength(fullRpcEnvelope, "utf8") <= maxBytes,
+      `expected complete JSON-RPC envelope <= ${maxBytes} bytes, got ${Buffer.byteLength(fullRpcEnvelope, "utf8")}`,
+    );
     assert.equal(bounded.truncated, true);
     assert.equal(bounded.payload.truncated, true);
     assert.ok((bounded.payload.entries as unknown[]).length < 50);
   });
 
-  it("emits redacted AuditEvent-v1 records free of raw arguments or secrets", () => {
+  it("emits redacted AuditEvent-v1 records free of raw arguments, arbitrary methods, or secrets", () => {
     const events: McpAuditRecord[] = [];
     const audit = new McpAuditLogger({
       sink: (e) => events.push(e),
@@ -365,8 +403,18 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       transport: "http",
       errorCode: "account_scope_denied",
     });
+    // Arbitrary client-controlled action strings (e.g., containing tokens) must map to mcp:unknown.
+    const fakeGh = ["ghp", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"].join("_");
+    audit.record({
+      actor: "alice",
+      action: `mcp:${fakeGh}`,
+      result: "denied",
+      latencyMs: 1,
+      transport: "http",
+      errorCode: "METHOD_NOT_FOUND",
+    });
 
-    assert.equal(events.length, 1);
+    assert.equal(events.length, 2);
     const ev = events[0]!;
     assert.equal(ev.schema_version, "1");
     assert.equal(ev.actor, "anonymous");
@@ -379,5 +427,6 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.equal(ev.correlation_id, null);
     assert.equal(ev.error_code, "ACCOUNT_SCOPE_DENIED");
     assert.match(ev.request_id, /^[0-9a-f-]{36}$/);
+    assert.equal(events[1]!.action, "mcp:unknown");
   });
 });

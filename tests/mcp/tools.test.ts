@@ -16,6 +16,7 @@ import {
   runGetRedeemCodes,
 } from "../../src/mcp/tools/getRedeemCodes.ts";
 import {
+  GetRedeemHistoryInputSchema,
   parseRedeemHistoryMarkdown,
   runGetRedeemHistory,
 } from "../../src/mcp/tools/getRedeemHistory.ts";
@@ -180,7 +181,11 @@ describe("MCP tool: get_system_health", () => {
         `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(digestState)}\n-->\n`,
       );
 
-      const okRun = (workflow: WorkflowRunSnapshot["workflow"]): WorkflowRunSnapshot => ({
+      const okRun = (
+        workflow: WorkflowRunSnapshot["workflow"],
+        trigger: string = "schedule",
+        headBranch: string | null = "main",
+      ): WorkflowRunSnapshot => ({
         workflow,
         runId: 101,
         correlationId: `cron-${workflow}`,
@@ -189,8 +194,13 @@ describe("MCP tool: get_system_health", () => {
         createdAt: "2026-12-06T22:30:00.000Z",
         startedAt: "2026-12-06T22:30:00.000Z",
         finishedAt: "2026-12-06T22:31:00.000Z",
-        trigger: "schedule",
-        businessResult: null,
+        trigger,
+        headBranch,
+        ...(workflow === "swa-deploy" ? { deployJobConclusion: "success" } : {}),
+        businessResult:
+          workflow === "redeem"
+            ? { claimed: 1, redeemed: 0, infra_errors: [] }
+            : null,
       });
 
       const ds = new LocalFilesystemDataSource({
@@ -198,18 +208,21 @@ describe("MCP tool: get_system_health", () => {
         workflowRuns: {
           redeem: [okRun("redeem")],
           "discord-monitor": [okRun("discord-monitor")],
-          "swa-deploy": [okRun("swa-deploy")],
-          "refresh-token": [okRun("refresh-token")],
+          "swa-deploy": [okRun("swa-deploy", "push", "main")],
+          "refresh-token": [okRun("refresh-token", "workflow_dispatch", "main")],
         },
       });
 
       const res = await runGetSystemHealth({}, { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") });
-      assert.equal(res.overallStatus, "healthy");
       assert.equal(res.subsystems.redeem.status, "healthy");
       assert.equal(res.subsystems.discord.status, "healthy");
       assert.equal(res.subsystems.dashboard.status, "healthy");
-      assert.equal(res.subsystems.tokenSource.status, "healthy");
+      // One-time refresh-token migration runs never establish live token-source health.
+      assert.equal(res.subsystems.tokenSource.status, "unknown");
+      assert.equal(res.subsystems.tokenSource.observedAt, null);
       assert.equal(res.subsystems.tokenSource.signals.secretAccessAttempted, false);
+      assert.equal(res.subsystems.tokenSource.signals.recurringHealthSignalConfigured, false);
+      assert.equal(res.overallStatus, "unknown");
       assert.ok(res.provenance.length > 0);
     } finally {
       fx.cleanup();
@@ -242,7 +255,7 @@ describe("MCP tool: get_system_health", () => {
       assert.equal(res.subsystems.tokenSource.status, "unknown");
       assert.equal(res.overallStatus, "unknown");
 
-      // Now add degraded gift state & stale refresh-token run.
+      // Now add degraded gift state, a stale production deploy, and an old one-time migration run.
       writeFileSync(
         path.join(fx.dir, "data", "redeem-degraded-state.json"),
         JSON.stringify({
@@ -257,6 +270,21 @@ describe("MCP tool: get_system_health", () => {
       const staleDs = new LocalFilesystemDataSource({
         repoRoot: fx.dir,
         workflowRuns: {
+          "swa-deploy": [
+            {
+              workflow: "swa-deploy",
+              runId: 8,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-11-20T00:00:00.000Z",
+              startedAt: "2026-11-20T00:00:00.000Z",
+              finishedAt: "2026-11-20T00:01:00.000Z",
+              trigger: "push",
+              headBranch: "main",
+              businessResult: null,
+            },
+          ],
           "refresh-token": [
             {
               workflow: "refresh-token",
@@ -268,19 +296,262 @@ describe("MCP tool: get_system_health", () => {
               startedAt: "2026-12-01T00:00:00.000Z",
               finishedAt: "2026-12-01T00:01:00.000Z",
               trigger: "workflow_dispatch",
+              headBranch: "main",
               businessResult: null,
             },
           ],
         },
       });
       const degradedRes = await runGetSystemHealth(
-        { staleThresholdsHours: { tokenSource: 12 } },
+        { staleThresholdsHours: { dashboard: 24, tokenSource: 12 } },
         { dataSource: staleDs, now: () => new Date("2026-12-06T23:00:00.000Z") },
       );
       assert.equal(degradedRes.subsystems.redeem.status, "degraded");
       assert.equal(degradedRes.subsystems.redeem.signals.activeBackoffCount, 1);
-      assert.equal(degradedRes.subsystems.tokenSource.status, "stale");
+      assert.equal(degradedRes.subsystems.dashboard.status, "stale");
+      // One-time migration run age must NOT flip tokenSource to stale.
+      assert.equal(degradedRes.subsystems.tokenSource.status, "unknown");
       assert.equal(degradedRes.overallStatus, "degraded");
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("distinguishes production push swa-deploy runs from pull_request preview/teardown runs", async () => {
+    const fx = makeTempFixture();
+    try {
+      const mixedDs = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          "swa-deploy": [
+            // Newer failed PR preview run must NOT degrade healthy production dashboard.
+            {
+              workflow: "swa-deploy",
+              runId: 202,
+              correlationId: null,
+              status: "completed",
+              conclusion: "failure",
+              createdAt: "2026-12-06T22:50:00.000Z",
+              startedAt: "2026-12-06T22:50:00.000Z",
+              finishedAt: "2026-12-06T22:51:00.000Z",
+              trigger: "pull_request",
+              headBranch: "feat/preview",
+              businessResult: null,
+            },
+            // Older successful production push to main with confirmed deploy job.
+            {
+              workflow: "swa-deploy",
+              runId: 201,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-12-06T20:00:00.000Z",
+              startedAt: "2026-12-06T20:00:00.000Z",
+              finishedAt: "2026-12-06T20:02:00.000Z",
+              trigger: "push",
+              headBranch: "main",
+              deployJobConclusion: "success",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+      const mixedRes = await runGetSystemHealth(
+        {},
+        { dataSource: mixedDs, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(mixedRes.subsystems.dashboard.status, "healthy");
+      assert.equal(mixedRes.subsystems.dashboard.observedAt, "2026-12-06T20:02:00.000Z");
+      assert.equal(mixedRes.subsystems.dashboard.signals.latestPreviewRunConclusion, "failure");
+
+      // Only PR preview/teardown runs present -> dashboard status must be unknown, NOT healthy.
+      const previewOnlyDs = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          "swa-deploy": [
+            {
+              workflow: "swa-deploy",
+              runId: 203,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-12-06T22:55:00.000Z",
+              startedAt: "2026-12-06T22:55:00.000Z",
+              finishedAt: "2026-12-06T22:56:00.000Z",
+              trigger: "pull_request",
+              headBranch: "feat/closed-pr",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+      const previewOnlyRes = await runGetSystemHealth(
+        {},
+        { dataSource: previewOnlyDs, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(previewOnlyRes.subsystems.dashboard.status, "unknown");
+      assert.equal(previewOnlyRes.subsystems.dashboard.observedAt, null);
+
+      // Production push run without deploy-job confirmation must report unknown (deploy may have been skipped).
+      const noDeployJobDs = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          "swa-deploy": [
+            {
+              workflow: "swa-deploy",
+              runId: 204,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-12-06T22:55:00.000Z",
+              startedAt: "2026-12-06T22:55:00.000Z",
+              finishedAt: "2026-12-06T22:56:00.000Z",
+              trigger: "push",
+              headBranch: "main",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+      const noDeployJobRes = await runGetSystemHealth(
+        {},
+        { dataSource: noDeployJobDs, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(noDeployJobRes.subsystems.dashboard.status, "unknown");
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("measures redeem workflow and discord digest ages independently and requires clean redeem outcome evidence", async () => {
+    const fx = makeTempFixture();
+    try {
+      // Recent history row + week-old redeem workflow run must report stale (not refreshed by history row).
+      writeFileSync(
+        path.join(fx.dir, "docs", "redeem-history.md"),
+        "| Date (UTC) | Time (UTC) | Account | Gifts claimed |\n| --- | --- | --- | --- |\n| 2026-12-06 | 22:30 | Main | Daily |\n",
+      );
+      writeFileSync(
+        path.join(fx.dir, "data", "redeem-degraded-state.json"),
+        JSON.stringify({ version: 3, accounts: {} }),
+      );
+      writeFileSync(
+        path.join(fx.dir, "config", "discord-allowlist.json"),
+        JSON.stringify({
+          version: 1,
+          entries: [
+            {
+              serverId: "123456789012345678",
+              serverLabel: "STFC",
+              channelId: "234567890123456789",
+              channelLabel: "promo-codes",
+              addedAt: "2026-12-01T00:00:00.000Z",
+              addedBy: "cyrusjamula",
+              enabled: true,
+            },
+          ],
+        }),
+      );
+      // Old digest (3 days old) + fresh workflow run must report stale for discord.
+      const oldDigest = {
+        date: "2026-12-03",
+        generatedAt: "2026-12-03T10:00:00.000Z",
+        windowStart: "2026-12-03T00:00:00.000Z",
+        windowEnd: "2026-12-03T10:00:00.000Z",
+        runIds: ["run-old"],
+        codes: { redeemed: [], failed: [], alreadyKnown: [], deferredCap: [] },
+        tips: [],
+        health: {
+          runId: "run-old",
+          startedAt: "2026-12-03T09:59:00.000Z",
+          finishedAt: "2026-12-03T10:00:00.000Z",
+          promoChannelsConfigured: 1,
+          promoChannelsRead: 1,
+          channelsConfigured: 1,
+          channelsRead: 1,
+          channelsErrored: [],
+          messagesScanned: 5,
+          candidatesExtracted: 0,
+          candidatesSubmitted: 0,
+          candidatesSuppressedDedup: 0,
+          candidatesSuppressedCooldown: 0,
+          candidatesDeferredCap: 0,
+          tipsClassified: { tip: 0, trick: 0, hack: 0, "event-info": 0, "patch-note": 0 },
+          dropped: { moderation: 0, lowConfidence: 0, chatter: 0 },
+          errorsByClass: {},
+          modelLoaded: { name: "x", sha256Verified: true, loadMs: 5 },
+        },
+      };
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-03.md"),
+        `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(oldDigest)}\n-->\n`,
+      );
+
+      const ds = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          redeem: [
+            {
+              workflow: "redeem",
+              runId: 10,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-11-29T00:00:00.000Z",
+              startedAt: "2026-11-29T00:00:00.000Z",
+              finishedAt: "2026-11-29T00:01:00.000Z",
+              trigger: "schedule",
+              businessResult: { claimed: 1, redeemed: 0, infra_errors: [] },
+            },
+          ],
+          "discord-monitor": [
+            {
+              workflow: "discord-monitor",
+              runId: 11,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-12-06T22:50:00.000Z",
+              startedAt: "2026-12-06T22:50:00.000Z",
+              finishedAt: "2026-12-06T22:51:00.000Z",
+              trigger: "schedule",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+      const res = await runGetSystemHealth(
+        {},
+        { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(res.subsystems.redeem.status, "stale");
+      assert.equal(res.subsystems.discord.status, "stale");
+
+      // Fresh redeem run WITHOUT explicit businessResult must report unknown (exit 0 permits degraded accounts).
+      const noBizDs = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          redeem: [
+            {
+              workflow: "redeem",
+              runId: 12,
+              correlationId: null,
+              status: "completed",
+              conclusion: "success",
+              createdAt: "2026-12-06T22:50:00.000Z",
+              startedAt: "2026-12-06T22:50:00.000Z",
+              finishedAt: "2026-12-06T22:51:00.000Z",
+              trigger: "schedule",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+      const noBizRes = await runGetSystemHealth(
+        {},
+        { dataSource: noBizDs, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(noBizRes.subsystems.redeem.status, "unknown");
     } finally {
       fx.cleanup();
     }
@@ -667,13 +938,199 @@ describe("MCP tool: get_redeem_codes", () => {
       assert.equal(knownUnattempted.attempted, false);
       assert.equal(knownUnattempted.lastKnownAttempt.validationStatus, "unverified_not_attempted");
 
+      // Coarse digest `invalid-or-expired` lacks per-account detail (could be LEVEL_TOO_LOW),
+      // so it must NOT fabricate `verified_invalid_or_expired` or `dead_invalid_or_expired`.
       const digestExpired = byCode.get("DIGESTEXPIRED")!;
-      assert.equal(digestExpired.lifecycleState, "dead_invalid_or_expired");
-      assert.equal(digestExpired.lastKnownAttempt.validationStatus, "verified_invalid_or_expired");
+      assert.equal(digestExpired.lifecycleState, "attempted_not_redeemed");
+      assert.equal(digestExpired.lastKnownAttempt.validationStatus, "unknown");
 
       const digestUsed = byCode.get("DIGESTUSED")!;
       assert.equal(digestUsed.lifecycleState, "attempted_not_redeemed");
       assert.equal(digestUsed.lastKnownAttempt.validationStatus, "verified_already_used");
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("derives validation truthfully from perAccountOutcome (LEVEL_TOO_LOW != dead) and selects newest attempt chronologically", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "data", "discord", "candidates.jsonl"),
+        [
+          // LEVEL_TOO_LOW mapped by discordMonitor to coarse status `invalid-or-expired`
+          JSON.stringify({
+            value: "LEVELGATED",
+            firstSeen: "2026-12-05T08:00:00.000Z",
+            lastAttempted: "2026-12-05T09:00:00.000Z",
+            suppressedUntil: null,
+            extractionConfidence: 0.9,
+            status: "invalid-or-expired",
+            source: {
+              messageId: "111111111111111300",
+              channelId: "222222222222222222",
+              channelLabel: "promo-codes",
+              timestamp: "2026-12-05T08:00:00.000Z",
+              jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111300",
+            },
+            perAccountOutcome: [
+              {
+                accountName: "Main",
+                runId: "run-1",
+                outcome: "LEVEL_TOO_LOW",
+                attemptedAt: "2026-12-05T09:00:00.000Z",
+              },
+            ],
+          }),
+          // Redeemed earlier, then later attempted and reported CODE_ALREADY_USED
+          JSON.stringify({
+            value: "REDEEMEDTHENUSED",
+            firstSeen: "2026-12-01T08:00:00.000Z",
+            lastAttempted: "2026-12-01T09:00:00.000Z",
+            suppressedUntil: null,
+            extractionConfidence: 0.95,
+            status: "redeemed",
+            source: {
+              messageId: "111111111111111301",
+              channelId: "222222222222222222",
+              channelLabel: "promo-codes",
+              timestamp: "2026-12-01T08:00:00.000Z",
+              jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111301",
+            },
+            perAccountOutcome: [
+              {
+                accountName: "Main",
+                runId: "run-1",
+                outcome: "CODE_REDEEMED",
+                attemptedAt: "2026-12-01T09:00:00.000Z",
+              },
+            ],
+          }),
+          JSON.stringify({
+            value: "REDEEMEDTHENUSED",
+            firstSeen: "2026-12-05T08:00:00.000Z",
+            lastAttempted: "2026-12-05T10:00:00.000Z",
+            suppressedUntil: null,
+            extractionConfidence: 0.95,
+            status: "code-already-used",
+            source: {
+              messageId: "111111111111111302",
+              channelId: "222222222222222222",
+              channelLabel: "promo-codes",
+              timestamp: "2026-12-05T08:00:00.000Z",
+              jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111302",
+            },
+            perAccountOutcome: [
+              {
+                accountName: "Main",
+                runId: "run-2",
+                outcome: "CODE_ALREADY_USED",
+                attemptedAt: "2026-12-05T10:00:00.000Z",
+              },
+            ],
+          }),
+        ].join("\n") + "\n",
+      );
+
+      const ds = new LocalFilesystemDataSource({ repoRoot: fx.dir });
+      const res = await runGetRedeemCodes(
+        {},
+        { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      const byCode = new Map(res.codes.map((c) => [c.code, c]));
+
+      const levelGated = byCode.get("LEVELGATED")!;
+      assert.equal(levelGated.lifecycleState, "attempted_not_redeemed");
+      assert.equal(levelGated.lastKnownAttempt.outcome, "LEVEL_TOO_LOW");
+      assert.equal(levelGated.lastKnownAttempt.validationStatus, "unknown");
+
+      const redeemedThenUsed = byCode.get("REDEEMEDTHENUSED")!;
+      assert.equal(redeemedThenUsed.successfullyRedeemed, true);
+      assert.equal(redeemedThenUsed.lastKnownAttempt.outcome, "CODE_ALREADY_USED");
+      assert.equal(redeemedThenUsed.lastKnownAttempt.attemptedAt, "2026-12-05T10:00:00.000Z");
+      assert.equal(redeemedThenUsed.lastKnownAttempt.validationStatus, "verified_already_used");
+
+      // Empty fixture with all sources missing must report unavailable (not available empty catalog).
+      const emptyFx = makeTempFixture();
+      try {
+        const emptyRes = await runGetRedeemCodes(
+          {},
+          { dataSource: new LocalFilesystemDataSource({ repoRoot: emptyFx.dir }), now: () => new Date("2026-12-06T23:00:00.000Z") },
+        );
+        assert.equal(emptyRes.availability, "unavailable");
+      } finally {
+        emptyFx.cleanup();
+      }
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("lets newer dead-code expiration override historical redemption while preserving successfullyRedeemed", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(path.join(fx.dir, "promo-codes.txt"), "REDEEMEDTHENDEAD\n");
+      writeFileSync(
+        path.join(fx.dir, "data", "discord", "candidates.jsonl"),
+        JSON.stringify({
+          value: "REDEEMEDTHENDEAD",
+          firstSeen: "2026-12-01T08:00:00.000Z",
+          lastAttempted: "2026-12-01T09:00:00.000Z",
+          suppressedUntil: null,
+          extractionConfidence: 0.95,
+          status: "redeemed",
+          source: {
+            messageId: "111111111111111111",
+            channelId: "222222222222222222",
+            channelLabel: "promo-codes",
+            timestamp: "2026-12-01T08:00:00.000Z",
+            jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111111",
+          },
+          perAccountOutcome: [
+            {
+              accountName: "Main",
+              runId: "run-1",
+              outcome: "REDEEMED",
+              attemptedAt: "2026-12-01T09:00:00.000Z",
+            },
+          ],
+        }) + "\n",
+      );
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          REDEEMEDTHENDEAD: {
+            marked_dead_at: "2026-12-05T10:00:00.000Z",
+            first_seen_outcome: "CODE_INVALID_OR_EXPIRED",
+            accounts_tried: ["Alt"],
+          },
+        }),
+      );
+
+      const ds = new LocalFilesystemDataSource({ repoRoot: fx.dir });
+      const allRes = await runGetRedeemCodes(
+        {},
+        { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      const rec = allRes.codes.find((c) => c.code === "REDEEMEDTHENDEAD")!;
+      assert.equal(rec.successfullyRedeemed, true);
+      assert.equal(rec.attempted, true);
+      assert.equal(rec.lifecycleState, "dead_invalid_or_expired");
+      assert.equal(rec.lastKnownAttempt.outcome, "CODE_INVALID_OR_EXPIRED");
+      assert.equal(rec.lastKnownAttempt.attemptedAt, "2026-12-05T10:00:00.000Z");
+      assert.equal(rec.lastKnownAttempt.validationStatus, "verified_invalid_or_expired");
+
+      const activeOnly = await runGetRedeemCodes(
+        { status: "active_candidates" },
+        { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(activeOnly.totalMatched, 0);
+
+      const excludeDead = await runGetRedeemCodes(
+        { includeDead: false },
+        { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") },
+      );
+      assert.equal(excludeDead.totalMatched, 0);
     } finally {
       fx.cleanup();
     }
@@ -782,5 +1239,19 @@ describe("MCP tool: get_redeem_history", () => {
     } finally {
       fx.cleanup();
     }
+  });
+
+  it("rejects calendar-invalid since/until dates during schema validation", () => {
+    assert.equal(GetRedeemHistoryInputSchema.safeParse({ since: "2026-99-99" }).success, false);
+    assert.equal(GetRedeemHistoryInputSchema.safeParse({ until: "2026-02-30" }).success, false);
+    assert.equal(
+      GetRedeemHistoryInputSchema.safeParse({ since: "2026-12-06T25:00:00Z" }).success,
+      false,
+    );
+    assert.equal(GetRedeemHistoryInputSchema.safeParse({ since: "2026-12-06" }).success, true);
+    assert.equal(
+      GetRedeemHistoryInputSchema.safeParse({ until: "2026-12-06T23:59:59Z" }).success,
+      true,
+    );
   });
 });

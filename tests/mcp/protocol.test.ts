@@ -328,6 +328,44 @@ describe("MCP Stdio protocol end-to-end", () => {
     assert.equal(codeResult.codes[0]!.reportedOpsRestriction?.raw, "Ops 55+");
     assert.ok(auditEvents.every((e) => e.transport === "stdio"));
   });
+
+  it("rejects oversized raw stdio lines (including whitespace) before buffering and recovers on the next line", async () => {
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource,
+      auditLogger: new McpAuditLogger({ sink: () => undefined }),
+    });
+    const authenticator = createTestAuthenticator();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+    const done = runStdioMcpTransport({
+      mcpServer,
+      authenticator,
+      authToken: OWNER_TOKEN,
+      input,
+      output,
+      maxLineBytes: 128,
+    });
+
+    // Oversized line padded with spaces exceeds 128 raw bytes.
+    input.write(" ".repeat(200) + JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    // Next line is within bounds and must still succeed cleanly.
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) + "\n");
+    input.end();
+
+    await done;
+
+    const lines = chunks.join("").split("\n").filter((l) => l.trim().length > 0);
+    assert.equal(lines.length, 2);
+    const errResp = JSON.parse(lines[0]!) as { error?: { code: number } };
+    const okResp = JSON.parse(lines[1]!) as { id: number; result?: Record<string, unknown> };
+    assert.equal(errResp.error?.code, JSON_RPC_ERRORS.INVALID_REQUEST);
+    assert.equal(okResp.id, 2);
+    assert.deepEqual(okResp.result, {});
+  });
 });
 
 describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
