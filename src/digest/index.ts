@@ -54,7 +54,6 @@ export class DigestForbiddenContentError extends Error {
 
 export const MAX_EXCERPT_LEN = 600;
 const STATE_BLOCK_OPEN = "<!--\nDIGEST_STATE_V1 (do not edit by hand; re-rendered by the digest writer)";
-const STATE_BLOCK_CLOSE = "\n-->";
 
 const TIP_DISPLAY_ORDER: TipCategory[] = [
   "tip", "trick", "hack", "event-info", "patch-note",

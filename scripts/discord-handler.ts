@@ -193,7 +193,7 @@ const R2_REQUEST_TIMEOUT_MS = 30_000;
 
 class R2UploadFailureError extends Error {}
 
-export function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
+function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
   if (!payload || typeof payload !== "object") {
     throw new Error("client_payload must be a JSON object");
   }
@@ -210,7 +210,7 @@ export function validatePayload(payload: unknown): asserts payload is ValidatedD
   }
 }
 
-export function validateGameStatePayload(payload: DiscordClientPayload): void {
+function validateGameStatePayload(payload: DiscordClientPayload): void {
   const attachment = payload.attachment as Partial<DiscordAttachment> | undefined;
   const missing: string[] = [];
   if (!attachment || typeof attachment !== "object") {
@@ -259,7 +259,7 @@ export function sanitizeFilename(input: unknown): string {
   return value;
 }
 
-export function sanitizeLine(input: unknown, fallback = "unknown", maxLength = 120): string {
+function sanitizeLine(input: unknown, fallback = "unknown", maxLength = 120): string {
   const raw = typeof input === "string" ? input : "";
   const clean = raw
     .normalize("NFKC")
@@ -272,7 +272,7 @@ export function sanitizeLine(input: unknown, fallback = "unknown", maxLength = 1
   return clean.length > 0 ? clean : fallback;
 }
 
-export function parseAllowedGuildIds(raw: unknown): string[] {
+function parseAllowedGuildIds(raw: unknown): string[] {
   if (typeof raw !== "string") return [];
   return raw
     .split(",")
@@ -280,7 +280,7 @@ export function parseAllowedGuildIds(raw: unknown): string[] {
     .filter((v) => v.length > 0);
 }
 
-export function assertGuildAllowed(
+function assertGuildAllowed(
   payload: DiscordClientPayload,
   allowedGuildIds: readonly string[],
 ): void {
@@ -297,7 +297,7 @@ export function assertGuildAllowed(
   }
 }
 
-export function validateCdnUrl(rawUrl: string): URL {
+function validateCdnUrl(rawUrl: string): URL {
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -334,7 +334,7 @@ export function validateCdnUrl(rawUrl: string): URL {
   return parsed;
 }
 
-export function formatRedeemStatus(historyContent: string, maxLines = 10): string {
+function formatRedeemStatus(historyContent: string, maxLines = 10): string {
   const lines = historyContent
     .split(/\r?\n/)
     .map((line) => line.trimEnd())
@@ -362,7 +362,7 @@ export function formatRedeemStatus(historyContent: string, maxLines = 10): strin
   return ["Latest redeem history:", "```text", ...selected, "```"].join("\n");
 }
 
-export async function triggerRedeemWorkflow({
+async function triggerRedeemWorkflow({
   runGh = defaultRunGh,
   repo,
   ref,
@@ -423,7 +423,7 @@ export async function triggerRedeemWorkflow({
   throw new Error("Redeem workflow dispatch succeeded, but run ID was not discoverable yet");
 }
 
-export async function postDiscordFollowup({
+async function postDiscordFollowup({
   applicationId,
   interactionToken,
   content,
@@ -465,7 +465,7 @@ export async function postDiscordFollowup({
   return parsed;
 }
 
-export async function downloadDiscordAttachment({
+async function downloadDiscordAttachment({
   attachment,
   fetchImpl = fetch,
   timeoutMs = 30_000,
@@ -698,7 +698,7 @@ export async function updateDailyManifestAtomic({
   return doc;
 }
 
-export function r2ConfigFromEnv(env: Record<string, string | undefined>): R2Config {
+function r2ConfigFromEnv(env: Record<string, string | undefined>): R2Config {
   const raw = {
     accountId: env["CLOUDFLARE_ACCOUNT_ID"],
     accessKeyId: env["CLOUDFLARE_R2_ACCESS_KEY_ID"],
@@ -839,7 +839,7 @@ export async function uploadR2Object(options: SignedR2RequestOptions): Promise<{
   return signedR2Request({ ...options, method: "PUT" });
 }
 
-export async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
+async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
   bucket: string;
   key: string;
   sha256: string;
@@ -864,7 +864,7 @@ function getSignatureKey(
   return createHmac("sha256", kService).update("aws4_request").digest();
 }
 
-export async function handleGameStateCommand({
+async function handleGameStateCommand({
   payload,
   repo,
   ref,
