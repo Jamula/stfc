@@ -144,15 +144,31 @@ describe("redditDiscover skill & CLI wiring (#369)", () => {
     }
   });
 
-  it("fails closed before hitting Reddit when data/promo-code-dead.json is malformed", async () => {
+  it("fails closed before hitting Reddit when data/promo-code-dead.json is missing or malformed", async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "stfc-reddit-badcache-"));
     try {
       const promoPath = path.join(tmpDir, "promo-codes.txt");
+      const missingDeadPath = path.join(tmpDir, "does-not-exist.json");
       const deadPath = path.join(tmpDir, "promo-code-dead.json");
       await fs.writeFile(promoPath, "", "utf8");
       await fs.writeFile(deadPath, "{ malformed json", "utf8");
 
       let fetchCalled = false;
+      const missingOut = await redditDiscover({
+        argv: ["--mode", "rss", "--promo-codes", promoPath, "--dead-codes", missingDeadPath],
+        now: () => FIXED_NOW,
+        env: {},
+        writer: { log: () => {}, error: () => {} },
+        fetchImpl: async () => {
+          fetchCalled = true;
+          return new Response("", { status: 200 });
+        },
+      });
+
+      assert.equal(fetchCalled, false, "must not call Reddit when dead-code cache is missing");
+      assert.equal(missingOut.exitCode, REDDIT_DISCOVER_EXIT_INFRA_FAILURE);
+      assert.equal((missingOut.result as RedditScanReport).status, "dead_code_cache_unavailable");
+
       const out = await redditDiscover({
         argv: ["--mode", "rss", "--promo-codes", promoPath, "--dead-codes", deadPath],
         now: () => FIXED_NOW,

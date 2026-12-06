@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   extractRedditPromoCandidates,
+  extractRedditSafeCodeRecords,
   parseRedditAtomFeed,
   parseRedditListingJson,
 } from "../../src/discord/redditFeed.ts";
@@ -155,5 +156,91 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     assert.equal(discovery.droppedModeration, 1, "zero-width-obfuscated @everyone must be caught");
     assert.deepEqual(discovery.candidates.map((c) => c.code), ["WARP26"]);
     assert.equal(discovery.candidates[0]?.matchedText, "WARP26");
+  });
+
+  it("excludes parent link_title from comment candidate extraction and associates Ops eligibility per code", () => {
+    const commentListing = {
+      kind: "Listing",
+      data: {
+        children: [
+          {
+            kind: "t1",
+            data: {
+              name: "t1_followup",
+              link_title: "Promo code STALE26 for Ops 10+",
+              body: "Any new codes?",
+              permalink: "/r/startrekfleetcommand/comments/old/thread/followup/",
+              created_utc: 1763890000,
+            },
+          },
+          {
+            kind: "t3",
+            data: {
+              name: "t3_multi",
+              title: "New webstore promo codes",
+              selftext: "FRESH26 for Ops 10+; OTHER77 for Ops 25+",
+              permalink: "/r/startrekfleetcommand/comments/multi/codes/",
+              created_utc: 1763891000,
+            },
+          },
+          {
+            kind: "t3",
+            data: {
+              name: "t3_ambiguous",
+              title: "Promo codes drop",
+              selftext: "ALPHA26 and BETA26 (Ops 10+ or Ops 25+)",
+              permalink: "/r/startrekfleetcommand/comments/ambig/codes/",
+              created_utc: 1763892000,
+            },
+          },
+        ],
+      },
+    };
+
+    const posts = parseRedditListingJson(commentListing);
+    const legacy = extractRedditPromoCandidates(posts);
+    const safe = extractRedditSafeCodeRecords(posts, {
+      source: "reddit-api",
+      seenAt: "2026-11-23T12:00:00.000Z",
+    });
+
+    assert.equal(
+      legacy.candidates.some((c) => c.code === "STALE26"),
+      false,
+      "parent link_title must not leak into comment extraction",
+    );
+    assert.equal(
+      safe.records.some((r) => r.code === "STALE26"),
+      false,
+      "parent link_title must not leak into safe comment records",
+    );
+
+    const legacyByCode = new Map(legacy.candidates.map((c) => [c.code, c]));
+    assert.deepEqual(legacyByCode.get("FRESH26")?.reportedOpsEligibility, {
+      status: "known",
+      minOps: 10,
+      summary: "Ops 10+",
+    });
+    assert.deepEqual(legacyByCode.get("OTHER77")?.reportedOpsEligibility, {
+      status: "known",
+      minOps: 25,
+      summary: "Ops 25+",
+    });
+    assert.equal(legacyByCode.get("ALPHA26")?.reportedOpsEligibility.status, "unknown");
+    assert.equal(legacyByCode.get("BETA26")?.reportedOpsEligibility.status, "unknown");
+
+    const safeByCode = new Map(safe.records.map((r) => [r.code, r]));
+    assert.deepEqual(safeByCode.get("FRESH26")?.reportedOpsEligibility, {
+      status: "known",
+      minOps: 10,
+      summary: "Ops 10+",
+    });
+    assert.deepEqual(safeByCode.get("OTHER77")?.reportedOpsEligibility, {
+      status: "known",
+      minOps: 25,
+      summary: "Ops 25+",
+    });
+    assert.equal(safeByCode.get("ALPHA26")?.reportedOpsEligibility.status, "unknown");
+    assert.equal(safeByCode.get("BETA26")?.reportedOpsEligibility.status, "unknown");
   });
 });

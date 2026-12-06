@@ -77,7 +77,24 @@ This discovery pipeline is strictly **read-only and fail-closed**:
 
 ## 4. Verification steps (Reddit discovery)
 
-Run a single bounded, read-only scan with explicit window and item caps:
+Because live operational state (`data/promo-code-dead.json` and `promo-codes.txt`)
+lives on the `automation-state` branch rather than `main`, `reddit-discover`
+**requires** an available dead-code cache file before scanning (a missing cache
+fails closed with `dead_code_cache_unavailable` / exit code `1` so expired codes
+are never reported as fresh).
+
+First export or restore the current `automation-state` cache locally:
+
+```bash
+git fetch origin automation-state
+git show origin/automation-state:data/promo-code-dead.json > /tmp/promo-code-dead.json
+git show origin/automation-state:promo-codes.txt > /tmp/promo-codes.txt
+```
+
+(On a brand-new repository where `automation-state` does not yet exist, create
+an explicit empty `{}` JSON file and pass it to `--dead-codes`.)
+
+Then run a single bounded, read-only scan with explicit window and item caps:
 
 ```bash
 # Public RSS check (no secrets required)
@@ -86,7 +103,9 @@ npm run skill:reddit-discover -- \
   --subreddit startrekfleetcommand \
   --window-hours 72 \
   --max-pages 1 \
-  --max-items 25
+  --max-items 25 \
+  --promo-codes /tmp/promo-codes.txt \
+  --dead-codes /tmp/promo-code-dead.json
 
 # Approved OAuth Data API check (requires REDDIT_CLIENT_ID, REDDIT_CLIENT_SECRET, REDDIT_USER_AGENT)
 npm run skill:reddit-discover -- \
@@ -96,6 +115,8 @@ npm run skill:reddit-discover -- \
   --max-pages 2 \
   --max-items 50 \
   --include-comments \
+  --promo-codes /tmp/promo-codes.txt \
+  --dead-codes /tmp/promo-code-dead.json \
   --json
 ```
 
@@ -112,7 +133,7 @@ Check the reported `status`, coverage counts, and exit code:
 | `challenge_blocked` | `1` | Reddit returned an HTML/JavaScript challenge page (even with HTTP 200/403/503). Do not bypass; use an approved OAuth app. |
 | `rate_limited` | `1` | HTTP 429 persisted after bounded `Retry-After` / exponential backoff retries. Wait for reset, lower `--max-pages`, or widen scan interval. |
 | `partial` | `1` | At least one feed succeeded and at least one failed. Coverage is incomplete; inspect per-source rows. |
-| `dead_code_cache_unavailable` | `1` | `data/promo-code-dead.json` could not be read or parsed. Repair the cache before scanning so invalid/expired codes are not re-proposed. |
+| `dead_code_cache_unavailable` | `1` | `data/promo-code-dead.json` (or `--dead-codes`) is missing or could not be parsed. Restore from `automation-state` or pass a valid cache via `--dead-codes` before scanning so invalid/expired codes are not re-proposed. |
 | `invalid_payload` / `network_error` | `1` | Upstream returned malformed XML/JSON or timed out / returned 5xx after retry. Retry later; never treat as a clean zero. |
 
 ### Evidence checklist for a verified run

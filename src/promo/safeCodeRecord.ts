@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { CORE_CODE_REGEX } from "../discord/extractor.ts";
+import { Outcomes } from "../lib/outcomes.ts";
 import { redactString } from "../lib/redact.ts";
 
 const IsoUtcSchema = z
@@ -97,7 +98,18 @@ export const SafePromoCodeRecordSchema = z
   })
   .strict()
   .superRefine((record, ctx) => {
-    if (record.redemptionEvidence?.verified && record.redemptionStatus !== "successful") {
+    if (record.redemptionStatus === "successful") {
+      if (
+        !record.redemptionEvidence ||
+        record.redemptionEvidence.verified !== true ||
+        record.redemptionEvidence.outcome !== Outcomes.CODE_REDEEMED
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `redemptionStatus 'successful' requires verified, dated redemptionEvidence with outcome '${Outcomes.CODE_REDEEMED}'`,
+        });
+      }
+    } else if (record.redemptionEvidence?.verified) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "redemptionEvidence.verified may only be true when redemptionStatus is 'successful'",
@@ -136,13 +148,13 @@ export function sanitizeEvidenceSnippet(raw: string, maxLength = 160): string | 
   return `${cleaned.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
 }
 
-const OPS_RANGE_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\b/i;
+const OPS_RANGE_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\b/gi;
 const OPS_MIN_PLUS_RE =
-  /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s*(?:\+(?!\w)|and\s+(?:up|above|higher)\b|or\s+(?:higher|above)\b)/i;
-const OPS_MIN_PREFIX_RE = /\b(?:min(?:imum)?|at\s+least)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b/i;
+  /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s*(?:\+(?!\w)|and\s+(?:up|above|higher)\b|or\s+(?:higher|above)\b)/gi;
+const OPS_MIN_PREFIX_RE = /\b(?:min(?:imum)?|at\s+least)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b/gi;
 const OPS_MAX_RE =
-  /\b(?:under|below|max(?:imum)?)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(?:<=|≤)\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+and\s+(?:under|below)\b/i;
-const OPS_EXACT_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+only\b/i;
+  /\b(?:under|below|max(?:imum)?)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(?:<=|≤)\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+and\s+(?:under|below)\b/gi;
+const OPS_EXACT_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+only\b/gi;
 const OPS_ALL_RE = /\b(?:all|any)\s+ops(?:\s*(?:levels?|lvls?))?\b/i;
 
 function parseBoundedOps(raw: string | undefined): number | undefined {
@@ -154,53 +166,88 @@ function parseBoundedOps(raw: string | undefined): number | undefined {
 
 /**
  * Conservatively extract stated Ops eligibility/restrictions from community
- * post text. Returns `{ status: "unknown", summary: "unknown" }` whenever
- * eligibility is not explicitly stated.
+ * post text. Combines compatible min/max bounds (e.g., "Ops 10+ and under Ops 20"
+ * -> Ops 10-19) and returns `{ status: "unknown", summary: "unknown" }` when
+ * eligibility is absent, contradictory, or ambiguous.
  */
 export function extractOpsEligibility(text: string): OpsEligibility {
-  const rangeMatch = OPS_RANGE_RE.exec(text);
-  if (rangeMatch) {
-    const minOps = parseBoundedOps(rangeMatch[1]);
-    const maxOps = parseBoundedOps(rangeMatch[2]);
-    if (minOps !== undefined && maxOps !== undefined && minOps <= maxOps) {
-      return { status: "known", minOps, maxOps, summary: `Ops ${minOps}-${maxOps}` };
+  const unknown: OpsEligibility = { status: "unknown", summary: "unknown" };
+  const mins = new Set<number>();
+  const maxes = new Set<number>();
+
+  for (const match of text.matchAll(OPS_RANGE_RE)) {
+    const minOps = parseBoundedOps(match[1]);
+    const maxOps = parseBoundedOps(match[2]);
+    if (minOps === undefined || maxOps === undefined || minOps > maxOps) {
+      return unknown;
     }
+    mins.add(minOps);
+    maxes.add(maxOps);
   }
 
-  const minPlusMatch = OPS_MIN_PLUS_RE.exec(text) ?? OPS_MIN_PREFIX_RE.exec(text);
-  if (minPlusMatch) {
-    const minOps = parseBoundedOps(minPlusMatch[1]);
-    if (minOps !== undefined) {
-      return { status: "known", minOps, summary: `Ops ${minOps}+` };
-    }
+  for (const match of text.matchAll(OPS_MIN_PLUS_RE)) {
+    const minOps = parseBoundedOps(match[1]);
+    if (minOps === undefined) return unknown;
+    mins.add(minOps);
   }
 
-  const maxMatch = OPS_MAX_RE.exec(text);
-  if (maxMatch) {
-    const rawBound = maxMatch[1] ?? maxMatch[2] ?? maxMatch[3];
+  for (const match of text.matchAll(OPS_MIN_PREFIX_RE)) {
+    const minOps = parseBoundedOps(match[1]);
+    if (minOps === undefined) return unknown;
+    mins.add(minOps);
+  }
+
+  for (const match of text.matchAll(OPS_MAX_RE)) {
+    const rawBound = match[1] ?? match[2] ?? match[3];
     const parsedBound = parseBoundedOps(rawBound);
-    if (parsedBound !== undefined) {
-      const isStrictUnder = /^\s*(?:under|below)\b/i.test(maxMatch[0]);
-      const maxOps = isStrictUnder ? parsedBound - 1 : parsedBound;
-      if (maxOps >= 1) {
-        return { status: "known", maxOps, summary: `Ops <=${maxOps}` };
-      }
-    }
+    if (parsedBound === undefined) return unknown;
+    const isStrictUnder = /^\s*(?:under|below)\b/i.test(match[0]);
+    const maxOps = isStrictUnder ? parsedBound - 1 : parsedBound;
+    if (maxOps < 1) return unknown;
+    maxes.add(maxOps);
   }
 
-  const exactMatch = OPS_EXACT_RE.exec(text);
-  if (exactMatch) {
-    const exactOps = parseBoundedOps(exactMatch[1]);
-    if (exactOps !== undefined) {
-      return { status: "known", minOps: exactOps, maxOps: exactOps, summary: `Ops ${exactOps}` };
-    }
+  for (const match of text.matchAll(OPS_EXACT_RE)) {
+    const exactOps = parseBoundedOps(match[1]);
+    if (exactOps === undefined) return unknown;
+    mins.add(exactOps);
+    maxes.add(exactOps);
   }
 
-  if (OPS_ALL_RE.test(text)) {
+  const hasNumeric = mins.size > 0 || maxes.size > 0;
+  const hasAllOps = OPS_ALL_RE.test(text);
+
+  if (hasAllOps && hasNumeric) {
+    return unknown;
+  }
+
+  if (mins.size > 1 || maxes.size > 1) {
+    return unknown;
+  }
+
+  const minOps = mins.size === 1 ? [...mins][0] : undefined;
+  const maxOps = maxes.size === 1 ? [...maxes][0] : undefined;
+
+  if (minOps !== undefined && maxOps !== undefined) {
+    if (minOps > maxOps) return unknown;
+    return {
+      status: "known",
+      minOps,
+      maxOps,
+      summary: minOps === maxOps ? `Ops ${minOps}` : `Ops ${minOps}-${maxOps}`,
+    };
+  }
+  if (minOps !== undefined) {
+    return { status: "known", minOps, summary: `Ops ${minOps}+` };
+  }
+  if (maxOps !== undefined) {
+    return { status: "known", maxOps, summary: `Ops <=${maxOps}` };
+  }
+  if (hasAllOps) {
     return { status: "known", minOps: 1, summary: "All Ops" };
   }
 
-  return { status: "unknown", summary: "unknown" };
+  return unknown;
 }
 
 export interface CreateSafePromoCodeRecordInput {
@@ -264,6 +311,14 @@ function mergeOpsEligibility(a: OpsEligibility, b: OpsEligibility): OpsEligibili
   };
 }
 
+function compareIsoTimestamps(a: string, b: string): number {
+  const diff = Date.parse(a) - Date.parse(b);
+  if (Number.isFinite(diff) && diff !== 0) {
+    return diff < 0 ? -1 : 1;
+  }
+  return a.localeCompare(b);
+}
+
 function mergeProvenance(
   a: readonly SourceProvenance[],
   b: readonly SourceProvenance[],
@@ -272,19 +327,19 @@ function mergeProvenance(
   for (const item of [...a, ...b]) {
     const key = `${item.source}|${item.permalink}`;
     const existing = byKey.get(key);
-    if (!existing || item.timestamp.localeCompare(existing.timestamp) < 0) {
+    if (!existing || compareIsoTimestamps(item.timestamp, existing.timestamp) < 0) {
       byKey.set(key, item);
     }
   }
   return [...byKey.values()].sort((left, right) => {
-    const ts = left.timestamp.localeCompare(right.timestamp);
+    const ts = compareIsoTimestamps(left.timestamp, right.timestamp);
     if (ts !== 0) return ts;
     return left.permalink.localeCompare(right.permalink);
   });
 }
 
 function comparePrimarySource(a: SafePromoCodeRecord, b: SafePromoCodeRecord): number {
-  const ts = a.sourceTimestamp.localeCompare(b.sourceTimestamp);
+  const ts = compareIsoTimestamps(a.sourceTimestamp, b.sourceTimestamp);
   if (ts !== 0) return ts;
   return a.sourcePermalink.localeCompare(b.sourcePermalink);
 }
@@ -316,15 +371,15 @@ export function mergeSafePromoCodeRecords(
         : existing;
 
     const firstSeenAt =
-      existing.firstSeenAt.localeCompare(candidate.firstSeenAt) <= 0
+      compareIsoTimestamps(existing.firstSeenAt, candidate.firstSeenAt) <= 0
         ? existing.firstSeenAt
         : candidate.firstSeenAt;
     const lastSeenAt =
-      existing.lastSeenAt.localeCompare(candidate.lastSeenAt) >= 0
+      compareIsoTimestamps(existing.lastSeenAt, candidate.lastSeenAt) >= 0
         ? existing.lastSeenAt
         : candidate.lastSeenAt;
     const lastCheckedAt =
-      existing.lastCheckedAt.localeCompare(candidate.lastCheckedAt) >= 0
+      compareIsoTimestamps(existing.lastCheckedAt, candidate.lastCheckedAt) >= 0
         ? existing.lastCheckedAt
         : candidate.lastCheckedAt;
 

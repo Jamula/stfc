@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { Outcomes } from "../../src/lib/outcomes.ts";
 import {
   SafePromoCodeRecordSchema,
   computePromoDedupHash,
@@ -43,6 +44,20 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       minOps: 1,
       summary: "All Ops",
     });
+    assert.deepEqual(extractOpsEligibility("Works for Ops 10+ and under Ops 20"), {
+      status: "known",
+      minOps: 10,
+      maxOps: 19,
+      summary: "Ops 10-19",
+    });
+    assert.deepEqual(extractOpsEligibility("Contradictory Ops 30+ and under Ops 20"), {
+      status: "unknown",
+      summary: "unknown",
+    });
+    assert.deepEqual(extractOpsEligibility("Ambiguous Ops 10+ or Ops 25+"), {
+      status: "unknown",
+      summary: "unknown",
+    });
     assert.deepEqual(extractOpsEligibility("New promo code WARP26 in the web store!"), {
       status: "unknown",
       summary: "unknown",
@@ -69,6 +84,7 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       redemptionStatus: "reported",
       redemptionEvidence: {
         verified: true,
+        outcome: Outcomes.CODE_REDEEMED,
         checkedAt: "2026-11-20T13:00:00Z",
       },
     });
@@ -78,16 +94,68 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       "reported candidate must never allow redemptionEvidence.verified = true",
     );
 
+    const missingEvidenceSuccessful = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "successful",
+    });
+    assert.equal(
+      missingEvidenceSuccessful.success,
+      false,
+      "successful status must require redemptionEvidence",
+    );
+
+    const contradictoryOutcomeSuccessful = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "successful",
+      redemptionEvidence: {
+        verified: true,
+        outcome: Outcomes.CODE_INVALID_OR_EXPIRED,
+        checkedAt: "2026-11-20T13:05:00Z",
+      },
+    });
+    assert.equal(
+      contradictoryOutcomeSuccessful.success,
+      false,
+      "successful status must reject failure outcomes",
+    );
+
     const validVerified = SafePromoCodeRecordSchema.safeParse({
       ...reported,
       redemptionStatus: "successful",
       redemptionEvidence: {
         verified: true,
-        outcome: "REDEEMED",
+        outcome: Outcomes.CODE_REDEEMED,
         checkedAt: "2026-11-20T13:05:00Z",
       },
     });
     assert.equal(validVerified.success, true);
+  });
+
+  it("orders timestamps with and without fractional seconds by parsed instant during merge", () => {
+    const earlierWholeSecond = createReportedPromoCodeRecord({
+      code: "TIME26",
+      source: "reddit-rss",
+      sourcePermalink: "https://www.reddit.com/r/startrekfleetcommand/comments/early/time/",
+      sourceTimestamp: "2026-11-20T10:00:00Z",
+      seenAt: "2026-11-20T10:00:00Z",
+    });
+    const laterFractionalSecond = createReportedPromoCodeRecord({
+      code: "TIME26",
+      source: "discord-announcement",
+      sourcePermalink: "https://discord.com/channels/1/2/3",
+      sourceTimestamp: "2026-11-20T10:00:00.500Z",
+      seenAt: "2026-11-20T10:00:00.500Z",
+    });
+
+    const merged = mergeSafePromoCodeRecords([laterFractionalSecond, earlierWholeSecond]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0]?.sourceTimestamp, "2026-11-20T10:00:00Z");
+    assert.equal(merged[0]?.sourcePermalink, earlierWholeSecond.sourcePermalink);
+    assert.equal(merged[0]?.firstSeenAt, "2026-11-20T10:00:00Z");
+    assert.equal(merged[0]?.lastSeenAt, "2026-11-20T10:00:00.500Z");
+    assert.equal(merged[0]?.lastCheckedAt, "2026-11-20T10:00:00.500Z");
+    assert.equal(merged[0]?.provenance[0]?.timestamp, "2026-11-20T10:00:00Z");
+    assert.equal(merged[0]?.provenance[1]?.timestamp, "2026-11-20T10:00:00.500Z");
   });
 
   it("merges cross-source sightings, preserves earliest provenance, and flags Ops conflicts", () => {

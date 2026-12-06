@@ -21,7 +21,7 @@ import {
 } from "../promo/safeCodeRecord.ts";
 import {
   extractRedditSafeCodeRecords,
-  parseRedditAtomFeed,
+  parseRedditAtomFeedDetailed,
   parseRedditListingPage,
   type RedditPostItem,
 } from "./redditFeed.ts";
@@ -292,28 +292,31 @@ export function redactRedditSecrets(input: string, secrets: readonly string[]): 
 
 // ── Header / response inspection ────────────────────────────────────────────
 
+/**
+ * Parse the server's required wait delay from `Retry-After` or
+ * `X-Ratelimit-Reset` WITHOUT clamping to `maxBackoffMs`, so callers can
+ * compare the full required delay against their bounded wait budget and fail
+ * closed with `rate_limited` rather than retrying early.
+ */
 export function parseRetryAfterMs(
   retryAfterHeader: string | null,
   resetHeader: string | null,
   nowMs: number,
-  maxBackoffMs: number,
 ): number | undefined {
   if (retryAfterHeader) {
     const trimmed = retryAfterHeader.trim();
     if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const ms = Math.ceil(Number(trimmed) * 1000);
-      return Math.max(0, Math.min(maxBackoffMs, ms));
+      return Math.max(0, Math.ceil(Number(trimmed) * 1000));
     }
     const parsedDate = Date.parse(trimmed);
     if (Number.isFinite(parsedDate)) {
-      return Math.max(0, Math.min(maxBackoffMs, parsedDate - nowMs));
+      return Math.max(0, parsedDate - nowMs);
     }
   }
   if (resetHeader) {
     const trimmed = resetHeader.trim();
     if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const ms = Math.ceil(Number(trimmed) * 1000);
-      return Math.max(0, Math.min(maxBackoffMs, ms));
+      return Math.max(0, Math.ceil(Number(trimmed) * 1000));
     }
   }
   return undefined;
@@ -325,6 +328,17 @@ function parseOptionalNumber(raw: string | null): number | undefined {
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
+function isValidJsonPayload(body: string): boolean {
+  const trimmed = body.trim();
+  if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return false;
+  try {
+    JSON.parse(trimmed);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function isChallengeOrHtmlBlock(contentType: string | null, body: string): boolean {
   const ct = (contentType ?? "").toLowerCase();
   if (ct.includes("text/html") || ct.includes("application/xhtml")) {
@@ -332,7 +346,12 @@ export function isChallengeOrHtmlBlock(contentType: string | null, body: string)
   }
   const head = body.slice(0, 4096);
   if (HTML_MARKER_RE.test(head)) return true;
-  if (CHALLENGE_MARKER_RE.test(head) && !head.includes("<feed")) return true;
+  // Exempt valid JSON payloads (validated separately by the OAuth parser) so
+  // ordinary Reddit posts discussing CAPTCHAs/JavaScript do not false-positive.
+  if ((ct.includes("application/json") || ct.includes("+json") || head.trimStart().startsWith("{")) && isValidJsonPayload(body)) {
+    return false;
+  }
+  if (CHALLENGE_MARKER_RE.test(head) && !/<feed\b/i.test(head)) return true;
   return false;
 }
 
@@ -635,6 +654,8 @@ export async function runRedditDiscoveryScan(
     );
   }
 
+  let nextPermittedRequestAtMs = 0;
+
   async function requestWithBackoff(
     url: string,
     init: RequestInit,
@@ -643,6 +664,21 @@ export async function runRedditDiscoveryScan(
     let transientRetries = 0;
 
     for (;;) {
+      const preWaitMs = nextPermittedRequestAtMs - nowFn().getTime();
+      if (preWaitMs > 0) {
+        if (preWaitMs > maxBackoffMs) {
+          throw new RedditRateLimitError(
+            `Reddit rate-limit reset delay (${preWaitMs}ms) exceeds bounded wait budget (${maxBackoffMs}ms).`,
+            {
+              retryAfterMs: preWaitMs,
+              retriesAttempted: rateLimitRetries,
+            },
+          );
+        }
+        await sleep(preWaitMs);
+        nextPermittedRequestAtMs = 0;
+      }
+
       let response: Response;
       let responseStatus: number | undefined;
       let body: string;
@@ -674,11 +710,11 @@ export async function runRedditDiscoveryScan(
       const contentType = response.headers.get("content-type");
       const remaining = parseOptionalNumber(response.headers.get("x-ratelimit-remaining"));
       const resetSeconds = parseOptionalNumber(response.headers.get("x-ratelimit-reset"));
+      const nowMs = nowFn().getTime();
       const retryAfterMs = parseRetryAfterMs(
         response.headers.get("retry-after"),
         response.headers.get("x-ratelimit-reset"),
-        nowFn().getTime(),
-        maxBackoffMs,
+        nowMs,
       );
       const rateLimit: RedditRateLimitInfo = {
         ...(remaining !== undefined ? { remaining } : {}),
@@ -688,6 +724,15 @@ export async function runRedditDiscoveryScan(
       };
 
       if (response.status === 429) {
+        if (retryAfterMs !== undefined && retryAfterMs > maxBackoffMs) {
+          throw new RedditRateLimitError(
+            `Reddit rate-limited request (HTTP 429); server requested ${retryAfterMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
+            {
+              retryAfterMs,
+              retriesAttempted: rateLimitRetries,
+            },
+          );
+        }
         if (rateLimitRetries < rateLimitRetryCap) {
           const delayMs =
             retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
@@ -702,6 +747,11 @@ export async function runRedditDiscoveryScan(
             retriesAttempted: rateLimitRetries,
           },
         );
+      }
+
+      if (remaining === 0 && resetSeconds !== undefined && resetSeconds > 0) {
+        const resetAtMs = nowMs + Math.ceil(resetSeconds * 1000);
+        nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, resetAtMs);
       }
 
       if (response.status === 401) {
@@ -822,8 +872,6 @@ export async function runRedditDiscoveryScan(
         windowEndMs,
         verifiedAt,
         requestWithBackoff,
-        sleep,
-        maxBackoffMs,
         secretsToRedact,
       });
       sources.push(coverage.coverage);
@@ -903,8 +951,6 @@ interface ScanSingleSourceArgs {
   windowEndMs: number;
   verifiedAt: string;
   requestWithBackoff: (url: string, init: RequestInit) => Promise<HttpAttemptResult>;
-  sleep: (ms: number) => Promise<void>;
-  maxBackoffMs: number;
   secretsToRedact: readonly string[];
 }
 
@@ -962,7 +1008,7 @@ async function scanSingleRedditSource(args: ScanSingleSourceArgs): Promise<{
       pagesFetched += 1;
 
       const parsed = parseFeedResponse(args.accessMethod, res.body, res.status, limit);
-      if (parsed.posts.length === 0) {
+      if (parsed.rawEntries === 0) {
         break;
       }
 
@@ -1011,10 +1057,6 @@ async function scanSingleRedditSource(args: ScanSingleSourceArgs): Promise<{
 
       seenCursors.add(nextCursor);
       cursor = nextCursor;
-
-      if (res.rateLimit.remaining === 0 && res.rateLimit.resetSeconds !== undefined && res.rateLimit.resetSeconds > 0) {
-        await args.sleep(Math.min(args.maxBackoffMs, Math.ceil(res.rateLimit.resetSeconds * 1000)));
-      }
     }
 
     const extraction = extractRedditSafeCodeRecords(inWindowPosts, {
@@ -1108,7 +1150,7 @@ function parseFeedResponse(
   body: string,
   httpStatus: number,
   requestedLimit: number,
-): { posts: RedditPostItem[]; after: string | null } {
+): { posts: RedditPostItem[]; after: string | null; rawEntries: number; rejectedEntries: number } {
   if (accessMethod === "reddit-api") {
     let json: unknown;
     try {
@@ -1116,24 +1158,39 @@ function parseFeedResponse(
     } catch {
       throw new RedditInvalidPayloadError("Reddit OAuth response was not valid JSON.", httpStatus);
     }
+    let page: ReturnType<typeof parseRedditListingPage>;
     try {
-      return parseRedditListingPage(json);
+      page = parseRedditListingPage(json);
     } catch (err) {
       throw new RedditInvalidPayloadError(
         err instanceof Error ? err.message : "Reddit OAuth listing payload had an invalid shape.",
         httpStatus,
       );
     }
+    if (page.rejectedEntries > 0) {
+      throw new RedditInvalidPayloadError(
+        `Reddit OAuth listing contained ${page.rejectedEntries}/${page.rawEntries} unreadable or incomplete entries.`,
+        httpStatus,
+      );
+    }
+    return page;
   }
 
   const atomValidationError = validateRedditAtomDocument(body);
   if (atomValidationError) {
     throw new RedditInvalidPayloadError(atomValidationError, httpStatus);
   }
-  const posts = parseRedditAtomFeed(body);
-  const lastId = posts.length > 0 ? posts[posts.length - 1]!.id : "";
-  const after = posts.length >= requestedLimit && REDDIT_FULLNAME_RE.test(lastId) ? lastId : null;
-  return { posts, after };
+  const parsed = parseRedditAtomFeedDetailed(body);
+  if (parsed.rejectedEntries > 0) {
+    throw new RedditInvalidPayloadError(
+      `Reddit RSS Atom feed contained ${parsed.rejectedEntries}/${parsed.rawEntries} unreadable or untrusted entries.`,
+      httpStatus,
+    );
+  }
+  const lastId = parsed.posts.length > 0 ? parsed.posts[parsed.posts.length - 1]!.id : "";
+  const after =
+    parsed.rawEntries >= requestedLimit && REDDIT_FULLNAME_RE.test(lastId) ? lastId : null;
+  return { ...parsed, after };
 }
 
 function classifyRedditError(

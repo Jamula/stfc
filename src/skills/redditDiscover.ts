@@ -5,6 +5,7 @@
 // `data/promo-code-dead.json`, and outputs reviewable `SafePromoCodeRecord`
 // reports. Never triggers automatic promo redemption or mutates local files.
 
+import { promises as fs } from "node:fs";
 import {
   DEFAULT_DEAD_CODES_PATH,
   DeadCodeCacheError,
@@ -263,6 +264,13 @@ export async function redditDiscover(
   let knownPromoCodes: Set<string>;
   let deadCodes: Set<string>;
   try {
+    try {
+      await fs.access(deadCodesPath);
+    } catch {
+      throw new DeadCodeCacheError(
+        `Dead-code cache not found at ${deadCodesPath}. Restore data/promo-code-dead.json from the automation-state branch or pass --dead-codes <path> (see docs/REDDIT-DISCOVERY-SETUP.md).`,
+      );
+    }
     const [knownList, deadSet] = await Promise.all([
       readPromoCodes(promoCodesPath),
       readDeadCodes(deadCodesPath),
@@ -308,7 +316,7 @@ export async function redditDiscover(
       candidates: { fresh: [], alreadyKnown: [], deadCached: [] },
       errorMessage: isDeadCacheErr || isPromoErr ? detail : `Failed to load local promo code state: ${detail}`,
       remediation: isDeadCacheErr
-        ? "Repair data/promo-code-dead.json before running discovery so dead codes are not re-proposed."
+        ? "Restore data/promo-code-dead.json from the automation-state branch (or pass --dead-codes <path>) and ensure it is valid JSON before running discovery so dead codes are not re-proposed."
         : "Check local promo-codes.txt readability and retry.",
     };
     await emitReport(report, flags.json, writer, opts.summary);

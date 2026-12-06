@@ -474,5 +474,183 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     });
     assert.equal(selfClosingEmpty.status, "ok");
     assert.equal(selfClosingEmpty.totals.itemsFetched, 0);
+
+    const unparseableAtomEntry = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response(
+          '<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><id>t3_bad</id><title>Missing link and date</title></entry></feed>',
+          { status: 200, headers: { "content-type": "application/atom+xml" } },
+        ),
+    });
+    assert.equal(unparseableAtomEntry.status, "invalid_payload");
+  });
+
+  it("exempts valid OAuth JSON from challenge text heuristics, fails on unreadable OAuth entries, and enforces Retry-After / cross-source reset budgets", async () => {
+    // 1. Valid OAuth JSON discussing "enable javascript" / "verify you are human" must NOT trigger challenge_blocked.
+    const validJsonWithChallengePhrase = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: {
+        REDDIT_CLIENT_ID: "cid-1",
+        REDDIT_CLIENT_SECRET: "csec-1",
+        REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+      },
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-1" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: null,
+              children: [
+                {
+                  kind: "t3",
+                  data: {
+                    name: "t3_js",
+                    title: "Promo code JSCODE26 (enable javascript if store asks to verify you are human)",
+                    selftext: "Claim JSCODE26 on the webstore",
+                    permalink: "/r/startrekfleetcommand/comments/js/jscode/",
+                    created_utc: Math.floor(Date.parse("2026-11-23T11:00:00Z") / 1000),
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    assert.equal(validJsonWithChallengePhrase.status, "ok");
+    assert.deepEqual(
+      validJsonWithChallengePhrase.candidates.fresh.map((c) => c.code),
+      ["JSCODE26"],
+    );
+
+    // 2. OAuth listing with non-empty data.children missing required fields (created_utc) + after cursor must fail closed.
+    const unreadableOauth = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: {
+        REDDIT_CLIENT_ID: "cid-1",
+        REDDIT_CLIENT_SECRET: "csec-1",
+        REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+      },
+      fetchImpl: async (input) => {
+        if (String(input).includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-1" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: "t3_next",
+              children: [{ kind: "t3", data: { name: "t3_broken", title: "No timestamp" } }],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+    assert.equal(unreadableOauth.status, "invalid_payload");
+
+    // 3. Retry-After exceeding maxBackoffMs must fail closed with rate_limited without retrying early.
+    const earlySleeps: number[] = [];
+    let earlyCalls = 0;
+    const overBudgetRetryAfter = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        earlySleeps.push(ms);
+      },
+      fetchImpl: async () => {
+        earlyCalls += 1;
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "120" },
+        });
+      },
+    });
+    assert.equal(overBudgetRetryAfter.status, "rate_limited");
+    assert.equal(earlyCalls, 1, "must not retry early when Retry-After exceeds maxBackoffMs");
+    assert.deepEqual(earlySleeps, []);
+    assert.equal(overBudgetRetryAfter.sources[0]?.rateLimit.retryAfterMs, 120_000);
+
+    // 4. Reset delay on final page of posts must be enforced before requesting comments across source boundaries.
+    const crossSourceSleeps: number[] = [];
+    const crossSource = await runRedditDiscoveryScan({
+      mode: "rss",
+      includeComments: true,
+      maxPages: 1,
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        crossSourceSleeps.push(ms);
+      },
+      fetchImpl: async (input) => {
+        if (String(input).includes("/new/.rss")) {
+          return new Response(buildAtomXml([]), {
+            status: 200,
+            headers: {
+              "content-type": "application/atom+xml",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": "4",
+            },
+          });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(crossSource.status, "ok");
+    assert.deepEqual(crossSourceSleeps, [4000]);
+
+    // 5. Cross-source reset delay exceeding maxBackoffMs stops the second feed with rate_limited (partial overall).
+    let commentsFetched = false;
+    const crossSourceOverBudget = await runRedditDiscoveryScan({
+      mode: "rss",
+      includeComments: true,
+      maxPages: 1,
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 10_000,
+      fetchImpl: async (input) => {
+        if (String(input).includes("/new/.rss")) {
+          return new Response(buildAtomXml([]), {
+            status: 200,
+            headers: {
+              "content-type": "application/atom+xml",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": "90",
+            },
+          });
+        }
+        commentsFetched = true;
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(commentsFetched, false, "second feed must not be fetched when reset delay exceeds budget");
+    assert.equal(crossSourceOverBudget.status, "partial");
+    assert.equal(crossSourceOverBudget.sources[1]?.status, "rate_limited");
+    assert.equal(crossSourceOverBudget.sources[1]?.rateLimit.retryAfterMs, 90_000);
   });
 });

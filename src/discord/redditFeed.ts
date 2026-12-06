@@ -23,6 +23,14 @@ export interface RedditPostItem {
 export interface RedditListingPage {
   posts: RedditPostItem[];
   after: string | null;
+  rawEntries: number;
+  rejectedEntries: number;
+}
+
+export interface RedditAtomFeedParseResult {
+  posts: RedditPostItem[];
+  rawEntries: number;
+  rejectedEntries: number;
 }
 
 export interface RedditCodeCandidate {
@@ -133,14 +141,21 @@ function normalizeTimestamp(raw: unknown): string | undefined {
 
 /**
  * Parse a Reddit Atom/RSS XML feed (e.g. `/r/startrekfleetcommand/new/.rss`)
- * into normalized post records with verified reddit.com permalinks.
+ * into normalized post records plus raw/rejected entry counts so callers can
+ * detect unreadable or malformed entries rather than reporting a clean zero.
  */
-export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
+export function parseRedditAtomFeedDetailed(xml: string): RedditAtomFeedParseResult {
   const posts: RedditPostItem[] = [];
+  let rawEntries = 0;
+  let rejectedEntries = 0;
+
   for (const match of xml.matchAll(ENTRY_RE)) {
+    rawEntries += 1;
     const block = match[1] ?? "";
     const id = readXmlTag(block, "id");
-    const title = readXmlTag(block, "title");
+    const isComment = id.startsWith("t1_");
+    const rawTitle = readXmlTag(block, "title");
+    const title = isComment ? "Reddit comment" : rawTitle;
     const contentRaw = readXmlTag(block, "content") || readXmlTag(block, "summary");
     const body = stripHtmlTags(contentRaw);
     const updatedRaw = readXmlTag(block, "updated") || readXmlTag(block, "published");
@@ -150,7 +165,10 @@ export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
     const authorRawBlock = readRawXmlTag(block, "author");
     const authorName = readXmlTag(authorRawBlock, "name") || undefined;
 
-    if (!id || !title || !permalink || !publishedAt) continue;
+    if (!id || !rawTitle || !permalink || !publishedAt) {
+      rejectedEntries += 1;
+      continue;
+    }
     posts.push({
       id,
       title,
@@ -158,17 +176,25 @@ export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
       permalink,
       publishedAt,
       ...(authorName ? { author: authorName } : {}),
-      itemKind: id.startsWith("t1_") ? "comment" : "post",
+      itemKind: isComment ? "comment" : "post",
     });
   }
-  return posts;
+  return { posts, rawEntries, rejectedEntries };
+}
+
+/**
+ * Parse a Reddit Atom/RSS XML feed (e.g. `/r/startrekfleetcommand/new/.rss`)
+ * into normalized post records with verified reddit.com permalinks.
+ */
+export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
+  return parseRedditAtomFeedDetailed(xml).posts;
 }
 
 /**
  * Parse an authenticated Reddit OAuth Data API listing JSON payload
  * (`https://oauth.reddit.com/r/<subreddit>/new.json` or `/comments.json`),
- * returning both normalized post/comment items and the `after` cursor for
- * bounded pagination.
+ * returning normalized post/comment items, the `after` cursor, and raw/rejected
+ * entry counts for fail-closed coverage accounting.
  */
 export function parseRedditListingPage(payload: unknown): RedditListingPage {
   if (!payload || typeof payload !== "object") {
@@ -186,18 +212,27 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
   const after = typeof rawAfter === "string" && rawAfter.trim().length > 0 ? rawAfter.trim() : null;
 
   const posts: RedditPostItem[] = [];
+  const rawEntries = children.length;
+  let rejectedEntries = 0;
+
   for (const child of children) {
-    if (!child || typeof child !== "object") continue;
+    if (!child || typeof child !== "object") {
+      rejectedEntries += 1;
+      continue;
+    }
     const childKind = (child as { kind?: unknown }).kind;
     const item = (child as { data?: Record<string, unknown> }).data;
-    if (!item || typeof item !== "object") continue;
+    if (!item || typeof item !== "object") {
+      rejectedEntries += 1;
+      continue;
+    }
 
     const id = typeof item.name === "string" && item.name ? item.name : typeof item.id === "string" ? item.id : "";
     const isComment = childKind === "t1" || id.startsWith("t1_");
+    // Keep parent submission `link_title` out of comment content so a fresh
+    // comment on an old promo thread never re-reports the parent's stale code.
     const title = isComment
-      ? typeof item.link_title === "string" && item.link_title.trim().length > 0
-        ? item.link_title.trim()
-        : "Reddit comment"
+      ? "Reddit comment"
       : typeof item.title === "string"
         ? item.title.trim()
         : "";
@@ -219,7 +254,10 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
         ? item.author
         : undefined;
 
-    if (!id || !title || !permalink || !publishedAt) continue;
+    if (!id || !title || !permalink || !publishedAt) {
+      rejectedEntries += 1;
+      continue;
+    }
     posts.push({
       id,
       title,
@@ -230,7 +268,7 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
       itemKind: isComment ? "comment" : "post",
     });
   }
-  return { posts, after };
+  return { posts, after, rawEntries, rejectedEntries };
 }
 
 /**
@@ -284,6 +322,80 @@ function collectUppercaseTokens(normalizedText: string): Set<string> {
   return out;
 }
 
+function comparePublishedAt(a: RedditPostItem, b: RedditPostItem): number {
+  const diff = Date.parse(a.publishedAt) - Date.parse(b.publishedAt);
+  if (Number.isFinite(diff) && diff !== 0) {
+    return diff < 0 ? -1 : 1;
+  }
+  return a.publishedAt.localeCompare(b.publishedAt);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function segmentMentionsCode(segment: string, code: string): boolean {
+  const re = new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(code)}(?![A-Za-z0-9])`, "i");
+  return re.test(segment);
+}
+
+/**
+ * Associate stated Ops eligibility with a specific candidate code. When a post
+ * reports multiple codes, only apply restrictions found in clause(s) that
+ * uniquely reference this code (not any other extracted code); otherwise return
+ * `{ status: "unknown", summary: "unknown" }`.
+ */
+function extractOpsEligibilityForCode(
+  text: string,
+  code: string,
+  allCodesInPost: readonly string[],
+): OpsEligibility {
+  if (allCodesInPost.length <= 1) {
+    return extractOpsEligibility(text);
+  }
+
+  const otherCodes = allCodesInPost.filter((c) => c !== code);
+  const segments = text
+    .split(/(?:\r?\n|[;|•])+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+
+  const exclusiveSegments = segments.filter(
+    (seg) =>
+      segmentMentionsCode(seg, code) &&
+      !otherCodes.some((other) => segmentMentionsCode(seg, other)),
+  );
+
+  if (exclusiveSegments.length === 0) {
+    return { status: "unknown", summary: "unknown" };
+  }
+
+  return extractOpsEligibility(exclusiveSegments.join("\n"));
+}
+
+function preparePostContent(post: RedditPostItem): {
+  combined: string;
+  channelLabel: string;
+  evidenceSnippet?: string;
+} {
+  const isComment = post.itemKind === "comment" || post.id.startsWith("t1_");
+  const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
+  const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
+  // Comments use only their own body so parent thread titles cannot bleed into
+  // comment-dated candidate extraction or evidence snippets.
+  const combined = isComment ? cleanBody.trim() : `${cleanTitle}\n${cleanBody}`.trim();
+  const channelLabel =
+    !isComment && PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc";
+  const evidenceSnippet = sanitizeEvidenceSnippet(
+    isComment ? cleanBody : cleanBody ? `${cleanTitle} — ${cleanBody}` : cleanTitle,
+  );
+  return {
+    combined,
+    channelLabel,
+    ...(evidenceSnippet ? { evidenceSnippet } : {}),
+  };
+}
+
 /**
  * Extract reviewable promo-code candidates from normalized Reddit posts.
  *
@@ -299,13 +411,13 @@ function collectUppercaseTokens(normalizedText: string): Set<string> {
  *    provenance (`permalink` + `publishedAt`). Does NOT trigger auto-redemption.
  */
 export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): RedditDiscoveryResult {
-  const ordered = [...posts].sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
+  const ordered = [...posts].sort(comparePublishedAt);
   const byCode = new Map<string, RedditCodeCandidate>();
   let droppedModeration = 0;
 
   for (const post of ordered) {
-    const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
-    const combined = `${cleanTitle}\n${post.body.replace(ZERO_WIDTH_RE, "")}`.trim();
+    const { combined, channelLabel, evidenceSnippet } = preparePostContent(post);
+    if (!combined) continue;
     if (isExcludedByModeration(combined, { channelLabel: "reddit-stfc" })) {
       droppedModeration += 1;
       continue;
@@ -315,18 +427,19 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
     }
 
     const uppercaseTokens = collectUppercaseTokens(combined);
-    const extracted = extractCodesFromMessage(combined, {
-      channelLabel: PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc",
-    });
-    const reportedOpsEligibility = extractOpsEligibility(combined);
-    const evidenceSnippet = sanitizeEvidenceSnippet(
-      post.body ? `${cleanTitle} — ${post.body.replace(ZERO_WIDTH_RE, "")}` : cleanTitle,
+    const validCandidates = extractCodesFromMessage(combined, { channelLabel }).filter(
+      (candidate) =>
+        uppercaseTokens.has(candidate.value) && !REDDIT_HEADER_STOPLIST.has(candidate.value),
     );
+    const allCodesInPost = validCandidates.map((c) => c.value);
 
-    for (const candidate of extracted) {
-      if (!uppercaseTokens.has(candidate.value)) continue;
-      if (REDDIT_HEADER_STOPLIST.has(candidate.value)) continue;
+    for (const candidate of validCandidates) {
       if (byCode.has(candidate.value)) continue;
+      const reportedOpsEligibility = extractOpsEligibilityForCode(
+        combined,
+        candidate.value,
+        allCodesInPost,
+      );
       byCode.set(candidate.value, {
         code: candidate.value,
         matchedText: candidate.value,
@@ -367,14 +480,13 @@ export function extractRedditSafeCodeRecords(
     seenAt: string;
   },
 ): RedditSafeRecordExtractionResult {
-  const ordered = [...posts].sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
+  const ordered = [...posts].sort(comparePublishedAt);
   const rawRecords: SafePromoCodeRecord[] = [];
   let droppedModeration = 0;
 
   for (const post of ordered) {
-    const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
-    const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
-    const combined = `${cleanTitle}\n${cleanBody}`.trim();
+    const { combined, channelLabel, evidenceSnippet } = preparePostContent(post);
+    if (!combined) continue;
     if (isExcludedByModeration(combined, { channelLabel: "reddit-stfc" })) {
       droppedModeration += 1;
       continue;
@@ -384,17 +496,18 @@ export function extractRedditSafeCodeRecords(
     }
 
     const uppercaseTokens = collectUppercaseTokens(combined);
-    const extracted = extractCodesFromMessage(combined, {
-      channelLabel: PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc",
-    });
-    const reportedOpsEligibility = extractOpsEligibility(combined);
-    const evidenceSnippet = sanitizeEvidenceSnippet(
-      cleanBody ? `${cleanTitle} — ${cleanBody}` : cleanTitle,
+    const validCandidates = extractCodesFromMessage(combined, { channelLabel }).filter(
+      (candidate) =>
+        uppercaseTokens.has(candidate.value) && !REDDIT_HEADER_STOPLIST.has(candidate.value),
     );
+    const allCodesInPost = validCandidates.map((c) => c.value);
 
-    for (const candidate of extracted) {
-      if (!uppercaseTokens.has(candidate.value)) continue;
-      if (REDDIT_HEADER_STOPLIST.has(candidate.value)) continue;
+    for (const candidate of validCandidates) {
+      const reportedOpsEligibility = extractOpsEligibilityForCode(
+        combined,
+        candidate.value,
+        allCodesInPost,
+      );
       rawRecords.push(
         createReportedPromoCodeRecord({
           code: candidate.value,
