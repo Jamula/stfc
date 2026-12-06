@@ -224,7 +224,13 @@ describe("redditDiscover skill & CLI wiring (#369)", () => {
     }
   });
 
-  it("wires `reddit-discover` into src/cli.ts as an account-free skill", () => {
+  it("wires `reddit-discover` into src/cli.ts as an account-free skill and loads optional .env via package script", async () => {
+    const pkg = JSON.parse(await fs.readFile("package.json", "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+    const scriptCmd = pkg.scripts?.["skill:reddit-discover"] ?? "";
+    assert.match(scriptCmd, /--env-file-if-exists=\.env/);
+
     const output = execFileSync(
       process.execPath,
       ["--import", "tsx", "src/cli.ts", "reddit-discover", "--help"],
@@ -234,5 +240,60 @@ describe("redditDiscover skill & CLI wiring (#369)", () => {
       },
     );
     assert.match(output, /Usage: stfc-gift-redeemer reddit-discover/);
+
+    // Verify optional .env loading in an isolated temp directory (partial OAuth
+    // config fails closed with missing_config before making any network calls).
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "stfc-reddit-envfile-"));
+    try {
+      const promoPath = path.join(tmpDir, "promo-codes.txt");
+      const deadPath = path.join(tmpDir, "promo-code-dead.json");
+      await fs.writeFile(promoPath, "", "utf8");
+      await fs.writeFile(deadPath, "{}", "utf8");
+      const envFilePath = path.join(tmpDir, ".env");
+      await fs.writeFile(envFilePath, "REDDIT_CLIENT_ID=envfile-id\n", "utf8");
+
+      const childEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete childEnv.REDDIT_CLIENT_ID;
+      delete childEnv.REDDIT_CLIENT_SECRET;
+      delete childEnv.REDDIT_USER_AGENT;
+      delete childEnv.STFC_ACCOUNTS;
+      delete childEnv.STFC_ACCOUNTS_FILE;
+
+      let exitStatus: number | null = null;
+      let stdout = "";
+      try {
+        stdout = execFileSync(
+          process.execPath,
+          [
+            `--env-file-if-exists=${envFilePath}`,
+            "--import",
+            "tsx",
+            "src/cli.ts",
+            "reddit-discover",
+            "--mode",
+            "auto",
+            "--json",
+            "--promo-codes",
+            promoPath,
+            "--dead-codes",
+            deadPath,
+          ],
+          {
+            encoding: "utf8",
+            env: childEnv,
+          },
+        );
+      } catch (err) {
+        const execErr = err as { status?: number; stdout?: string };
+        exitStatus = execErr.status ?? null;
+        stdout = execErr.stdout ?? "";
+      }
+      assert.equal(exitStatus, REDDIT_DISCOVER_EXIT_CONFIG_OR_ACCESS);
+      const report = JSON.parse(stdout) as RedditScanReport;
+      assert.equal(report.status, "missing_config");
+      assert.match(report.errorMessage ?? "", /REDDIT_CLIENT_SECRET/);
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });
