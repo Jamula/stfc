@@ -849,6 +849,7 @@ operational assumptions; their state is not represented by this source tree.
 | STFC game terminology (canonical) | `docs/stfc-game-knowledge.md` |
 | Discord-sourced game knowledge | `docs/stfc-knowledge/` |
 | Private token store & browser relay | `docs/STFC-TOKEN-PWA.md` |
+| Codebase hygiene & dead-code audit | `docs/CODEBASE-HYGIENE-AUDIT.md` |
 | Discord slash-command bridge | `discord/RUNBOOK.md` |
 
 ---

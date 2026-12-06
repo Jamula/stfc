@@ -18,7 +18,7 @@ import { resolve } from "node:path";
 import process from "node:process";
 import { pathToFileURL } from "node:url";
 
-export interface ParsedDiscordMetadataArgs {
+interface ParsedDiscordMetadataArgs {
   icon: string | undefined;
   description: string | undefined;
   username: string | undefined;
@@ -26,9 +26,9 @@ export interface ParsedDiscordMetadataArgs {
   help: boolean;
 }
 
-export type SupportedDiscordImageMime = "image/png" | "image/jpeg" | "image/gif";
+type SupportedDiscordImageMime = "image/png" | "image/jpeg" | "image/gif";
 
-export interface LoadedDiscordIcon {
+interface LoadedDiscordIcon {
   dataUri: string;
   mime: SupportedDiscordImageMime;
   byteLength: number;
@@ -38,7 +38,7 @@ export interface LoadedDiscordIcon {
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
-export const DISCORD_API_BASE = "https://discord.com/api/v10";
+const DISCORD_API_BASE = "https://discord.com/api/v10";
 const USER_AGENT =
   "STFC-Discord-Ops (https://github.com/Jamula/stfc, set-discord-app-metadata)";
 const MAX_ICON_BYTES = 10 * 1024 * 1024;
@@ -73,7 +73,7 @@ const JWT_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const AUTH_HEADER_RE =
   /(authorization\s*"?\s*[:=]\s*"?)(Bot\s+|Bearer\s+)?[^",\s}]+/gi;
 
-export function redactString(input: unknown, token?: string): string {
+function redactString(input: unknown, token?: string): string {
   let out = String(input)
     .replace(AUTH_HEADER_RE, "$1[REDACTED]")
     .replace(JWT_RE, "[REDACTED-JWT]");
@@ -86,7 +86,7 @@ export function redactString(input: unknown, token?: string): string {
 
 // ── Tiny arg parser ──────────────────────────────────────────────────────────
 
-export function parseArgs(argv: readonly string[]): ParsedDiscordMetadataArgs {
+function parseArgs(argv: readonly string[]): ParsedDiscordMetadataArgs {
   const out: ParsedDiscordMetadataArgs = {
     icon: undefined,
     description: undefined,
@@ -127,7 +127,7 @@ const JPEG_SOI = Buffer.from([0xff, 0xd8, 0xff]);
 const GIF87_SIG = Buffer.from("GIF87a", "ascii");
 const GIF89_SIG = Buffer.from("GIF89a", "ascii");
 
-export function detectImageMime(buf: Buffer): SupportedDiscordImageMime {
+function detectImageMime(buf: Buffer): SupportedDiscordImageMime {
   if (buf.length >= 8 && buf.subarray(0, 8).equals(PNG_SIG)) return "image/png";
   if (buf.length >= 3 && buf.subarray(0, 3).equals(JPEG_SOI)) return "image/jpeg";
   if (
@@ -141,7 +141,7 @@ export function detectImageMime(buf: Buffer): SupportedDiscordImageMime {
   );
 }
 
-export function probeImageDimensions(
+function probeImageDimensions(
   buf: Buffer,
   mime: string,
 ): { width: number; height: number } | null {
@@ -195,7 +195,7 @@ export function probeImageDimensions(
 
 const DATA_URI_RE = /^data:(image\/(?:png|jpeg|gif));base64,(.+)$/i;
 
-export async function loadIconAsDataUri(input: string): Promise<LoadedDiscordIcon> {
+async function loadIconAsDataUri(input: string): Promise<LoadedDiscordIcon> {
   const warnings: string[] = [];
   let bytes: Buffer;
   let mime: SupportedDiscordImageMime;
@@ -243,7 +243,7 @@ export async function loadIconAsDataUri(input: string): Promise<LoadedDiscordIco
 
 // ── Validation for the text fields ───────────────────────────────────────────
 
-export function validateDescription(text: unknown): void {
+function validateDescription(text: unknown): void {
   if (typeof text !== "string") {
     throw new Error("--description must be a string.");
   }
@@ -257,7 +257,7 @@ export function validateDescription(text: unknown): void {
   }
 }
 
-export function validateUsername(name: unknown): void {
+function validateUsername(name: unknown): void {
   if (typeof name !== "string") {
     throw new Error("--username must be a string.");
   }
@@ -270,7 +270,7 @@ export function validateUsername(name: unknown): void {
 
 // ── Discord PATCH primitive ──────────────────────────────────────────────────
 
-export class DiscordApiError extends Error {
+class DiscordApiError extends Error {
   status: number | undefined;
   code: number | undefined;
 
@@ -285,7 +285,7 @@ export class DiscordApiError extends Error {
   }
 }
 
-export async function discordPatch({
+async function discordPatch({
   path,
   body,
   token,
@@ -357,9 +357,9 @@ function truncate(s: unknown, n: number): string {
   return s.length <= n ? s : `${s.slice(0, n)}…`;
 }
 
-// ── Main entry point (exported for tests) ────────────────────────────────────
+// ── Main entry point ─────────────────────────────────────────────────────────
 
-export async function runCli({
+async function runCli({
   argv = [],
   env = process.env,
   fetchImpl = fetch,
