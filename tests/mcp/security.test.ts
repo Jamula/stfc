@@ -331,17 +331,10 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.equal(redacted.access_token, "[REDACTED]");
     assert.equal(redacted.receipt, "[REDACTED]");
     assert.equal(redacted.price_cents, "[REDACTED]");
-    assert.doesNotMatch(redacted.note, /eyJhbGciOi/);
-    assert.doesNotMatch(redacted.note, /ghp_/);
-    assert.doesNotMatch(redacted.note, /AKIA/);
-    assert.doesNotMatch(redacted.note, /superSecretTokenValue/);
-    assert.doesNotMatch(redacted.note, /987654321/);
-    assert.doesNotMatch(redacted.note, /123456789012345678/);
-    assert.equal(redacted.note.includes("r2.cloudflarestorage.com"), false);
-    assert.equal(redacted.note.includes("blob.core.windows.net"), false);
-    assert.equal(redacted.note.includes("[REDACTED-PRIVATE-R2-URL]"), true);
-    assert.equal(redacted.note.includes("[REDACTED-PRIVATE-BLOB-URL]"), true);
-    assert.equal(redacted.note.includes("game-state/shot.png"), false);
+    assert.equal(
+      redacted.note,
+      "leak [REDACTED-JWT] [REDACTED-GH-TOKEN] [REDACTED-AWS-KEY] Authorization: [REDACTED] player_id=[REDACTED-ID] account_id=[REDACTED-ID] [REDACTED-PRIVATE-R2-URL] [REDACTED-PRIVATE-BLOB-URL] [REDACTED-GAME-STATE-PATH]",
+    );
 
     // Public provenance URL preserved with query stripped; private R2 URL stripped.
     assert.equal(

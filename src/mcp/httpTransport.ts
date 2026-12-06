@@ -401,8 +401,12 @@ export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
 
   return createServer(async (req, res) => {
     const urlPath = (req.url ?? "/").split("?")[0] ?? "/";
+    if (!routes.has(urlPath)) {
+      sendJson(res, 404, { error: "NOT_FOUND" });
+      return;
+    }
     const route = routes.get(urlPath);
-    if (!route) {
+    if (typeof route !== "function") {
       sendJson(res, 404, { error: "NOT_FOUND" });
       return;
     }
