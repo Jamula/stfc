@@ -120,8 +120,31 @@ new officer entry is needed.
 Automated screenshot-to-roster OCR is planned for `v0.3.0` and tracked under
 [#85](https://github.com/Jamula/stfc/issues/85) (the earlier crop-only
 synthetic bitmap experiment was removed during `0.1.0` cleanup). Until `#85`
-lands, maintain rosters via `npm run skill:roster` or direct edits to
-`data/crew/roster/{account}.yaml`.
+passes on 20 real operator-provided iPhone screenshots, maintain rosters via
+`npm run skill:roster` or direct edits to `data/crew/roster/{account}.yaml`.
+
+To run the local `#85` multimodal-vision vs. crop-OCR benchmark spike once
+20 real iPhone screenshots are placed in the gitignored
+`data/crew/poc-screenshots/` directory:
+
+```bash
+# Smoke-test the harness and report format (emits DRY_RUN_ONLY; never passes #85):
+npm run crew:ocr-benchmark -- --dry-run
+
+# Initialize a starter 20-screenshot ground-truth manifest in the gitignored folder:
+npm run crew:ocr-benchmark -- --init-template data/crew/poc-screenshots
+
+# Evaluate crop-OCR vs. multimodal-vision outputs against the 20 real screenshots:
+npm run crew:ocr-benchmark -- \
+  --dir data/crew/poc-screenshots \
+  --crop-predictions data/crew/poc-screenshots/crop-predictions.json \
+  --vision-predictions data/crew/poc-screenshots/vision-predictions.json \
+  --out data/crew/poc-screenshots/issue-85-report.md
+```
+
+Raw screenshots must stay in gitignored local folders
+(`data/crew/poc-screenshots/`, `data/crew/ocr-poc/`, or outside the checkout)
+and are never committed.
 
 ### Independent v1.5 review gate
 

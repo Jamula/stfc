@@ -380,7 +380,7 @@ describe("coding style & repository manifest invariants", () => {
     const trackedMedia = lsFiles.stdout
       .split("\0")
       .filter(Boolean)
-      .filter((file) => /\.(?:png|jpe?g|webp|gif|bmp|mp4|mov)$/i.test(file));
+      .filter((file) => /\.(?:png|jpe?g|webp|gif|bmp|heic|heif|mp4|mov)$/i.test(file));
     assert.deepEqual(
       trackedMedia,
       [],
@@ -389,6 +389,7 @@ describe("coding style & repository manifest invariants", () => {
 
     for (const ignoredSample of [
       "data/crew/poc-screenshots/roster-sample-01.png",
+      "data/crew/poc-screenshots/roster-sample-02.heic",
       "data/crew/ocr-poc/crop-01.pgm",
     ]) {
       const checkIgnore = spawnSync(
