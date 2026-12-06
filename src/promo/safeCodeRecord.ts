@@ -156,6 +156,7 @@ const OPS_MAX_RE =
   /\b(?:under|below|max(?:imum)?)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(?:<=|≤)\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+and\s+(?:under|below)\b/gi;
 const OPS_EXACT_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+only\b/gi;
 const OPS_ALL_RE = /\b(?:all|any)\s+ops(?:\s*(?:levels?|lvls?))?\b/i;
+const CONJUNCTIVE_BOUND_CONNECTOR_RE = /^[\s,;()\-–]*(?:and|&|but|while|yet|to|through|thru)?[\s,;()\-–]*$/i;
 
 function parseBoundedOps(raw: string | undefined): number | undefined {
   if (!raw) return undefined;
@@ -166,14 +167,15 @@ function parseBoundedOps(raw: string | undefined): number | undefined {
 
 /**
  * Conservatively extract stated Ops eligibility/restrictions from community
- * post text. Combines compatible min/max bounds (e.g., "Ops 10+ and under Ops 20"
- * -> Ops 10-19) and returns `{ status: "unknown", summary: "unknown" }` when
- * eligibility is absent, contradictory, or ambiguous.
+ * post text. Combines compatible conjunctive min/max bounds (e.g., "Ops 10+ and
+ * under Ops 20" -> Ops 10-19) and returns `{ status: "unknown", summary: "unknown" }`
+ * when eligibility is absent, disjunctive ("or"), contradictory, or ambiguous.
  */
 export function extractOpsEligibility(text: string): OpsEligibility {
   const unknown: OpsEligibility = { status: "unknown", summary: "unknown" };
   const mins = new Set<number>();
   const maxes = new Set<number>();
+  const spans: Array<{ kind: "min" | "max" | "both"; start: number; end: number }> = [];
 
   for (const match of text.matchAll(OPS_RANGE_RE)) {
     const minOps = parseBoundedOps(match[1]);
@@ -183,18 +185,21 @@ export function extractOpsEligibility(text: string): OpsEligibility {
     }
     mins.add(minOps);
     maxes.add(maxOps);
+    spans.push({ kind: "both", start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
   }
 
   for (const match of text.matchAll(OPS_MIN_PLUS_RE)) {
     const minOps = parseBoundedOps(match[1]);
     if (minOps === undefined) return unknown;
     mins.add(minOps);
+    spans.push({ kind: "min", start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
   }
 
   for (const match of text.matchAll(OPS_MIN_PREFIX_RE)) {
     const minOps = parseBoundedOps(match[1]);
     if (minOps === undefined) return unknown;
     mins.add(minOps);
+    spans.push({ kind: "min", start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
   }
 
   for (const match of text.matchAll(OPS_MAX_RE)) {
@@ -205,6 +210,7 @@ export function extractOpsEligibility(text: string): OpsEligibility {
     const maxOps = isStrictUnder ? parsedBound - 1 : parsedBound;
     if (maxOps < 1) return unknown;
     maxes.add(maxOps);
+    spans.push({ kind: "max", start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
   }
 
   for (const match of text.matchAll(OPS_EXACT_RE)) {
@@ -212,6 +218,7 @@ export function extractOpsEligibility(text: string): OpsEligibility {
     if (exactOps === undefined) return unknown;
     mins.add(exactOps);
     maxes.add(exactOps);
+    spans.push({ kind: "both", start: match.index ?? 0, end: (match.index ?? 0) + match[0].length });
   }
 
   const hasNumeric = mins.size > 0 || maxes.size > 0;
@@ -230,6 +237,23 @@ export function extractOpsEligibility(text: string): OpsEligibility {
 
   if (minOps !== undefined && maxOps !== undefined) {
     if (minOps > maxOps) return unknown;
+    const hasSingleRangeOrExact = spans.some((s) => s.kind === "both");
+    if (!hasSingleRangeOrExact) {
+      const orderedSpans = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+      let hasConjunctivePair = false;
+      for (let i = 1; i < orderedSpans.length; i++) {
+        const prev = orderedSpans[i - 1]!;
+        const curr = orderedSpans[i]!;
+        if (prev.kind === curr.kind) continue;
+        if (curr.start < prev.end) continue;
+        const between = text.slice(prev.end, curr.start);
+        if (!CONJUNCTIVE_BOUND_CONNECTOR_RE.test(between)) {
+          return unknown;
+        }
+        hasConjunctivePair = true;
+      }
+      if (!hasConjunctivePair) return unknown;
+    }
     return {
       status: "known",
       minOps,

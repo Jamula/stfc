@@ -725,6 +725,7 @@ export async function runRedditDiscoveryScan(
 
       if (response.status === 429) {
         if (retryAfterMs !== undefined && retryAfterMs > maxBackoffMs) {
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + retryAfterMs);
           throw new RedditRateLimitError(
             `Reddit rate-limited request (HTTP 429); server requested ${retryAfterMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
             {
@@ -739,6 +740,11 @@ export async function runRedditDiscoveryScan(
           rateLimitRetries += 1;
           await sleep(delayMs);
           continue;
+        }
+        const cooldownMs =
+          retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
+        if (cooldownMs > 0) {
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + cooldownMs);
         }
         throw new RedditRateLimitError(
           `Reddit rate-limited request (HTTP 429) after ${rateLimitRetries} retr${rateLimitRetries === 1 ? "y" : "ies"}.`,

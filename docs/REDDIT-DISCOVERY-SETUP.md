@@ -79,11 +79,12 @@ This discovery pipeline is strictly **read-only and fail-closed**:
 
 Because live operational state (`data/promo-code-dead.json` and `promo-codes.txt`)
 lives on the `automation-state` branch rather than `main`, `reddit-discover`
-**requires** an available dead-code cache file before scanning (a missing cache
-fails closed with `dead_code_cache_unavailable` / exit code `1` so expired codes
-are never reported as fresh).
+**requires** both an available promo-codes list (`--promo-codes`) and an
+available dead-code cache (`--dead-codes`) before scanning (a missing file
+fails closed with exit code `1` so already-known or expired codes are never
+reported as fresh).
 
-First export or restore the current `automation-state` cache locally:
+First export or restore the current `automation-state` files locally:
 
 ```bash
 git fetch origin automation-state
@@ -92,7 +93,8 @@ git show origin/automation-state:promo-codes.txt > /tmp/promo-codes.txt
 ```
 
 (On a brand-new repository where `automation-state` does not yet exist, create
-an explicit empty `{}` JSON file and pass it to `--dead-codes`.)
+an explicit empty file for `--promo-codes` and an explicit empty `{}` JSON file
+for `--dead-codes`.)
 
 Then run a single bounded, read-only scan with explicit window and item caps:
 

@@ -652,5 +652,57 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.equal(crossSourceOverBudget.status, "partial");
     assert.equal(crossSourceOverBudget.sources[1]?.status, "rate_limited");
     assert.equal(crossSourceOverBudget.sources[1]?.rateLimit.retryAfterMs, 90_000);
+
+    // 6. Over-budget 429 on posts updates shared deadline so comments does NOT fire a follow-up request.
+    const urlsAfter429: string[] = [];
+    const overBudget429Multi = await runRedditDiscoveryScan({
+      mode: "rss",
+      includeComments: true,
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 30_000,
+      fetchImpl: async (input) => {
+        urlsAfter429.push(String(input));
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "120" },
+        });
+      },
+    });
+    assert.equal(urlsAfter429.length, 1, "comments feed must not be fetched during over-budget 429 Retry-After window");
+    assert.equal(overBudget429Multi.status, "rate_limited");
+    assert.equal(overBudget429Multi.sources[0]?.status, "rate_limited");
+    assert.equal(overBudget429Multi.sources[1]?.status, "rate_limited");
+    assert.equal(overBudget429Multi.sources[1]?.rateLimit.retryAfterMs, 120_000);
+
+    // 7. Exhausted 429 on posts updates shared deadline so comments waits out Retry-After before requesting.
+    const exhausted429Sleeps: number[] = [];
+    const exhausted429Multi = await runRedditDiscoveryScan({
+      mode: "rss",
+      includeComments: true,
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 0,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        exhausted429Sleeps.push(ms);
+      },
+      fetchImpl: async (input) => {
+        if (String(input).includes("/new/.rss")) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "3" },
+          });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.deepEqual(exhausted429Sleeps, [3000]);
+    assert.equal(exhausted429Multi.status, "partial");
+    assert.equal(exhausted429Multi.sources[0]?.status, "rate_limited");
+    assert.equal(exhausted429Multi.sources[1]?.status, "ok");
   });
 });

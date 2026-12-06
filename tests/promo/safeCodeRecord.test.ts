@@ -58,6 +58,14 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       status: "unknown",
       summary: "unknown",
     });
+    assert.deepEqual(extractOpsEligibility("Valid for Ops 10+ or under Ops 20"), {
+      status: "unknown",
+      summary: "unknown",
+    });
+    assert.deepEqual(extractOpsEligibility("Ops 10+ / under Ops 20"), {
+      status: "unknown",
+      summary: "unknown",
+    });
     assert.deepEqual(extractOpsEligibility("New promo code WARP26 in the web store!"), {
       status: "unknown",
       summary: "unknown",

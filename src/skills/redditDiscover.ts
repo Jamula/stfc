@@ -265,6 +265,13 @@ export async function redditDiscover(
   let deadCodes: Set<string>;
   try {
     try {
+      await fs.access(promoCodesPath);
+    } catch {
+      throw new PromoCodesFileError(
+        `Promo codes list not found at ${promoCodesPath}. Restore promo-codes.txt from the automation-state branch or pass --promo-codes <path> (see docs/REDDIT-DISCOVERY-SETUP.md).`,
+      );
+    }
+    try {
       await fs.access(deadCodesPath);
     } catch {
       throw new DeadCodeCacheError(
@@ -284,7 +291,11 @@ export async function redditDiscover(
     const detail = redactForLog(err);
     const isDeadCacheErr = err instanceof DeadCodeCacheError;
     const isPromoErr = err instanceof PromoCodesFileError;
-    const status: RedditScanStatus = isDeadCacheErr ? "dead_code_cache_unavailable" : "network_error";
+    const status: RedditScanStatus = isDeadCacheErr
+      ? "dead_code_cache_unavailable"
+      : isPromoErr
+        ? "missing_config"
+        : "network_error";
     const report: RedditScanReport = {
       status,
       verifiedAt,
@@ -317,7 +328,7 @@ export async function redditDiscover(
       errorMessage: isDeadCacheErr || isPromoErr ? detail : `Failed to load local promo code state: ${detail}`,
       remediation: isDeadCacheErr
         ? "Restore data/promo-code-dead.json from the automation-state branch (or pass --dead-codes <path>) and ensure it is valid JSON before running discovery so dead codes are not re-proposed."
-        : "Check local promo-codes.txt readability and retry.",
+        : "Restore promo-codes.txt from the automation-state branch (or pass an explicit file via --promo-codes <path>) before running discovery so known codes are not reported as fresh.",
     };
     await emitReport(report, flags.json, writer, opts.summary);
     return { result: report, exitCode: REDDIT_DISCOVER_EXIT_INFRA_FAILURE };
