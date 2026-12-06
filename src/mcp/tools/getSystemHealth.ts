@@ -1,0 +1,583 @@
+/**
+ * Read-only MCP tool: `get_system_health`
+ *
+ * Reports timestamped health for:
+ *   1. redeem       (redeem workflow runs, docs/redeem-history.md, data/redeem-degraded-state.json)
+ *   2. discord      (config/discord-allowlist.json, cursors, digests, discord-monitor runs)
+ *   3. dashboard    (swa-deploy workflow runs / dashboard deployment status)
+ *   4. tokenSource  (refresh-token runs / token-source metadata — NEVER reads bearer tokens)
+ *
+ * Truthfulness invariant:
+ *   Where live telemetry or upstream artifacts are missing or inaccessible,
+ *   returns `unknown`, `unavailable`, `stale`, or `skipped` — NEVER inferred
+ *   `healthy`.
+ */
+
+import { z } from "zod";
+import {
+  DiscordAllowlistSchema,
+  IngestionCursorMapSchema,
+  type DailyDigest,
+} from "../../discord/schemas.ts";
+import { formatPromoScanStatus } from "../../discord/scanStatus.ts";
+import type { McpDataSource, WorkflowRunSnapshot } from "../dataSource.ts";
+import {
+  MCP_SCHEMA_VERSION,
+  type HealthStatus,
+  type McpToolDescriptor,
+  type ProvenanceRef,
+  type SubsystemHealth,
+  type SystemHealthResult,
+} from "../types.ts";
+import { parseRedeemHistoryMarkdown } from "./getRedeemHistory.ts";
+
+const DEFAULT_THRESHOLDS_HOURS = {
+  redeem: 24,
+  discord: 12,
+  dashboard: 168, // 7 days for infrequent deploys
+  tokenSource: 24,
+} as const;
+
+export const GetSystemHealthInputSchema = z
+  .object({
+    staleThresholdsHours: z
+      .object({
+        redeem: z.number().positive().max(720).optional(),
+        discord: z.number().positive().max(720).optional(),
+        dashboard: z.number().positive().max(2160).optional(),
+        tokenSource: z.number().positive().max(720).optional(),
+      })
+      .strict()
+      .optional(),
+    includeSubsystemDetails: z.boolean().optional(),
+  })
+  .strict();
+
+export type GetSystemHealthInput = z.infer<typeof GetSystemHealthInputSchema>;
+
+export const GET_SYSTEM_HEALTH_DESCRIPTOR: McpToolDescriptor = {
+  name: "get_system_health",
+  description:
+    "Read-only system health snapshot across STFC redeem automation, Discord promo monitor, SWA dashboard deployment, and token-source health. Explicitly reports stale, unknown, skipped, degraded, and unavailable states with source provenance.",
+  inputSchema: {
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      staleThresholdsHours: {
+        type: "object",
+        additionalProperties: false,
+        description: "Optional staleness thresholds in hours per subsystem.",
+        properties: {
+          redeem: { type: "number", minimum: 0.1, maximum: 720 },
+          discord: { type: "number", minimum: 0.1, maximum: 720 },
+          dashboard: { type: "number", minimum: 0.1, maximum: 2160 },
+          tokenSource: { type: "number", minimum: 0.1, maximum: 720 },
+        },
+      },
+      includeSubsystemDetails: {
+        type: "boolean",
+        description: "Include per-subsystem redacted diagnostic signals (default true).",
+      },
+    },
+  },
+  annotations: {
+    title: "Get STFC System Health",
+    readOnlyHint: true,
+    destructiveHint: false,
+    idempotentHint: true,
+    openWorldHint: false,
+  },
+};
+
+function computeAgeSeconds(observedAt: string | null, nowMs: number): number | null {
+  if (!observedAt) return null;
+  const ts = Date.parse(observedAt);
+  if (!Number.isFinite(ts)) return null;
+  return Math.max(0, Math.round((nowMs - ts) / 1000));
+}
+
+function parseDigestStateBlock(markdown: string): DailyDigest | null {
+  const match = /<!--\s*\nDIGEST_STATE_V1\b[^\n]*\n([^\n]+)\n-->/m.exec(markdown);
+  if (!match?.[1]) return null;
+  try {
+    return JSON.parse(match[1]) as DailyDigest;
+  } catch {
+    return null;
+  }
+}
+
+function parseDegradedGiftSummary(raw: string): {
+  valid: boolean;
+  degradedAccountCount: number;
+  degradedGiftCount: number;
+  activeBackoffCount: number;
+} {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+    }
+    const obj = parsed as { version?: unknown; accounts?: unknown };
+    if (
+      (obj.version !== 1 && obj.version !== 2 && obj.version !== 3) ||
+      !obj.accounts ||
+      typeof obj.accounts !== "object" ||
+      Array.isArray(obj.accounts)
+    ) {
+      return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+    }
+    const accounts = obj.accounts as Record<string, unknown>;
+    let degradedAccountCount = 0;
+    let degradedGiftCount = 0;
+    let activeBackoffCount = 0;
+    for (const entry of Object.values(accounts)) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+      const gifts = Object.values(entry as Record<string, unknown>);
+      if (gifts.length > 0) degradedAccountCount += 1;
+      for (const gift of gifts) {
+        if (!gift || typeof gift !== "object") continue;
+        degradedGiftCount += 1;
+        const nextAttemptAt = (gift as Record<string, unknown>).nextAttemptAt;
+        if (typeof nextAttemptAt === "string" && Number.isFinite(Date.parse(nextAttemptAt))) {
+          activeBackoffCount += 1;
+        }
+      }
+    }
+    return { valid: true, degradedAccountCount, degradedGiftCount, activeBackoffCount };
+  } catch {
+    return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+  }
+}
+
+function latestTimestamp(candidates: Array<string | null | undefined>): string | null {
+  let best: string | null = null;
+  let bestMs = -Infinity;
+  for (const c of candidates) {
+    if (!c) continue;
+    const ms = Date.parse(c);
+    if (Number.isFinite(ms) && ms > bestMs) {
+      bestMs = ms;
+      best = new Date(ms).toISOString();
+    }
+  }
+  return best;
+}
+
+function isRunFailed(run: WorkflowRunSnapshot | undefined): boolean {
+  if (!run) return false;
+  if (run.conclusion === "failure" || run.conclusion === "cancelled" || run.conclusion === "timed_out") {
+    return true;
+  }
+  if (run.businessResult && run.businessResult.infra_errors.length > 0) {
+    return true;
+  }
+  return false;
+}
+
+function computeOverallStatus(
+  subsystems: SystemHealthResult["subsystems"],
+): SystemHealthResult["overallStatus"] {
+  const statuses: HealthStatus[] = [
+    subsystems.redeem.status,
+    subsystems.discord.status,
+    subsystems.dashboard.status,
+    subsystems.tokenSource.status,
+  ];
+  if (statuses.includes("degraded")) return "degraded";
+  if (statuses.includes("unavailable")) return "unavailable";
+  if (statuses.includes("stale")) return "stale";
+  if (statuses.includes("unknown")) return "unknown";
+  // Only report healthy when all non-skipped subsystems are healthy and at least one is healthy.
+  return statuses.includes("healthy") ? "healthy" : "unknown";
+}
+
+export async function runGetSystemHealth(
+  input: GetSystemHealthInput,
+  deps: { dataSource: McpDataSource; now: () => Date },
+): Promise<SystemHealthResult> {
+  const nowDate = deps.now();
+  const nowMs = nowDate.getTime();
+  const includeDetails = input.includeSubsystemDetails !== false;
+
+  const thresholdsSec = {
+    redeem: Math.round((input.staleThresholdsHours?.redeem ?? DEFAULT_THRESHOLDS_HOURS.redeem) * 3600),
+    discord: Math.round((input.staleThresholdsHours?.discord ?? DEFAULT_THRESHOLDS_HOURS.discord) * 3600),
+    dashboard: Math.round(
+      (input.staleThresholdsHours?.dashboard ?? DEFAULT_THRESHOLDS_HOURS.dashboard) * 3600,
+    ),
+    tokenSource: Math.round(
+      (input.staleThresholdsHours?.tokenSource ?? DEFAULT_THRESHOLDS_HOURS.tokenSource) * 3600,
+    ),
+  };
+
+  const [
+    historyFile,
+    degradedStateFile,
+    redeemRuns,
+    allowlistFile,
+    cursorsFile,
+    digestsDir,
+    discordRuns,
+    dashboardRuns,
+    refreshRuns,
+  ] = await Promise.all([
+    deps.dataSource.readTextFile("docs/redeem-history.md", "automation-state"),
+    deps.dataSource.readTextFile("data/redeem-degraded-state.json", "automation-state"),
+    deps.dataSource.listWorkflowRuns("redeem", 5),
+    deps.dataSource.readTextFile("config/discord-allowlist.json", "main"),
+    deps.dataSource.readTextFile("data/discord/cursors.json", "automation-state"),
+    deps.dataSource.listDirectory("data/digests", "automation-state"),
+    deps.dataSource.listWorkflowRuns("discord-monitor", 5),
+    deps.dataSource.listWorkflowRuns("swa-deploy", 5),
+    deps.dataSource.listWorkflowRuns("refresh-token", 5),
+  ]);
+
+  const notes: string[] = [];
+
+  // ── 1. Redeem subsystem ────────────────────────────────────────────────────
+  const redeemProvenance: ProvenanceRef[] = [
+    historyFile.provenance,
+    degradedStateFile.provenance,
+    redeemRuns.provenance,
+  ];
+  const parsedHistory =
+    historyFile.status === "available" && historyFile.content !== undefined
+      ? parseRedeemHistoryMarkdown(historyFile.content)
+      : null;
+  const degradedSummary =
+    degradedStateFile.status === "available" && degradedStateFile.content !== undefined
+      ? parseDegradedGiftSummary(degradedStateFile.content)
+      : null;
+  const latestRedeemRun = redeemRuns.runs[0];
+  const latestHistoryTs = parsedHistory?.rows[0]?.timestampUtc ?? null;
+  const redeemObservedAt = latestTimestamp([
+    latestRedeemRun?.finishedAt,
+    latestRedeemRun?.createdAt,
+    latestHistoryTs,
+  ]);
+  const redeemAgeSec = computeAgeSeconds(redeemObservedAt, nowMs);
+
+  let redeemStatus: HealthStatus;
+  let redeemSummary: string;
+  if (
+    historyFile.status === "unavailable" &&
+    degradedStateFile.status === "unavailable" &&
+    redeemRuns.status === "unavailable"
+  ) {
+    redeemStatus = "unavailable";
+    redeemSummary = "Redeem health sources are unavailable.";
+  } else if (degradedSummary && !degradedSummary.valid) {
+    redeemStatus = "degraded";
+    redeemSummary = "Persistent degraded-gift state file is malformed.";
+  } else if (isRunFailed(latestRedeemRun)) {
+    redeemStatus = "degraded";
+    redeemSummary = `Latest redeem workflow run ended with conclusion "${latestRedeemRun?.conclusion ?? "unknown"}".`;
+  } else if (degradedSummary && degradedSummary.degradedGiftCount > 0) {
+    redeemStatus = "degraded";
+    redeemSummary = `${degradedSummary.degradedGiftCount} gift(s) across ${degradedSummary.degradedAccountCount} account(s) have active transient degradation (${degradedSummary.activeBackoffCount} in backoff).`;
+  } else if (redeemObservedAt === null) {
+    redeemStatus = "unknown";
+    redeemSummary = parsedHistory?.isSeedFile
+      ? "Only the frozen main seed redeem-history file is present and no live redeem run telemetry is available."
+      : "No timestamped redeem workflow run or claim history evidence is available.";
+  } else if (redeemAgeSec !== null && redeemAgeSec > thresholdsSec.redeem) {
+    redeemStatus = "stale";
+    redeemSummary = `Latest redeem signal is stale (${Math.round(redeemAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.redeem / 3600)}h).`;
+  } else if (latestRedeemRun && latestRedeemRun.conclusion === "success") {
+    redeemStatus = "healthy";
+    redeemSummary = "Latest redeem workflow run succeeded within freshness threshold with no degraded gifts.";
+  } else {
+    redeemStatus = "unknown";
+    redeemSummary =
+      "Claim history exists, but live redeem workflow run status is unavailable; overall run health cannot be confirmed.";
+  }
+
+  if (parsedHistory?.isSeedFile) {
+    notes.push(
+      "docs/redeem-history.md is the frozen main seed copy; live history lives on the automation-state branch.",
+    );
+  }
+
+  const redeem: SubsystemHealth = {
+    status: redeemStatus,
+    observedAt: redeemObservedAt,
+    ageSeconds: redeemAgeSec,
+    staleThresholdSeconds: thresholdsSec.redeem,
+    summary: redeemSummary,
+    provenance: redeemProvenance,
+    signals: includeDetails
+      ? {
+          historyRowsObserved: parsedHistory?.rows.length ?? 0,
+          isSeedHistory: parsedHistory?.isSeedFile ?? false,
+          degradedAccountCount: degradedSummary?.degradedAccountCount ?? null,
+          degradedGiftCount: degradedSummary?.degradedGiftCount ?? null,
+          activeBackoffCount: degradedSummary?.activeBackoffCount ?? null,
+          latestRunConclusion: latestRedeemRun?.conclusion ?? null,
+          latestRunStatus: latestRedeemRun?.status ?? null,
+        }
+      : {},
+  };
+
+  // ── 2. Discord subsystem ───────────────────────────────────────────────────
+  const discordProvenance: ProvenanceRef[] = [
+    allowlistFile.provenance,
+    cursorsFile.provenance,
+    digestsDir.provenance,
+    discordRuns.provenance,
+  ];
+
+  let enabledChannelCount: number | null = null;
+  let totalChannelCount: number | null = null;
+  let allowlistMalformed = false;
+  if (allowlistFile.status === "available" && allowlistFile.content !== undefined) {
+    try {
+      const parsed = DiscordAllowlistSchema.safeParse(JSON.parse(allowlistFile.content));
+      if (parsed.success) {
+        totalChannelCount = parsed.data.entries.length;
+        enabledChannelCount = parsed.data.entries.filter((e) => e.enabled).length;
+      } else {
+        allowlistMalformed = true;
+      }
+    } catch {
+      allowlistMalformed = true;
+    }
+  }
+
+  let latestCursorRunAt: string | null = null;
+  let cursorChannelCount = 0;
+  let cursorsMalformed = false;
+  if (cursorsFile.status === "available" && cursorsFile.content !== undefined) {
+    try {
+      const parsed = IngestionCursorMapSchema.safeParse(JSON.parse(cursorsFile.content));
+      if (parsed.success) {
+        const entries = Object.values(parsed.data);
+        cursorChannelCount = entries.length;
+        latestCursorRunAt = latestTimestamp(entries.map((c) => c.lastRunAt));
+      } else {
+        cursorsMalformed = true;
+      }
+    } catch {
+      cursorsMalformed = true;
+    }
+  }
+
+  let latestDigest: DailyDigest | null = null;
+  if (digestsDir.status === "available" && digestsDir.files.length > 0) {
+    const newestDigestName = digestsDir.files[digestsDir.files.length - 1]!;
+    const digestRead = await deps.dataSource.readTextFile(
+      `data/digests/${newestDigestName}`,
+      "automation-state",
+    );
+    discordProvenance.push(digestRead.provenance);
+    if (digestRead.status === "available" && digestRead.content !== undefined) {
+      latestDigest = parseDigestStateBlock(digestRead.content);
+    }
+  }
+
+  const latestDiscordRun = discordRuns.runs[0];
+  const discordObservedAt = latestTimestamp([
+    latestDiscordRun?.finishedAt,
+    latestDiscordRun?.createdAt,
+    latestDigest?.health.finishedAt,
+    latestDigest?.generatedAt,
+    latestCursorRunAt,
+  ]);
+  const discordAgeSec = computeAgeSeconds(discordObservedAt, nowMs);
+
+  // Only compute promo scan status from real digest evidence (or 0-channel allowlist);
+  // never fabricate `promoChannelsRead: 0` when digests are missing/unavailable.
+  const scanStatusLine = latestDigest
+    ? formatPromoScanStatus(latestDigest.health)
+    : enabledChannelCount === 0
+      ? formatPromoScanStatus({ promoChannelsConfigured: 0, promoChannelsRead: 0 })
+      : null;
+
+  const digestHasCompleteCoverage =
+    latestDigest !== null &&
+    latestDigest.health.channelsErrored.length === 0 &&
+    !latestDigest.health.deadCodeCacheUnavailable &&
+    (latestDigest.health.promoChannelsConfigured ?? 0) > 0 &&
+    (latestDigest.health.promoChannelsRead ?? 0) >=
+      (latestDigest.health.promoChannelsConfigured ?? 0);
+
+  let discordStatus: HealthStatus;
+  let discordSummary: string;
+  if (allowlistFile.status === "unavailable" && discordRuns.status === "unavailable") {
+    discordStatus = "unavailable";
+    discordSummary = "Discord monitor configuration and run telemetry are unavailable.";
+  } else if (allowlistMalformed || cursorsMalformed) {
+    discordStatus = "degraded";
+    discordSummary = "Discord monitor state or allowlist failed schema validation.";
+  } else if (isRunFailed(latestDiscordRun)) {
+    discordStatus = "degraded";
+    discordSummary = `Latest discord-monitor workflow run ended with conclusion "${latestDiscordRun?.conclusion ?? "unknown"}".`;
+  } else if (enabledChannelCount === 0) {
+    discordStatus = "skipped";
+    discordSummary =
+      "Discord promo monitor has 0 enabled channels in config/discord-allowlist.json (scan not run; no conclusion about code availability).";
+  } else if (
+    latestDigest &&
+    (latestDigest.health.deadCodeCacheUnavailable ||
+      latestDigest.health.channelsErrored.length > 0 ||
+      (latestDigest.health.promoChannelsConfigured !== undefined &&
+        latestDigest.health.promoChannelsConfigured > 0 &&
+        (latestDigest.health.promoChannelsRead ?? 0) < latestDigest.health.promoChannelsConfigured))
+  ) {
+    discordStatus = "degraded";
+    discordSummary = scanStatusLine ?? "Discord monitor reported channel read errors or partial scan.";
+  } else if (discordObservedAt === null) {
+    discordStatus = "unknown";
+    discordSummary =
+      "Discord channels are configured, but no cursor, digest, or workflow run timestamp is available.";
+  } else if (discordAgeSec !== null && discordAgeSec > thresholdsSec.discord) {
+    discordStatus = "stale";
+    discordSummary = `Latest Discord monitor signal is stale (${Math.round(discordAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.discord / 3600)}h).`;
+  } else if (digestHasCompleteCoverage) {
+    discordStatus = "healthy";
+    discordSummary = scanStatusLine ?? "Discord monitor completed cleanly within freshness threshold.";
+  } else if (latestDiscordRun && latestDiscordRun.conclusion === "success" && latestDigest === null) {
+    discordStatus = "unknown";
+    discordSummary =
+      "Latest discord-monitor workflow run succeeded, but digest scan evidence is unavailable to verify channel coverage.";
+  } else {
+    discordStatus = "unknown";
+    discordSummary =
+      scanStatusLine ?? "Discord monitor status cannot be verified from available artifacts.";
+  }
+
+  const discord: SubsystemHealth = {
+    status: discordStatus,
+    observedAt: discordObservedAt,
+    ageSeconds: discordAgeSec,
+    staleThresholdSeconds: thresholdsSec.discord,
+    summary: discordSummary,
+    provenance: discordProvenance,
+    signals: includeDetails
+      ? {
+          allowlistTotalChannels: totalChannelCount,
+          allowlistEnabledChannels: enabledChannelCount,
+          cursorChannelsTracked: cursorChannelCount,
+          latestDigestDate: latestDigest?.date ?? null,
+          promoScanStatus: scanStatusLine,
+          channelsErroredCount: latestDigest?.health.channelsErrored.length ?? null,
+          latestRunConclusion: latestDiscordRun?.conclusion ?? null,
+        }
+      : {},
+  };
+
+  // ── 3. Dashboard / deployment subsystem ────────────────────────────────────
+  const latestDashboardRun = dashboardRuns.runs[0];
+  const dashboardObservedAt = latestTimestamp([
+    latestDashboardRun?.finishedAt,
+    latestDashboardRun?.createdAt,
+  ]);
+  const dashboardAgeSec = computeAgeSeconds(dashboardObservedAt, nowMs);
+
+  let dashboardStatus: HealthStatus;
+  let dashboardSummary: string;
+  if (dashboardRuns.status === "unavailable") {
+    dashboardStatus = "unknown";
+    dashboardSummary =
+      "Dashboard deployment telemetry is unavailable from the current read-only data source; status is unknown (not inferred healthy).";
+  } else if (!latestDashboardRun) {
+    dashboardStatus = "unknown";
+    dashboardSummary = "No swa-deploy workflow runs recorded.";
+  } else if (isRunFailed(latestDashboardRun)) {
+    dashboardStatus = "degraded";
+    dashboardSummary = `Latest dashboard deployment (swa-deploy) ended with conclusion "${latestDashboardRun.conclusion ?? "unknown"}".`;
+  } else if (dashboardAgeSec !== null && dashboardAgeSec > thresholdsSec.dashboard) {
+    dashboardStatus = "stale";
+    dashboardSummary = `Latest dashboard deployment record is older than ${Math.round(thresholdsSec.dashboard / 3600)}h threshold.`;
+  } else if (latestDashboardRun.conclusion === "success") {
+    dashboardStatus = "healthy";
+    dashboardSummary = "Latest SWA dashboard deployment succeeded within threshold.";
+  } else {
+    dashboardStatus = "unknown";
+    dashboardSummary = `Latest dashboard deployment status is "${latestDashboardRun.status}" (${latestDashboardRun.conclusion ?? "pending"}).`;
+  }
+
+  const dashboard: SubsystemHealth = {
+    status: dashboardStatus,
+    observedAt: dashboardObservedAt,
+    ageSeconds: dashboardAgeSec,
+    staleThresholdSeconds: thresholdsSec.dashboard,
+    summary: dashboardSummary,
+    provenance: [dashboardRuns.provenance],
+    signals: includeDetails
+      ? {
+          latestRunStatus: latestDashboardRun?.status ?? null,
+          latestRunConclusion: latestDashboardRun?.conclusion ?? null,
+          latestRunTrigger: latestDashboardRun?.trigger ?? null,
+        }
+      : {},
+  };
+
+  // ── 4. Token-source subsystem (metadata-only, zero token access) ───────────
+  const latestRefreshRun = refreshRuns.runs[0];
+  const tokenObservedAt = latestTimestamp([
+    latestRefreshRun?.finishedAt,
+    latestRefreshRun?.createdAt,
+  ]);
+  const tokenAgeSec = computeAgeSeconds(tokenObservedAt, nowMs);
+
+  let tokenStatus: HealthStatus;
+  let tokenSummary: string;
+  if (refreshRuns.status === "unavailable") {
+    tokenStatus = "unknown";
+    tokenSummary =
+      "Live token-source health telemetry is unavailable (MCP never reads private Azure Blob or bearer tokens directly; awaiting non-secret health signal from B01 #451).";
+    notes.push(
+      "Token-source health is reported as unknown because read-only MCP never accesses STFC_ACCOUNTS_FILE or raw JWTs.",
+    );
+  } else if (!latestRefreshRun) {
+    tokenStatus = "unknown";
+    tokenSummary = "No refresh-token run telemetry observed.";
+  } else if (isRunFailed(latestRefreshRun)) {
+    tokenStatus = "degraded";
+    tokenSummary = `Latest token-refresh check ended with conclusion "${latestRefreshRun.conclusion ?? "unknown"}".`;
+  } else if (tokenAgeSec !== null && tokenAgeSec > thresholdsSec.tokenSource) {
+    tokenStatus = "stale";
+    tokenSummary = `Latest token-source telemetry is stale (${Math.round(tokenAgeSec / 3600)}h old; threshold ${Math.round(thresholdsSec.tokenSource / 3600)}h).`;
+  } else if (latestRefreshRun.conclusion === "success") {
+    tokenStatus = "healthy";
+    tokenSummary = "Latest token-source workflow check succeeded within freshness threshold.";
+  } else {
+    tokenStatus = "unknown";
+    tokenSummary = `Latest token-source workflow status is "${latestRefreshRun.status}".`;
+  }
+
+  const tokenSource: SubsystemHealth = {
+    status: tokenStatus,
+    observedAt: tokenObservedAt,
+    ageSeconds: tokenAgeSec,
+    staleThresholdSeconds: thresholdsSec.tokenSource,
+    summary: tokenSummary,
+    provenance: [refreshRuns.provenance],
+    signals: includeDetails
+      ? {
+          secretAccessAttempted: false,
+          storageModel: "private-azure-blob-oidc",
+          latestRunStatus: latestRefreshRun?.status ?? null,
+          latestRunConclusion: latestRefreshRun?.conclusion ?? null,
+        }
+      : {},
+  };
+
+  const subsystems = { redeem, discord, dashboard, tokenSource };
+  const overallStatus = computeOverallStatus(subsystems);
+
+  return {
+    schemaVersion: MCP_SCHEMA_VERSION,
+    generatedAt: nowDate.toISOString(),
+    readOnly: true,
+    overallStatus,
+    subsystems,
+    provenance: [
+      ...redeem.provenance,
+      ...discord.provenance,
+      ...dashboard.provenance,
+      ...tokenSource.provenance,
+    ],
+    notes,
+  };
+}

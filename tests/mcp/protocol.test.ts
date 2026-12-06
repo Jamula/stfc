@@ -1,0 +1,393 @@
+import assert from "node:assert/strict";
+import type { AddressInfo } from "node:net";
+import * as path from "node:path";
+import { PassThrough } from "node:stream";
+import { describe, it } from "node:test";
+import { McpAuditLogger, type McpAuditRecord } from "../../src/mcp/audit.ts";
+import { McpAuthenticator } from "../../src/mcp/auth.ts";
+import {
+  GitHubReadOnlyDataSource,
+  LocalFilesystemDataSource,
+} from "../../src/mcp/dataSource.ts";
+import { createMcpHttpServer } from "../../src/mcp/httpTransport.ts";
+import { McpRateLimiter } from "../../src/mcp/rateLimit.ts";
+import { JSON_RPC_ERRORS, StfcCompanionMcpServer } from "../../src/mcp/server.ts";
+import { runStdioMcpTransport } from "../../src/mcp/stdioTransport.ts";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+
+const OWNER_TOKEN = ["stfc", "mcp", "owner", "test", "tok", "0001"].join("-");
+const SCOPED_TOKEN = ["stfc", "mcp", "alice", "test", "tok", "0002"].join("-");
+
+function createTestAuthenticator(): McpAuthenticator {
+  return new McpAuthenticator({
+    tokens: [
+      { token: OWNER_TOKEN, principal: "cyrusjamula", scopes: ["mcp:read"], allowedAccounts: "*" },
+      { token: SCOPED_TOKEN, principal: "alice", scopes: ["mcp:read"], allowedAccounts: ["Main"] },
+    ],
+    allowedUsers: ["cyrusjamula", "alice"],
+    owner: "cyrusjamula",
+  });
+}
+
+describe("MCP Streamable HTTP protocol end-to-end", () => {
+  it("handles full MCP lifecycle, auth denials, rate limits, write-tool rejections, and real repo data", async () => {
+    const auditEvents: McpAuditRecord[] = [];
+    const auditLogger = new McpAuditLogger({
+      sink: (e) => auditEvents.push(e),
+      now: () => new Date("2026-12-06T23:00:00.000Z"),
+    });
+    const rateLimiter = new McpRateLimiter({
+      windowMs: 60_000,
+      maxPerPrincipal: 8,
+      maxGlobal: 20,
+    });
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource,
+      rateLimiter,
+      auditLogger,
+      now: () => new Date("2026-12-06T23:00:00.000Z"),
+    });
+    const httpServer = createMcpHttpServer({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+      auditLogger,
+      allowedOrigins: ["https://chatgpt.com"],
+      maxRequestBytes: 4096,
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Unauthenticated liveness probe returns static metadata only.
+      const healthRes = await fetch(`${baseUrl}/healthz`);
+      assert.equal(healthRes.status, 200);
+      const healthJson = (await healthRes.json()) as Record<string, unknown>;
+      assert.equal(healthJson.status, "ok");
+      assert.equal(healthJson.readOnly, true);
+
+      // 2. Unauthenticated /mcp denied with 401 + WWW-Authenticate.
+      const unauthRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(unauthRes.status, 401);
+      assert.match(unauthRes.headers.get("www-authenticate") ?? "", /Bearer/);
+
+      // 3. Disallowed Origin rejected with 403.
+      const badOriginRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://evil.example",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+      });
+      assert.equal(badOriginRes.status, 403);
+
+      // 4. Oversized body rejected with 413.
+      const hugeRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(5000) } }),
+      });
+      assert.equal(hugeRes.status, 413);
+
+      // 5. Batch JSON-RPC array rejected with 400.
+      const batchRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }]),
+      });
+      assert.equal(batchRes.status, 400);
+
+      const postRpc = async (body: unknown, token: string = OWNER_TOKEN) => {
+        const res = await fetch(`${baseUrl}/mcp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "https://chatgpt.com",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(body),
+        });
+        const text = await res.text();
+        return {
+          status: res.status,
+          headers: res.headers,
+          json: text.length > 0 ? (JSON.parse(text) as Record<string, unknown>) : null,
+        };
+      };
+
+      // 6. Initialize handshake.
+      const init = await postRpc({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "chatgpt-test", version: "1.0" } },
+      });
+      assert.equal(init.status, 200);
+      assert.equal((init.json?.result as Record<string, unknown>).protocolVersion, "2025-03-26");
+      assert.equal(init.headers.get("cache-control"), "private, no-store");
+
+      // 7. Notification returns 202 with empty body.
+      const notif = await postRpc({ jsonrpc: "2.0", method: "notifications/initialized" });
+      assert.equal(notif.status, 202);
+      assert.equal(notif.json, null);
+
+      // 8. tools/list returns ONLY the 3 read-only tools.
+      const list = await postRpc({ jsonrpc: "2.0", id: 2, method: "tools/list" });
+      assert.equal(list.status, 200);
+      const tools = ((list.json?.result as { tools: Array<{ name: string }> }).tools ?? []).map((t) => t.name);
+      assert.deepEqual(tools, ["get_system_health", "get_redeem_codes", "get_redeem_history"]);
+
+      // 9. Call all 3 read-only tools against real repo files.
+      const healthCall = await postRpc({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "get_system_health", arguments: {} },
+      });
+      assert.equal(healthCall.status, 200);
+      const healthStructured = (healthCall.json?.result as { structuredContent: Record<string, unknown> })
+        .structuredContent;
+      assert.equal(healthStructured.readOnly, true);
+      assert.notEqual(healthStructured.overallStatus, "healthy"); // main checkout has no live telemetry
+
+      const codesCall = await postRpc({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: { name: "get_redeem_codes", arguments: { limit: 10 } },
+      });
+      assert.equal(codesCall.status, 200);
+      const codesStructured = (codesCall.json?.result as { structuredContent: { codes: Array<{ code: string; reportedOpsRestriction: unknown; attempted: boolean }> } })
+        .structuredContent;
+      assert.ok(codesStructured.codes.length > 0);
+      assert.ok(codesStructured.codes.every((c) => c.attempted === false));
+
+      const historyCall = await postRpc({
+        jsonrpc: "2.0",
+        id: 5,
+        method: "tools/call",
+        params: { name: "get_redeem_history", arguments: {} },
+      });
+      assert.equal(historyCall.status, 200);
+      const historyStructured = (historyCall.json?.result as { structuredContent: Record<string, unknown> })
+        .structuredContent;
+      assert.equal(historyStructured.dataFreshness, "seed_empty");
+
+      // 10. Write / unknown tool is rejected.
+      const writeAttempt = await postRpc({
+        jsonrpc: "2.0",
+        id: 6,
+        method: "tools/call",
+        params: { name: "claim_gifts", arguments: {} },
+      });
+      assert.equal((writeAttempt.json?.error as { code: number }).code, JSON_RPC_ERRORS.INVALID_PARAMS);
+
+      // 11. Scoped principal attempting unauthorized account gets HTTP 200 + MCP tool isError=true (Streamable HTTP compliant).
+      const crossAcct = await postRpc(
+        {
+          jsonrpc: "2.0",
+          id: 7,
+          method: "tools/call",
+          params: { name: "get_redeem_history", arguments: { account: "OtherAccount" } },
+        },
+        SCOPED_TOKEN,
+      );
+      assert.equal(crossAcct.status, 200);
+      assert.equal((crossAcct.json?.result as { isError: boolean }).isError, true);
+      assert.match(
+        ((crossAcct.json?.result as { content: Array<{ text: string }> }).content[0]?.text ?? ""),
+        /ACCOUNT_SCOPE_DENIED/,
+      );
+
+      // 11b. Unsupported MCP-Protocol-Version header returns 400.
+      const badProtoRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Origin: "https://chatgpt.com",
+          Authorization: `Bearer ${SCOPED_TOKEN}`,
+          "MCP-Protocol-Version": "1999-01-01",
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "ping" }),
+      });
+      assert.equal(badProtoRes.status, 400);
+
+      // 12. Exhaust per-principal rate limit (owner already made 7 calls; 8th succeeds, 9th returns 429).
+      const eighth = await postRpc({ jsonrpc: "2.0", id: 8, method: "ping" });
+      assert.equal(eighth.status, 200);
+      const ninth = await postRpc({ jsonrpc: "2.0", id: 9, method: "ping" });
+      assert.equal(ninth.status, 429);
+      assert.ok(Number(ninth.headers.get("retry-after")) >= 1);
+      assert.equal((ninth.json?.error as { code: number }).code, JSON_RPC_ERRORS.RATE_LIMITED);
+
+      // Verify audit events recorded denials & ok calls with zero tokens.
+      const serializedAudit = JSON.stringify(auditEvents);
+      assert.doesNotMatch(serializedAudit, new RegExp(OWNER_TOKEN));
+      assert.doesNotMatch(serializedAudit, new RegExp(SCOPED_TOKEN));
+      assert.ok(auditEvents.some((e) => e.error_code === "RATE_LIMITED"));
+      assert.ok(auditEvents.some((e) => e.error_code === "ACCOUNT_SCOPE_DENIED"));
+      assert.ok(auditEvents.some((e) => e.action === "tool:get_redeem_codes" && e.result === "ok"));
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+});
+
+describe("MCP Stdio protocol end-to-end", () => {
+  it("runs newline-delimited JSON-RPC over stdio with fail-closed auth and clean stdout", async () => {
+    const auditEvents: McpAuditRecord[] = [];
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource,
+      auditLogger: new McpAuditLogger({ sink: (e) => auditEvents.push(e) }),
+      now: () => new Date("2026-12-06T23:00:00.000Z"),
+    });
+    const authenticator = createTestAuthenticator();
+
+    // Missing token must fail closed before reading stdin.
+    await assert.rejects(() =>
+      runStdioMcpTransport({
+        mcpServer,
+        authenticator,
+        authToken: undefined,
+        input: new PassThrough(),
+        output: new PassThrough(),
+      }),
+    );
+
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+    const done = runStdioMcpTransport({
+      mcpServer,
+      authenticator,
+      authToken: OWNER_TOKEN,
+      input,
+      output,
+    });
+
+    input.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-03-26" },
+      }) + "\n",
+    );
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n");
+    input.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: { name: "get_redeem_codes", arguments: { code: "FCP2" } },
+      }) + "\n",
+    );
+    input.end();
+
+    await done;
+
+    const lines = chunks
+      .join("")
+      .split("\n")
+      .filter((line) => line.trim().length > 0);
+    // 3 responses (notifications/initialized produces no response line).
+    assert.equal(lines.length, 3);
+    const [initResp, listResp, callResp] = lines.map((l) => JSON.parse(l) as Record<string, unknown>);
+    assert.equal(initResp!.id, 1);
+    assert.equal(listResp!.id, 2);
+    assert.equal(callResp!.id, 3);
+
+    const codeResult = (
+      callResp!.result as {
+        structuredContent: {
+          codes: Array<{ code: string; reportedOpsRestriction: { raw: string } | null }>;
+        };
+      }
+    ).structuredContent;
+    assert.equal(codeResult.codes.length, 1);
+    assert.equal(codeResult.codes[0]!.code, "FCP2");
+    assert.equal(codeResult.codes[0]!.reportedOpsRestriction?.raw, "Ops 55+");
+    assert.ok(auditEvents.every((e) => e.transport === "stdio"));
+  });
+});
+
+describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
+  it("handles 200 decode, 304 ETag revalidation, 404 missing, and 503 unavailable cleanly", async () => {
+    let calls = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      calls += 1;
+      assert.equal(init?.method, "GET");
+
+      if (url.includes("promo-codes.txt")) {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        if (headers["If-None-Match"] === '"etag-1"') {
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({
+            encoding: "base64",
+            content: Buffer.from("HONOR26 # Ops 10+\n", "utf8").toString("base64"),
+          }),
+          {
+            status: 200,
+            headers: { ETag: '"etag-1"', "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (url.includes("data/promo-code-dead.json")) {
+        return new Response(null, { status: 404 });
+      }
+      if (url.includes("data/discord/candidates.jsonl")) {
+        // GitHub Contents API returns encoding: "none" for files > 1 MiB.
+        return new Response(
+          JSON.stringify({ encoding: "none", content: "" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("upstream down", { status: 503 });
+    };
+
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const first = await ds.readTextFile("promo-codes.txt", "automation-state");
+    assert.equal(first.status, "available");
+    assert.match(first.content ?? "", /HONOR26/);
+
+    // Second read sends If-None-Match and reuses cached content on 304.
+    const second = await ds.readTextFile("promo-codes.txt", "automation-state");
+    assert.equal(second.status, "available");
+    assert.equal(second.content, first.content);
+    assert.equal(calls, 2);
+
+    const missing = await ds.readTextFile("data/promo-code-dead.json", "automation-state");
+    assert.equal(missing.status, "missing");
+
+    const largeEncodingNone = await ds.readTextFile("data/discord/candidates.jsonl", "automation-state");
+    assert.equal(largeEncodingNone.status, "unavailable");
+    assert.equal(largeEncodingNone.errorCode, "UPSTREAM_SCHEMA_ERROR");
+
+    const unavailable = await ds.readTextFile("docs/redeem-history.md", "automation-state");
+    assert.equal(unavailable.status, "unavailable");
+    assert.equal(unavailable.errorCode, "UPSTREAM_HTTP_ERROR");
+  });
+});
