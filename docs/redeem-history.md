@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-06 | 16:52 | main | 4 Hr Free Chest, 10 Min Free Chest, Daily Mission Key Drop |
 | 2026-12-06 | 07:57 | main | 24 Hr Free Chest [BAJORAN FAVOR], Nadion Supply, Emerald Chain Tier 38-42, 4 Hr Free Chest, Holo-Field Amplifiers, Trial Bells, Fleet Commander Materials, Radioactive Titanite, 10 Min Free Chest, Optical Diodes, Nova Squadron Supply, Archive Data Shard, Replicator Rations, Omega-13 Matter, Independent Archives Schematics |
 | 2026-12-06 | 00:24 | main | Incursion Prep, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-05 | 18:20 | main | Daily Mission Key Drop, 10 Min Free Chest |
