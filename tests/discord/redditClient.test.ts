@@ -1,0 +1,408 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  formatRedditScanStatus,
+  renderRedditScanSummary,
+  runRedditDiscoveryScan,
+} from "../../src/discord/redditClient.ts";
+
+function buildAtomXml(
+  entries: Array<{
+    id: string;
+    title: string;
+    permalink: string;
+    updated: string;
+    content: string;
+    author?: string;
+  }>,
+): string {
+  const rendered = entries
+    .map(
+      (e) => `<entry>
+  <id>${e.id}</id>
+  <title>${e.title}</title>
+  <link href="${e.permalink}" />
+  <updated>${e.updated}</updated>
+  ${e.author ? `<author><name>${e.author}</name></author>` : ""}
+  <content type="html">${e.content}</content>
+</entry>`,
+    )
+    .join("\n");
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<feed xmlns="http://www.w3.org/2005/Atom">\n${rendered}\n</feed>`;
+}
+
+const FIXED_NOW = new Date("2026-11-23T12:00:00.000Z");
+
+describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#369)", () => {
+  it("scans public RSS within explicit date window and reports coverage + reported candidates", async () => {
+    const requestedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      requestedUrls.push(String(input));
+      const xml = buildAtomXml([
+        {
+          id: "t3_recent",
+          title: "New webstore promo code HONOR26 (Ops 15+)",
+          permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/recent/honor/",
+          updated: "2026-11-23T10:00:00Z",
+          content: "&lt;p&gt;Redeem HONOR26 for Ops 15+ accounts&lt;/p&gt;",
+          author: "/u/captain",
+        },
+        {
+          id: "t3_too_old",
+          title: "Old promo code STALE99",
+          permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/old/stale/",
+          updated: "2026-11-10T10:00:00Z",
+          content: "&lt;p&gt;Claim STALE99&lt;/p&gt;",
+        },
+      ]);
+      return new Response(xml, {
+        status: 200,
+        headers: { "content-type": "application/atom+xml; charset=UTF-8" },
+      });
+    };
+
+    const report = await runRedditDiscoveryScan({
+      mode: "rss",
+      windowHours: 72,
+      maxPages: 3,
+      maxItems: 50,
+      pageLimit: 25,
+      now: () => FIXED_NOW,
+      fetchImpl,
+      env: {},
+    });
+
+    assert.equal(report.status, "ok");
+    assert.equal(report.accessMethod, "reddit-rss");
+    assert.equal(requestedUrls.length, 1, "short RSS feed stops without extra page requests");
+    assert.equal(report.totals.itemsFetched, 2);
+    assert.equal(report.totals.itemsInWindow, 1);
+    assert.equal(report.totals.itemsOutOfWindow, 1);
+    assert.equal(report.candidates.fresh.length, 1);
+
+    const candidate = report.candidates.fresh[0]!;
+    assert.equal(candidate.code, "HONOR26");
+    assert.equal(candidate.redemptionStatus, "reported");
+    assert.deepEqual(candidate.reportedOpsEligibility, {
+      status: "known",
+      minOps: 15,
+      summary: "Ops 15+",
+    });
+    assert.equal(candidate.lastCheckedAt, FIXED_NOW.toISOString());
+
+    const summary = renderRedditScanSummary(report);
+    assert.match(summary, /COMPLETE/);
+    assert.doesNotMatch(summary, /verified active/i);
+  });
+
+  it("distinguishes a verified zero-candidate RSS scan with explicit coverage", async () => {
+    const fetchImpl: typeof fetch = async () =>
+      new Response(
+        buildAtomXml([
+          {
+            id: "t3_chat",
+            title: "Best armada crew at Ops 40?",
+            permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/chat/armada/",
+            updated: "2026-11-23T09:00:00Z",
+            content: "&lt;p&gt;Using Enterprise with Kirk/Spock&lt;/p&gt;",
+          },
+        ]),
+        { status: 200, headers: { "content-type": "application/atom+xml" } },
+      );
+
+    const report = await runRedditDiscoveryScan({
+      mode: "rss",
+      windowHours: 24,
+      now: () => FIXED_NOW,
+      fetchImpl,
+      env: {},
+    });
+
+    assert.equal(report.status, "ok");
+    assert.equal(report.totals.itemsInWindow, 1);
+    assert.equal(report.totals.freshCandidates, 0);
+    assert.match(formatRedditScanStatus(report), /^COMPLETE — 0 new reported candidate/);
+    assert.match(renderRedditScanSummary(report), /No promo-code candidates found/);
+  });
+
+  it("supports OAuth client_credentials, bounded pagination, and comment scanning", async () => {
+    const calls: Array<{ url: string; auth: string | null; ua: string | null }> = [];
+    const sleeps: number[] = [];
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      calls.push({ url, auth: headers.get("authorization"), ua: headers.get("user-agent") });
+
+      if (url.includes("/api/v1/access_token")) {
+        return new Response(JSON.stringify({ access_token: "tok-short-123", token_type: "bearer" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+
+      if (url.includes("/new.json") && !url.includes("after=")) {
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: "t3_p1",
+              children: [
+                {
+                  kind: "t3",
+                  data: {
+                    name: "t3_p1",
+                    title: "Webstore promo code PAGEONE1",
+                    selftext: "Claim PAGEONE1 now",
+                    permalink: "/r/startrekfleetcommand/comments/p1/pageone/",
+                    created_utc: Math.floor(Date.parse("2026-11-23T11:00:00Z") / 1000),
+                  },
+                },
+              ],
+            },
+          }),
+          {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": "2",
+            },
+          },
+        );
+      }
+
+      if (url.includes("/new.json") && url.includes("after=t3_p1")) {
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: "t3_p2",
+              children: [
+                {
+                  kind: "t3",
+                  data: {
+                    name: "t3_p2",
+                    title: "Promo code PAGETWO2",
+                    selftext: "PAGETWO2 for Ops 20-39",
+                    permalink: "/r/startrekfleetcommand/comments/p2/pagetwo/",
+                    created_utc: Math.floor(Date.parse("2026-11-23T08:00:00Z") / 1000),
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      if (url.includes("/comments.json")) {
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: null,
+              children: [
+                {
+                  kind: "t1",
+                  data: {
+                    name: "t1_c1",
+                    link_title: "November webstore promo megathread",
+                    body: "Working promo code COMMENT77",
+                    permalink: "/r/startrekfleetcommand/comments/mega/c1/",
+                    created_utc: Math.floor(Date.parse("2026-11-23T10:30:00Z") / 1000),
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+
+      return new Response("not found", { status: 404 });
+    };
+
+    const report = await runRedditDiscoveryScan({
+      mode: "auto",
+      includeComments: true,
+      maxPages: 2,
+      maxItems: 10,
+      pageLimit: 1,
+      now: () => FIXED_NOW,
+      fetchImpl,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      env: {
+        REDDIT_CLIENT_ID: "cid-test",
+        REDDIT_CLIENT_SECRET: "csec-test",
+        REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+      },
+    });
+
+    assert.equal(report.status, "ok");
+    assert.equal(report.accessMethod, "reddit-api");
+    assert.equal(report.sources.length, 2);
+    assert.equal(report.sources[0]?.pagesFetched, 2);
+    assert.equal(report.sources[0]?.truncatedByCap, true, "maxPages cap must be recorded");
+    assert.deepEqual(sleeps, [2000], "must honor x-ratelimit-remaining=0 reset before page 2");
+    assert.deepEqual(
+      report.candidates.fresh.map((c) => c.code),
+      ["PAGETWO2", "COMMENT77", "PAGEONE1"],
+    );
+    assert.equal(calls[0]?.ua, "script:stfc-test:0.1.0 (by /u/tester)");
+    assert.match(calls[1]?.auth ?? "", /^Bearer /);
+  });
+
+  it("fails closed on HTTP 403 and HTML/JS challenge (even on HTTP 200)", async () => {
+    const forbiddenReport = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: "Forbidden" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+
+    assert.equal(forbiddenReport.status, "access_denied");
+    assert.equal(forbiddenReport.sources[0]?.httpStatus, 403);
+    assert.match(formatRedditScanStatus(forbiddenReport), /FAILED \(access_denied\).*NOT a clean zero/);
+
+    const challengeReport = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response("<!doctype html><html><body>Whoa there, pardner! Blocked by network security.</body></html>", {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+    });
+
+    assert.equal(challengeReport.status, "challenge_blocked");
+    assert.match(formatRedditScanStatus(challengeReport), /FAILED \(challenge_blocked\)/);
+  });
+
+  it("handles HTTP 429 with Retry-After backoff and fails closed when retries are exhausted", async () => {
+    const delays: number[] = [];
+    let attempt = 0;
+
+    const recovered = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 2,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      fetchImpl: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: { "retry-after": "3" },
+          });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+
+    assert.equal(recovered.status, "ok");
+    assert.deepEqual(delays, [3000]);
+    assert.equal(recovered.sources[0]?.rateLimit.retriesAttempted, 1);
+
+    const exhaustedDelays: number[] = [];
+    const exhausted = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 2,
+      baseBackoffMs: 500,
+      sleep: async (ms) => {
+        exhaustedDelays.push(ms);
+      },
+      fetchImpl: async () => new Response("Too Many Requests", { status: 429 }),
+    });
+
+    assert.equal(exhausted.status, "rate_limited");
+    assert.deepEqual(exhaustedDelays, [500, 1000]);
+    assert.equal(exhausted.sources[0]?.rateLimit.retriesAttempted, 2);
+  });
+
+  it("marks partial failure when one feed succeeds and another fails, and fails closed on partial OAuth config", async () => {
+    const partial = await runRedditDiscoveryScan({
+      mode: "rss",
+      includeComments: true,
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async (input) => {
+        if (String(input).includes("/comments/.rss")) {
+          return new Response("Forbidden", { status: 403 });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+
+    assert.equal(partial.status, "partial");
+    assert.equal(partial.totals.sourcesSucceeded, 1);
+    assert.equal(partial.totals.sourcesFailed, 1);
+    assert.match(formatRedditScanStatus(partial), /^PARTIAL/);
+
+    const missingOauth = await runRedditDiscoveryScan({
+      mode: "auto",
+      now: () => FIXED_NOW,
+      env: { REDDIT_CLIENT_ID: "only-id-set" },
+      fetchImpl: async () => {
+        throw new Error("fetch must not be called when OAuth config is incomplete");
+      },
+    });
+    assert.equal(missingOauth.status, "missing_config");
+    assert.match(missingOauth.errorMessage ?? "", /REDDIT_CLIENT_SECRET/);
+    assert.doesNotMatch(missingOauth.errorMessage ?? "", /only-id-set/);
+  });
+
+  it("redacts OAuth credentials from error output and rejects non-Atom payloads", async () => {
+    const secretVal = "super-secret-val";
+    const clientIdVal = "my-client-id";
+
+    const authErrReport = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      transientRetryCap: 0,
+      env: {
+        REDDIT_CLIENT_ID: clientIdVal,
+        REDDIT_CLIENT_SECRET: secretVal,
+        REDDIT_USER_AGENT: "script:stfc:0.1.0 (by /u/tester)",
+      },
+      fetchImpl: async () => {
+        throw new Error(`network fail with ${clientIdVal} and ${secretVal}`);
+      },
+    });
+
+    assert.equal(authErrReport.status, "network_error");
+    assert.doesNotMatch(authErrReport.errorMessage ?? "", new RegExp(secretVal));
+    assert.doesNotMatch(authErrReport.errorMessage ?? "", new RegExp(clientIdVal));
+    assert.match(authErrReport.errorMessage ?? "", /\[REDACTED\]/);
+
+    const invalidXml = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response("not-xml-at-all", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+    });
+    assert.equal(invalidXml.status, "invalid_payload");
+  });
+});

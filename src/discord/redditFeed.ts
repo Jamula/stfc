@@ -1,5 +1,14 @@
 import { CORE_CODE_REGEX, extractCodesFromMessage } from "./extractor.ts";
 import { isExcludedByModeration } from "./moderation.ts";
+import {
+  createReportedPromoCodeRecord,
+  extractOpsEligibility,
+  mergeSafePromoCodeRecords,
+  sanitizeEvidenceSnippet,
+  type OpsEligibility,
+  type PromoDiscoverySource,
+  type SafePromoCodeRecord,
+} from "../promo/safeCodeRecord.ts";
 
 export interface RedditPostItem {
   id: string;
@@ -8,6 +17,12 @@ export interface RedditPostItem {
   permalink: string;
   publishedAt: string;
   author?: string;
+  itemKind?: "post" | "comment";
+}
+
+export interface RedditListingPage {
+  posts: RedditPostItem[];
+  after: string | null;
 }
 
 export interface RedditCodeCandidate {
@@ -19,6 +34,8 @@ export interface RedditCodeCandidate {
   permalink: string;
   publishedAt: string;
   author?: string;
+  reportedOpsEligibility: OpsEligibility;
+  evidenceSnippet?: string;
 }
 
 export interface RedditDiscoveryResult {
@@ -141,6 +158,7 @@ export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
       permalink,
       publishedAt,
       ...(authorName ? { author: authorName } : {}),
+      itemKind: id.startsWith("t1_") ? "comment" : "post",
     });
   }
   return posts;
@@ -148,9 +166,11 @@ export function parseRedditAtomFeed(xml: string): RedditPostItem[] {
 
 /**
  * Parse an authenticated Reddit OAuth Data API listing JSON payload
- * (`https://oauth.reddit.com/r/<subreddit>/new.json`).
+ * (`https://oauth.reddit.com/r/<subreddit>/new.json` or `/comments.json`),
+ * returning both normalized post/comment items and the `after` cursor for
+ * bounded pagination.
  */
-export function parseRedditListingJson(payload: unknown): RedditPostItem[] {
+export function parseRedditListingPage(payload: unknown): RedditListingPage {
   if (!payload || typeof payload !== "object") {
     throw new Error("Reddit listing payload must be a JSON object.");
   }
@@ -162,23 +182,42 @@ export function parseRedditListingJson(payload: unknown): RedditPostItem[] {
   if (!Array.isArray(children)) {
     throw new Error("Reddit listing `data.children` must be an array.");
   }
+  const rawAfter = (data as { after?: unknown }).after;
+  const after = typeof rawAfter === "string" && rawAfter.trim().length > 0 ? rawAfter.trim() : null;
 
   const posts: RedditPostItem[] = [];
   for (const child of children) {
     if (!child || typeof child !== "object") continue;
+    const childKind = (child as { kind?: unknown }).kind;
     const item = (child as { data?: Record<string, unknown> }).data;
     if (!item || typeof item !== "object") continue;
 
     const id = typeof item.name === "string" && item.name ? item.name : typeof item.id === "string" ? item.id : "";
-    const title = typeof item.title === "string" ? item.title.trim() : "";
-    const body = typeof item.selftext === "string" ? item.selftext.trim() : "";
+    const isComment = childKind === "t1" || id.startsWith("t1_");
+    const title = isComment
+      ? typeof item.link_title === "string" && item.link_title.trim().length > 0
+        ? item.link_title.trim()
+        : "Reddit comment"
+      : typeof item.title === "string"
+        ? item.title.trim()
+        : "";
+    const body = isComment
+      ? typeof item.body === "string"
+        ? item.body.trim()
+        : ""
+      : typeof item.selftext === "string"
+        ? item.selftext.trim()
+        : "";
     const permalink =
       (typeof item.permalink === "string"
         ? normalizeRedditPermalink(item.permalink)
         : undefined) ??
       (typeof item.url === "string" ? normalizeRedditPermalink(item.url) : undefined);
     const publishedAt = normalizeTimestamp(item.created_utc);
-    const author = typeof item.author === "string" && item.author !== "[deleted]" ? item.author : undefined;
+    const author =
+      typeof item.author === "string" && item.author !== "[deleted]" && item.author !== "[removed]"
+        ? item.author
+        : undefined;
 
     if (!id || !title || !permalink || !publishedAt) continue;
     posts.push({
@@ -188,9 +227,18 @@ export function parseRedditListingJson(payload: unknown): RedditPostItem[] {
       permalink,
       publishedAt,
       ...(author ? { author } : {}),
+      itemKind: isComment ? "comment" : "post",
     });
   }
-  return posts;
+  return { posts, after };
+}
+
+/**
+ * Parse an authenticated Reddit OAuth Data API listing JSON payload
+ * (`https://oauth.reddit.com/r/<subreddit>/new.json`).
+ */
+export function parseRedditListingJson(payload: unknown): RedditPostItem[] {
+  return parseRedditListingPage(payload).posts;
 }
 
 const PROMO_POST_HINT_RE = /\b(code|codes|promo|redeem|gift|webstore|web\s+store|free)\b/i;
@@ -270,6 +318,10 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
     const extracted = extractCodesFromMessage(combined, {
       channelLabel: PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc",
     });
+    const reportedOpsEligibility = extractOpsEligibility(combined);
+    const evidenceSnippet = sanitizeEvidenceSnippet(
+      post.body ? `${cleanTitle} — ${post.body.replace(ZERO_WIDTH_RE, "")}` : cleanTitle,
+    );
 
     for (const candidate of extracted) {
       if (!uppercaseTokens.has(candidate.value)) continue;
@@ -284,6 +336,8 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
         permalink: post.permalink,
         publishedAt: post.publishedAt,
         ...(post.author ? { author: post.author } : {}),
+        reportedOpsEligibility,
+        ...(evidenceSnippet ? { evidenceSnippet } : {}),
       });
     }
   }
@@ -292,5 +346,73 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
     postsScanned: posts.length,
     droppedModeration,
     candidates: [...byCode.values()],
+  };
+}
+
+export interface RedditSafeRecordExtractionResult {
+  postsScanned: number;
+  droppedModeration: number;
+  records: SafePromoCodeRecord[];
+}
+
+/**
+ * Extract common `SafePromoCodeRecord` candidates from Reddit posts/comments,
+ * preserving multi-post provenance and Ops eligibility across sightings.
+ * Every extracted candidate starts as `redemptionStatus: "reported"`.
+ */
+export function extractRedditSafeCodeRecords(
+  posts: readonly RedditPostItem[],
+  opts: {
+    source: Extract<PromoDiscoverySource, "reddit-rss" | "reddit-api">;
+    seenAt: string;
+  },
+): RedditSafeRecordExtractionResult {
+  const ordered = [...posts].sort((a, b) => a.publishedAt.localeCompare(b.publishedAt));
+  const rawRecords: SafePromoCodeRecord[] = [];
+  let droppedModeration = 0;
+
+  for (const post of ordered) {
+    const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
+    const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
+    const combined = `${cleanTitle}\n${cleanBody}`.trim();
+    if (isExcludedByModeration(combined, { channelLabel: "reddit-stfc" })) {
+      droppedModeration += 1;
+      continue;
+    }
+    if (!PROMO_POST_HINT_RE.test(combined)) {
+      continue;
+    }
+
+    const uppercaseTokens = collectUppercaseTokens(combined);
+    const extracted = extractCodesFromMessage(combined, {
+      channelLabel: PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc",
+    });
+    const reportedOpsEligibility = extractOpsEligibility(combined);
+    const evidenceSnippet = sanitizeEvidenceSnippet(
+      cleanBody ? `${cleanTitle} — ${cleanBody}` : cleanTitle,
+    );
+
+    for (const candidate of extracted) {
+      if (!uppercaseTokens.has(candidate.value)) continue;
+      if (REDDIT_HEADER_STOPLIST.has(candidate.value)) continue;
+      rawRecords.push(
+        createReportedPromoCodeRecord({
+          code: candidate.value,
+          source: opts.source,
+          sourcePermalink: post.permalink,
+          sourceTimestamp: post.publishedAt,
+          seenAt: opts.seenAt,
+          reportedOpsEligibility,
+          ...(evidenceSnippet ? { evidenceSnippet } : {}),
+          postId: post.id,
+        }),
+      );
+    }
+  }
+
+  return {
+    postsScanned: posts.length,
+    droppedModeration,
+    records: mergeSafePromoCodeRecords(rawRecords),
   };
 }

@@ -14,6 +14,7 @@
     "skill:claim-gifts": "tsx src/cli.ts claim-gifts",
     "skill:redeem-codes": "tsx src/cli.ts redeem-codes",
     "skill:discord-monitor": "tsx src/cli.ts discord-monitor",
+    "skill:reddit-discover": "tsx src/cli.ts reddit-discover",
     "skill:roster": "tsx src/cli.ts roster",
     "skill:optimize-crew": "tsx src/cli.ts optimize-crew",
     "skill:progression": "tsx src/cli.ts progression",
