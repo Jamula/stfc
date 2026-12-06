@@ -35,6 +35,9 @@ export type BdaRole = z.infer<typeof BdaRoleSchema>;
 export const RankCurveSchema = z.enum(["linear", "back_loaded", "front_loaded"]);
 export type RankCurve = z.infer<typeof RankCurveSchema>;
 
+export const OfficerRaritySchema = z.enum(["common", "uncommon", "rare", "epic"]);
+export type OfficerRarity = z.infer<typeof OfficerRaritySchema>;
+
 export const IsoUtcSchema = z
   .string()
   .regex(
@@ -66,8 +69,14 @@ export const OfficerSchema = z
     synergy_groups: z.array(z.string().regex(/^[a-z0-9]+(?:_[a-z0-9]+)*$/, "must be snake_case")),
     captain_maneuver: AbilityBlockSchema,
     officer_ability: AbilityBlockSchema,
+    below_deck_ability: AbilityBlockSchema.optional(),
     bda_role: BdaRoleSchema,
     rank_curve: RankCurveSchema,
+    arc: z.string().regex(/^[a-z0-9]+(?:_[a-z0-9]+)*$/, "must be snake_case").optional(),
+    rarity: OfficerRaritySchema.optional(),
+    max_rank: z.number().int().min(1).max(5).optional(),
+    max_tier: z.number().int().min(1).max(5).optional(),
+    aliases: z.array(z.string().min(1)).optional(),
     added_in_patch: z.string().min(1),
     source: z.string().min(1),
   })

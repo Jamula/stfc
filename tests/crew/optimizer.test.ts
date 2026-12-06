@@ -1,10 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { performance } from "node:perf_hooks";
 import * as path from "node:path";
 import { formatUnknownOfficerError, loadOfficerDatabase, type OfficerDatabase } from "../../src/crew/database.ts";
 import { optimizeCrew, type OptimizedCrew, type OptimizerTaskInput } from "../../src/crew/optimizer.ts";
 import { loadRoster } from "../../src/crew/roster.ts";
-import { loadTask } from "../../src/crew/tasks.ts";
+import { loadTask, loadTaskDefinitions } from "../../src/crew/tasks.ts";
 import type { Officer, Roster } from "../../src/crew/schemas.ts";
 
 const tinyOfficersPath = path.join(process.cwd(), "tests/crew/fixtures/tiny-officers.json");
@@ -275,5 +276,216 @@ describe("crew optimizer", () => {
         },
       ],
     });
+  });
+
+  it("uses below_deck_ability when scoring below-deck slots and falls back to officer_ability otherwise", () => {
+    const officers: Officer[] = [
+      officer("cap", "captain", ["hostile_crit"], ["hostile_crit"]),
+      officer("br1", "officer", ["hostile_mitigation"]),
+      officer("br2", "officer", ["hostile_mitigation"]),
+      {
+        ...officer("bd-spec", "officer", ["mining_rate"]),
+        below_deck_ability: { text: "Below-deck isolytic boost.", tags: ["isolytic_damage"] },
+      },
+      officer("bd-plain", "officer", ["isolytic_damage"]),
+    ];
+    const database: OfficerDatabase = {
+      officers,
+      byId: new Map(officers.map((o) => [o.id, o])),
+      getOfficerById: (id) => {
+        const found = officers.find((o) => o.id === id);
+        if (!found) throw new Error(id);
+        return found;
+      },
+    };
+    const roster: Roster = {
+      account: "bd-test",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: officers.map((o) => ({ id: o.id, owned: true as const, level: 30, rank: 5, promotions: 4 })),
+    };
+
+    const res = optimizeCrew({
+      database,
+      roster,
+      task: {
+        id: "bd-task",
+        name: "Below Deck Task",
+        tag_weights: { hostile_crit: 5, hostile_mitigation: 4, isolytic_damage: 10 },
+        synergy_bonus: 0,
+        slot_constraints: { captain: 1, bridge: 2, below_deck: 1 },
+      },
+      top: 1,
+    });
+    const best = res.ranked_crews[0]!;
+    assert.equal(best.crew.captain, "cap");
+    assert.deepEqual(best.crew.below_deck, ["bd-spec"]);
+    assert.ok(best.rationale.matched_tags.some((m) => m.contributor === "bd-spec:below_deck_ability"));
+    assert.ok(best.rationale.officer_abilities.includes("Below-deck isolytic boost."));
+  });
+
+  it("matches naive brute-force exactly across synergies, faction bonuses, negative weights, ties, and below-deck slots", () => {
+    const factions: Officer["faction"][] = ["federation", "klingon", "romulan", "independent"];
+    const tagPool: Officer["officer_ability"]["tags"][number][] = [
+      "armada_damage",
+      "armada_mitigation",
+      "hostile_crit",
+      "pvp_damage",
+      "isolytic_damage",
+    ];
+    const officers: Officer[] = Array.from({ length: 18 }, (_, i) => ({
+      id: `off-${String(i).padStart(2, "0")}`,
+      name: `Officer ${i}`,
+      faction: factions[i % factions.length]!,
+      synergy_groups: i < 9 ? [`grp_${Math.floor(i / 3)}`] : i < 13 ? [`pair_${Math.floor((i - 9) / 2)}`] : [],
+      captain_maneuver: { text: `cm ${i}`, tags: [tagPool[i % tagPool.length]!] },
+      officer_ability: { text: `oa ${i}`, tags: [tagPool[(i + 1) % tagPool.length]!] },
+      ...(i % 3 === 0 ? { below_deck_ability: { text: `bd ${i}`, tags: [tagPool[(i + 2) % tagPool.length]!] } } : {}),
+      bda_role: i % 4 === 0 ? "captain" : i % 4 === 1 ? "either" : "officer",
+      rank_curve: "linear",
+      added_in_patch: "M91",
+      source: "test",
+    }));
+    const database: OfficerDatabase = {
+      officers,
+      byId: new Map(officers.map((o) => [o.id, o])),
+      getOfficerById: (id) => {
+        const found = officers.find((o) => o.id === id);
+        if (!found) throw new Error(id);
+        return found;
+      },
+    };
+    const roster: Roster = {
+      account: "exact",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: officers.map((o, idx) => ({
+        id: o.id,
+        owned: true as const,
+        level: 10 + (idx % 15),
+        rank: 1 + (idx % 5),
+        promotions: idx % 5,
+      })),
+    };
+
+    const task: OptimizerTaskInput = {
+      id: "exact-check",
+      name: "Exact Check",
+      tag_weights: { armada_damage: 7, armada_mitigation: 5, hostile_crit: 3, pvp_damage: -2, isolytic_damage: 6 },
+      synergy_bonus: 8,
+      faction_bonus: { federation: 4, klingon: 2, romulan: -1 },
+      slot_constraints: { captain: 1, bridge: 2, below_deck: 1 },
+    };
+
+    // Naive reference brute-force over all legal (captain, bridge[2], below[1]) assignments.
+    const levelById = new Map(roster.officers.map((e) => [e.id, e.owned ? e.level : 0]));
+    const caps = officers.filter((o) => o.bda_role === "captain" || o.bda_role === "either");
+    const brs = officers.filter((o) => o.bda_role === "officer" || o.bda_role === "either");
+    const brute: Array<{ score: number; key: string; level: number; cap: string; bridge: string[]; below: string[] }> = [];
+
+    for (const c of caps) {
+      for (let i = 0; i < brs.length; i++) {
+        const b1 = brs[i]!;
+        if (b1.id === c.id) continue;
+        for (let j = i + 1; j < brs.length; j++) {
+          const b2 = brs[j]!;
+          if (b2.id === c.id) continue;
+          for (const bd of officers) {
+            if (bd.id === c.id || bd.id === b1.id || bd.id === b2.id) continue;
+            let score = 0;
+            for (const t of [...c.captain_maneuver.tags, ...c.officer_ability.tags, ...b1.officer_ability.tags, ...b2.officer_ability.tags, ...(bd.below_deck_ability ?? bd.officer_ability).tags]) {
+              score += task.tag_weights[t] ?? 0;
+            }
+            const members = [c, b1, b2, bd];
+            const memberSet = new Set(members.map((m) => m.id));
+            for (const group of new Set(members.flatMap((m) => m.synergy_groups))) {
+              const allInGroup = officers.filter((o) => o.synergy_groups.includes(group)).map((o) => o.id);
+              if (allInGroup.length >= 2 && allInGroup.every((id) => memberSet.has(id))) {
+                score += task.synergy_bonus;
+              }
+            }
+            if (members.every((m) => m.faction === c.faction)) {
+              score += task.faction_bonus?.[c.faction] ?? 0;
+            }
+            const ids = [c.id, b1.id, b2.id, bd.id].sort();
+            brute.push({
+              score,
+              key: ids.join("+"),
+              level: ids.reduce((s, id) => s + (levelById.get(id) ?? 0), 0),
+              cap: c.id,
+              bridge: [b1.id, b2.id].sort(),
+              below: [bd.id],
+            });
+          }
+        }
+      }
+    }
+    brute.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.key.localeCompare(b.key) || b.level - a.level));
+    const expectedTop = brute.slice(0, 5);
+
+    const actual = optimizeCrew({ database, roster, task, top: 5 });
+    assert.deepEqual(
+      actual.ranked_crews.map((r) => ({
+        score: r.score,
+        cap: r.crew.captain,
+        bridge: r.crew.bridge,
+        below: r.crew.below_deck,
+      })),
+      expectedTop.map((e) => ({ score: e.score, cap: e.cap, bridge: e.bridge, below: e.below })),
+    );
+  });
+
+  it("optimizes a realistic 220+ owned-officer roster within bounded latency across all tasks and below-deck slots", async () => {
+    const database = await loadOfficerDatabase(path.join(process.cwd(), "data/crew/officers.json"));
+    const tasks = await loadTaskDefinitions(path.join(process.cwd(), "data/crew/tasks"));
+    assert.ok(database.officers.length >= 250);
+
+    const largeRoster: Roster = {
+      account: "large-perf",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: database.officers.slice(0, 225).map((entry, idx) => ({
+        id: entry.id,
+        owned: true as const,
+        level: 10 + (idx % 21),
+        rank: 1 + (idx % 5),
+        promotions: idx % 5,
+      })),
+    };
+
+    for (const task of tasks) {
+      const t0 = performance.now();
+      const first = optimizeCrew({ database, roster: largeRoster, task, top: 3 });
+      const elapsedMs = performance.now() - t0;
+      const second = optimizeCrew({ database, roster: largeRoster, task, top: 3 });
+
+      assert.deepEqual(first, second, `non-deterministic output on ${task.id}`);
+      assert.equal(first.ranked_crews.length, 3);
+      for (const crew of first.ranked_crews) {
+        assertSlotLegal(database, crew);
+      }
+      assert.ok(
+        elapsedMs < 500,
+        `expected ${task.id} on 225 owned officers to complete in < 500ms, took ${elapsedMs.toFixed(1)}ms`,
+      );
+    }
+
+    const tBd0 = performance.now();
+    const bdResult = optimizeCrew({
+      database,
+      roster: largeRoster,
+      task: {
+        id: "isolytic-below-deck",
+        name: "Isolytic Below Deck",
+        tag_weights: { isolytic_damage: 10, isolytic_mitigation: 6, hostile_crit: 4 },
+        synergy_bonus: 5,
+        slot_constraints: { captain: 1, bridge: 2, below_deck: 2 },
+      },
+      top: 3,
+    });
+    const bdElapsedMs = performance.now() - tBd0;
+    assert.equal(bdResult.ranked_crews.length, 3);
+    assertSlotLegal(database, bdResult.ranked_crews[0]!);
+    assert.ok(
+      bdElapsedMs < 500,
+      `expected 5-slot optimization on 225 owned officers in < 500ms, took ${bdElapsedMs.toFixed(1)}ms`,
+    );
   });
 });

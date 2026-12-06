@@ -73,41 +73,82 @@ function resolveSlotConstraints(task: OptimizerTaskInput | TaskDefinition): Slot
   return DEFAULT_SLOT_CONSTRAINTS;
 }
 
-function combinations<T>(items: T[], count: number): T[][] {
-  if (count === 0) return [[]];
-  if (items.length < count) return [];
+interface OwnedNode {
+  index: number;
+  officer: Officer;
+  level: number;
+  capScore: number;
+  bridgeScore: number;
+  belowScore: number;
+  scoringGroupIds: number[];
+  inAchievableSynergy: boolean;
+}
 
-  const result: T[][] = [];
-  const stack: T[] = [];
+interface AchievableScoringGroup {
+  group: string;
+  memberIndices: number[];
+  size: number;
+}
 
-  const walk = (start: number): void => {
-    if (stack.length === count) {
-      result.push([...stack]);
-      return;
-    }
+interface CandidateEntry {
+  captainIdx: number; // -1 if null
+  bridgeIndices: number[];
+  belowIndices: number[];
+  score: number;
+  tieBreakerKey: string;
+  totalLevel: number;
+  slotKey: string;
+}
 
-    for (let i = start; i < items.length; i++) {
-      const item = items[i];
-      if (!item) continue;
-      stack.push(item);
-      walk(i + 1);
-      stack.pop();
-    }
+function sumTagWeights(tags: TagId[], tagWeights: Partial<Record<TagId, number>>): number {
+  let total = 0;
+  for (const tag of tags) {
+    total += tagWeights[tag] ?? 0;
+  }
+  return total;
+}
+
+function belowDeckAbilityOf(officer: Officer): { text: string; tags: TagId[]; sourceKind: "below_deck_ability" | "officer_ability" } {
+  if (officer.below_deck_ability) {
+    return {
+      text: officer.below_deck_ability.text,
+      tags: officer.below_deck_ability.tags,
+      sourceKind: "below_deck_ability",
+    };
+  }
+  return {
+    text: officer.officer_ability.text,
+    tags: officer.officer_ability.tags,
+    sourceKind: "officer_ability",
   };
-
-  walk(0);
-  return result;
 }
 
 function memberIds(captain: Officer | null, bridge: Officer[], belowDeck: Officer[]): string[] {
-  const ids = [captain?.id, ...bridge.map((officer) => officer.id), ...belowDeck.map((officer) => officer.id)].filter(
+  return [captain?.id, ...bridge.map((officer) => officer.id), ...belowDeck.map((officer) => officer.id)].filter(
     (value): value is string => Boolean(value),
   );
-  return ids;
+}
+
+function buildAllMembersByGroup(database: OfficerDatabase): Map<string, string[]> {
+  const byGroup = new Map<string, string[]>();
+  for (const officer of database.officers) {
+    for (const group of officer.synergy_groups) {
+      let members = byGroup.get(group);
+      if (!members) {
+        members = [];
+        byGroup.set(group, members);
+      }
+      members.push(officer.id);
+    }
+  }
+  for (const members of byGroup.values()) {
+    members.sort();
+  }
+  return byGroup;
 }
 
 function scoreCrew(
-  database: OfficerDatabase,
+  allMembersByGroup: ReadonlyMap<string, string[]>,
   task: OptimizerTaskInput | TaskDefinition,
   captain: Officer | null,
   bridge: Officer[],
@@ -131,8 +172,13 @@ function scoreCrew(
     addWeightedTags(captain.officer_ability.tags, `${captain.id}:officer_ability`);
   }
 
-  for (const officer of [...bridge, ...belowDeck]) {
+  for (const officer of bridge) {
     addWeightedTags(officer.officer_ability.tags, `${officer.id}:officer_ability`);
+  }
+
+  for (const officer of belowDeck) {
+    const ability = belowDeckAbilityOf(officer);
+    addWeightedTags(ability.tags, `${officer.id}:${ability.sourceKind}`);
   }
 
   const allMembers = [captain, ...bridge, ...belowDeck].filter((officer): officer is Officer => Boolean(officer));
@@ -141,11 +187,7 @@ function scoreCrew(
 
   const candidateGroups = new Set(allMembers.flatMap((officer) => officer.synergy_groups));
   for (const group of [...candidateGroups].sort()) {
-    const groupMembers = database.officers
-      .filter((officer) => officer.synergy_groups.includes(group))
-      .map((officer) => officer.id)
-      .sort();
-
+    const groupMembers = allMembersByGroup.get(group) ?? [];
     if (groupMembers.length < 2) continue;
     if (groupMembers.every((id) => memberSet.has(id))) {
       score += task.synergy_bonus;
@@ -208,7 +250,7 @@ function buildRecommendation(
       officer_abilities: [
         ...(scored.captain ? [scored.captain.officer_ability.text] : []),
         ...scored.bridge.map((officer) => officer.officer_ability.text),
-        ...scored.belowDeck.map((officer) => officer.officer_ability.text),
+        ...scored.belowDeck.map((officer) => belowDeckAbilityOf(officer).text),
       ],
     },
   };
@@ -227,6 +269,59 @@ function toTaskInput(task: TaskDefinition | OptimizerTaskInput): OptimizerTaskIn
   };
 }
 
+function reducePoolByDominance(
+  pool: OwnedNode[],
+  scoreOf: (node: OwnedNode) => number,
+  perBucketLimit: number,
+  hasFactionBonus: boolean,
+): OwnedNode[] {
+  const kept: OwnedNode[] = [];
+  const buckets = new Map<string, OwnedNode[]>();
+
+  for (const node of pool) {
+    if (node.inAchievableSynergy) {
+      kept.push(node);
+      continue;
+    }
+    const key = hasFactionBonus ? node.officer.faction : "*";
+    let list = buckets.get(key);
+    if (!list) {
+      list = [];
+      buckets.set(key, list);
+    }
+    list.push(node);
+  }
+
+  for (const list of buckets.values()) {
+    list.sort((a, b) => {
+      const diff = scoreOf(b) - scoreOf(a);
+      if (diff !== 0) return diff;
+      const byId = a.officer.id.localeCompare(b.officer.id);
+      if (byId !== 0) return byId;
+      return b.level - a.level;
+    });
+    const limit = Math.min(list.length, perBucketLimit);
+    for (let i = 0; i < limit; i++) {
+      kept.push(list[i]!);
+    }
+  }
+
+  kept.sort((a, b) => {
+    const diff = scoreOf(b) - scoreOf(a);
+    if (diff !== 0) return diff;
+    return a.officer.id.localeCompare(b.officer.id);
+  });
+  return kept;
+}
+
+function compareCandidates(a: CandidateEntry, b: CandidateEntry): number {
+  if (b.score !== a.score) return b.score - a.score;
+  const tieByIds = a.tieBreakerKey.localeCompare(b.tieBreakerKey);
+  if (tieByIds !== 0) return tieByIds;
+  if (b.totalLevel !== a.totalLevel) return b.totalLevel - a.totalLevel;
+  return a.slotKey.localeCompare(b.slotKey);
+}
+
 export function optimizeCrew(input: {
   database: OfficerDatabase;
   roster: Roster;
@@ -238,71 +333,542 @@ export function optimizeCrew(input: {
   const task = toTaskInput(input.task);
   const top = Math.max(1, input.top ?? 3);
   const required = resolveSlotConstraints(task);
+  const totalSlots = required.captain + required.bridge + required.below_deck;
+  const allMembersByGroup = buildAllMembersByGroup(database);
 
   const excluded = new Set(task.constraints?.exclude_officers ?? []);
-  const owned = [...roster.officers]
+  const ownedRaw = [...roster.officers]
     .filter((entry): entry is Extract<(typeof roster.officers)[number], { owned: true }> => entry.owned)
     .map((entry) => ({ entry, officer: database.getOfficerById(entry.id) }))
     .filter(({ officer }) => !excluded.has(officer.id))
     .sort((a, b) => a.officer.id.localeCompare(b.officer.id));
 
-  const captains = owned
-    .filter(({ officer }) => officer.bda_role === "captain" || officer.bda_role === "either")
-    .map(({ officer }) => officer);
+  const nodes: OwnedNode[] = ownedRaw.map(({ entry, officer }, index) => ({
+    index,
+    officer,
+    level: entry.level,
+    capScore:
+      sumTagWeights(officer.captain_maneuver.tags, task.tag_weights) +
+      sumTagWeights(officer.officer_ability.tags, task.tag_weights),
+    bridgeScore: sumTagWeights(officer.officer_ability.tags, task.tag_weights),
+    belowScore: sumTagWeights(belowDeckAbilityOf(officer).tags, task.tag_weights),
+    scoringGroupIds: [],
+    inAchievableSynergy: false,
+  }));
 
-  const bridgePool = owned
-    .filter(({ officer }) => officer.bda_role === "officer" || officer.bda_role === "either")
-    .map(({ officer }) => officer);
+  const nodeIndexById = new Map(nodes.map((node) => [node.officer.id, node.index]));
 
-  const belowDeckPool = owned.map(({ officer }) => officer);
-
-  const scoredCrews: ScoredCrew[] = [];
-  const captainOptions = required.captain === 0 ? [null] : captains;
-  for (const captain of captainOptions) {
-    const bridgeCandidates = bridgePool.filter((officer) => officer.id !== captain?.id);
-    for (const bridge of combinations(bridgeCandidates, required.bridge)) {
-      const used = new Set(memberIds(captain, bridge, []));
-      const belowCandidates = belowDeckPool.filter((officer) => !used.has(officer.id));
-      for (const belowDeck of combinations(belowCandidates, required.below_deck)) {
-        scoredCrews.push(scoreCrew(database, task, captain, bridge, belowDeck));
+  const achievableGroups: AchievableScoringGroup[] = [];
+  if (task.synergy_bonus > 0 && totalSlots >= 2) {
+    for (const [group, memberIdsList] of allMembersByGroup.entries()) {
+      if (memberIdsList.length < 2 || memberIdsList.length > totalSlots) continue;
+      const indices: number[] = [];
+      let allOwned = true;
+      for (const id of memberIdsList) {
+        const idx = nodeIndexById.get(id);
+        if (idx === undefined) {
+          allOwned = false;
+          break;
+        }
+        indices.push(idx);
+      }
+      if (!allOwned) continue;
+      const groupIdx = achievableGroups.length;
+      achievableGroups.push({ group, memberIndices: indices, size: indices.length });
+      for (const idx of indices) {
+        const node = nodes[idx]!;
+        node.scoringGroupIds.push(groupIdx);
+        node.inAchievableSynergy = true;
       }
     }
   }
 
-  const entriesById = new Map(
-    owned.map(({ entry }) => [
-      entry.id,
-      {
-        level: entry.level,
-      },
-    ]),
-  );
-
-  const totalLevelFor = (crew: ScoredCrew): number =>
-    memberIds(crew.captain, crew.bridge, crew.belowDeck).reduce(
-      (sum, id) => sum + (entriesById.get(id)?.level ?? 0),
-      0,
-    );
-
-  const compareScored = (a: ScoredCrew, b: ScoredCrew): number => {
-    if (b.score !== a.score) return b.score - a.score;
-    // Ties are resolved deterministically: lexicographic crew-id key first, then total level.
-    const tieByIds = a.tieBreakerKey.localeCompare(b.tieBreakerKey);
-    if (tieByIds !== 0) return tieByIds;
-
-    return totalLevelFor(b) - totalLevelFor(a);
-  };
-
-  if (scoredCrews.length === 0) {
-    const bestCaptain = captains[0] ?? null;
-    const bridge = bridgePool.filter((officer) => officer.id !== bestCaptain?.id).slice(0, required.bridge);
-    const used = new Set(memberIds(bestCaptain, bridge, []));
-    const belowDeck = belowDeckPool.filter((officer) => !used.has(officer.id)).slice(0, required.below_deck);
-
-    scoredCrews.push(scoreCrew(database, task, bestCaptain, bridge, belowDeck));
+  let maxGroupsPerOfficer = 0;
+  for (const node of nodes) {
+    if (node.scoringGroupIds.length > maxGroupsPerOfficer) {
+      maxGroupsPerOfficer = node.scoringGroupIds.length;
+    }
   }
 
-  const ranked = scoredCrews.sort(compareScored).slice(0, top).map((scored, index) => {
+  const groupsWithSizeAtMost: number[] = new Array(totalSlots + 1).fill(0);
+  for (let r = 0; r <= totalSlots; r++) {
+    let count = 0;
+    for (const g of achievableGroups) {
+      if (g.size <= r) count++;
+    }
+    groupsWithSizeAtMost[r] = count;
+  }
+
+  const factionBonusMap = task.faction_bonus;
+  const hasFactionBonus = Boolean(
+    factionBonusMap && Object.values(factionBonusMap).some((value) => (value ?? 0) !== 0),
+  );
+  const maxPosFactionBonus = factionBonusMap
+    ? Math.max(0, ...Object.values(factionBonusMap).map((value) => value ?? 0))
+    : 0;
+
+  const captainsAll = nodes.filter(
+    (node) => node.officer.bda_role === "captain" || node.officer.bda_role === "either",
+  );
+  const bridgeAll = nodes.filter(
+    (node) => node.officer.bda_role === "officer" || node.officer.bda_role === "either",
+  );
+  const belowAll = nodes;
+
+  const perBucketLimit = totalSlots + top + 2;
+  const captainsReduced = reducePoolByDominance(
+    captainsAll,
+    (node) => node.capScore,
+    perBucketLimit,
+    hasFactionBonus,
+  );
+  const bridgeReduced = reducePoolByDominance(
+    bridgeAll,
+    (node) => node.bridgeScore,
+    perBucketLimit,
+    hasFactionBonus,
+  );
+  const belowReduced = reducePoolByDominance(
+    belowAll,
+    (node) => node.belowScore,
+    perBucketLimit,
+    hasFactionBonus,
+  );
+
+  // Order captains by optimistic score (capScore + own synergy upper bound) so high-scoring crews
+  // tighten the branch-and-bound cutoff immediately.
+  captainsReduced.sort((a, b) => {
+    const aOpt = a.capScore + a.scoringGroupIds.length * task.synergy_bonus;
+    const bOpt = b.capScore + b.scoringGroupIds.length * task.synergy_bonus;
+    if (bOpt !== aOpt) return bOpt - aOpt;
+    return a.officer.id.localeCompare(b.officer.id);
+  });
+
+  const topResults: CandidateEntry[] = [];
+  const topSlotKeys = new Set<string>();
+  let cutoffScore = Number.NEGATIVE_INFINITY;
+
+  const considerCrew = (
+    captainIdx: number,
+    bridgeIndices: number[],
+    belowIndices: number[],
+    totalScore: number,
+  ): void => {
+    if (topResults.length === top && totalScore < cutoffScore) return;
+
+    const sortedBridge = [...bridgeIndices].sort((a, b) => a - b);
+    const sortedBelow = [...belowIndices].sort((a, b) => a - b);
+    const capId = captainIdx >= 0 ? nodes[captainIdx]!.officer.id : "";
+    const bridgeIds = sortedBridge.map((idx) => nodes[idx]!.officer.id);
+    const belowIds = sortedBelow.map((idx) => nodes[idx]!.officer.id);
+    const slotKey = `${capId}|${bridgeIds.join(",")}|${belowIds.join(",")}`;
+    if (topSlotKeys.has(slotKey)) return;
+
+    const ids: string[] = [];
+    let totalLevel = 0;
+    if (captainIdx >= 0) {
+      const cap = nodes[captainIdx]!;
+      ids.push(cap.officer.id);
+      totalLevel += cap.level;
+    }
+    for (const idx of sortedBridge) {
+      const n = nodes[idx]!;
+      ids.push(n.officer.id);
+      totalLevel += n.level;
+    }
+    for (const idx of sortedBelow) {
+      const n = nodes[idx]!;
+      ids.push(n.officer.id);
+      totalLevel += n.level;
+    }
+    ids.sort();
+
+    const candidate: CandidateEntry = {
+      captainIdx,
+      bridgeIndices: sortedBridge,
+      belowIndices: sortedBelow,
+      score: totalScore,
+      tieBreakerKey: ids.join("+"),
+      totalLevel,
+      slotKey,
+    };
+
+    if (topResults.length === top && compareCandidates(candidate, topResults[top - 1]!) >= 0) {
+      return;
+    }
+
+    topResults.push(candidate);
+    topSlotKeys.add(slotKey);
+    topResults.sort(compareCandidates);
+    if (topResults.length > top) {
+      const evicted = topResults.pop()!;
+      topSlotKeys.delete(evicted.slotKey);
+    }
+    if (topResults.length === top) {
+      cutoffScore = topResults[top - 1]!.score;
+    }
+  };
+
+  // Helper to evaluate a complete assignment directly (used for synergy seeding).
+  const evaluateExact = (captainIdx: number, bridgeIndices: number[], belowIndices: number[]): void => {
+    let score = 0;
+    const picked: number[] = [];
+    if (captainIdx >= 0) {
+      score += nodes[captainIdx]!.capScore;
+      picked.push(captainIdx);
+    }
+    for (const idx of bridgeIndices) {
+      score += nodes[idx]!.bridgeScore;
+      picked.push(idx);
+    }
+    for (const idx of belowIndices) {
+      score += nodes[idx]!.belowScore;
+      picked.push(idx);
+    }
+
+    if (achievableGroups.length > 0 && picked.length > 0) {
+      const counts = new Map<number, number>();
+      for (const idx of picked) {
+        for (const gId of nodes[idx]!.scoringGroupIds) {
+          const next = (counts.get(gId) ?? 0) + 1;
+          counts.set(gId, next);
+          if (next === achievableGroups[gId]!.size) {
+            score += task.synergy_bonus;
+          }
+        }
+      }
+    }
+
+    if (hasFactionBonus && picked.length > 0) {
+      const firstFaction = nodes[picked[0]!]!.officer.faction;
+      let same = true;
+      for (let i = 1; i < picked.length; i++) {
+        if (nodes[picked[i]!]!.officer.faction !== firstFaction) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        score += factionBonusMap?.[firstFaction] ?? 0;
+      }
+    }
+
+    considerCrew(captainIdx, bridgeIndices, belowIndices, score);
+  };
+
+  // Seed topResults with legal crews built around achievable synergy groups to quickly establish
+  // a tight lower bound before general branch-and-bound.
+  const canCompleteSlots =
+    (required.captain === 0 || captainsReduced.length >= required.captain) &&
+    bridgeReduced.length >= required.bridge &&
+    belowReduced.length >= required.below_deck &&
+    nodes.length >= totalSlots;
+
+  if (canCompleteSlots && achievableGroups.length > 0) {
+    const captainSet = new Set(captainsReduced.map((n) => n.index));
+    const bridgeSet = new Set(bridgeReduced.map((n) => n.index));
+    const seedCapPool = captainsReduced.slice(0, Math.min(captainsReduced.length, totalSlots + 2));
+    const seedBridgePool = bridgeReduced.slice(0, Math.min(bridgeReduced.length, totalSlots + 2));
+    const seedBelowPool = belowReduced.slice(0, Math.min(belowReduced.length, totalSlots + 2));
+
+    for (const group of achievableGroups) {
+      const groupMembers = group.memberIndices;
+      const capChoices =
+        required.captain === 0
+          ? [-1]
+          : [
+              ...groupMembers.filter((idx) => captainSet.has(idx)),
+              ...seedCapPool
+                .map((n) => n.index)
+                .filter((idx) => !groupMembers.includes(idx))
+                .slice(0, 1),
+            ];
+      for (const capIdx of capChoices) {
+        const restGroup = groupMembers.filter((idx) => idx !== capIdx);
+        const bridgeFromGroup = restGroup.filter((idx) => bridgeSet.has(idx));
+        const bridgePick: number[] = bridgeFromGroup.slice(0, required.bridge);
+        for (const n of seedBridgePool) {
+          if (bridgePick.length >= required.bridge) break;
+          if (n.index === capIdx || bridgePick.includes(n.index)) continue;
+          bridgePick.push(n.index);
+        }
+        if (bridgePick.length !== required.bridge) continue;
+
+        const usedSeed = new Set<number>(bridgePick);
+        if (capIdx >= 0) usedSeed.add(capIdx);
+        const belowPick: number[] = restGroup.filter((idx) => !usedSeed.has(idx)).slice(0, required.below_deck);
+        for (const idx of belowPick) usedSeed.add(idx);
+        for (const n of seedBelowPool) {
+          if (belowPick.length >= required.below_deck) break;
+          if (usedSeed.has(n.index)) continue;
+          belowPick.push(n.index);
+          usedSeed.add(n.index);
+        }
+        if (belowPick.length !== required.below_deck) continue;
+        evaluateExact(capIdx, bridgePick, belowPick);
+      }
+    }
+  }
+
+  // Branch-and-bound state
+  const used = new Uint8Array(nodes.length);
+  const groupCounts = new Uint16Array(achievableGroups.length);
+  const startedGroups: number[] = [];
+  const pickedBridge: number[] = [];
+  const pickedBelow: number[] = [];
+  let currentSynergyScore = 0;
+
+  const pickNodeGroups = (node: OwnedNode): void => {
+    for (const gId of node.scoringGroupIds) {
+      const prev = groupCounts[gId]!;
+      if (prev === 0) startedGroups.push(gId);
+      const next = prev + 1;
+      groupCounts[gId] = next;
+      if (next === achievableGroups[gId]!.size) {
+        currentSynergyScore += task.synergy_bonus;
+      }
+    }
+  };
+
+  const unpickNodeGroups = (node: OwnedNode): void => {
+    for (let i = node.scoringGroupIds.length - 1; i >= 0; i--) {
+      const gId = node.scoringGroupIds[i]!;
+      const prev = groupCounts[gId]!;
+      if (prev === achievableGroups[gId]!.size) {
+        currentSynergyScore -= task.synergy_bonus;
+      }
+      const next = prev - 1;
+      groupCounts[gId] = next;
+      if (next === 0) {
+        startedGroups.pop();
+      }
+    }
+  };
+
+  const upperBoundRemainingSynergy = (remSlots: number): number => {
+    if (remSlots === 0 || achievableGroups.length === 0) return 0;
+    let maxCompleted = 0;
+    for (let i = 0; i < startedGroups.length; i++) {
+      const gId = startedGroups[i]!;
+      const need = achievableGroups[gId]!.size - groupCounts[gId]!;
+      if (need > 0 && need <= remSlots) {
+        maxCompleted++;
+      }
+    }
+    if (remSlots >= 2 && maxGroupsPerOfficer > 0) {
+      const maxUnstarted = Math.min(
+        groupsWithSizeAtMost[remSlots] ?? 0,
+        Math.floor((remSlots * maxGroupsPerOfficer) / 2),
+      );
+      maxCompleted += maxUnstarted;
+    }
+    return maxCompleted * task.synergy_bonus;
+  };
+
+  const maxTopAvailableScore = (
+    pool: OwnedNode[],
+    startIdx: number,
+    count: number,
+    isBridge: boolean,
+  ): number | null => {
+    if (count === 0) return 0;
+    let sum = 0;
+    let taken = 0;
+    for (let i = startIdx; i < pool.length && taken < count; i++) {
+      const node = pool[i]!;
+      if (used[node.index]) continue;
+      sum += isBridge ? node.bridgeScore : node.belowScore;
+      taken++;
+    }
+    return taken === count ? sum : null;
+  };
+
+  const factionUpperBound = (commonFaction: Officer["faction"] | null | "mixed"): number => {
+    if (!hasFactionBonus) return 0;
+    if (commonFaction === "mixed") return 0;
+    if (commonFaction === null) return maxPosFactionBonus;
+    return Math.max(0, factionBonusMap?.[commonFaction] ?? 0);
+  };
+
+  const finalFactionBonus = (commonFaction: Officer["faction"] | null | "mixed"): number => {
+    if (!hasFactionBonus || commonFaction === null || commonFaction === "mixed") return 0;
+    return factionBonusMap?.[commonFaction] ?? 0;
+  };
+
+  const combineFaction = (
+    current: Officer["faction"] | null | "mixed",
+    next: Officer["faction"],
+  ): Officer["faction"] | "mixed" => {
+    if (current === null) return next;
+    if (current === next) return next;
+    return "mixed";
+  };
+
+  const searchBelow = (
+    captainIdx: number,
+    startIdx: number,
+    remBelow: number,
+    baseScore: number,
+    commonFaction: Officer["faction"] | null | "mixed",
+  ): void => {
+    if (remBelow === 0) {
+      const totalScore = baseScore + currentSynergyScore + finalFactionBonus(commonFaction);
+      considerCrew(captainIdx, pickedBridge, pickedBelow, totalScore);
+      return;
+    }
+
+    const synBound = upperBoundRemainingSynergy(remBelow);
+    const facBound = factionUpperBound(commonFaction);
+
+    for (let i = startIdx; i <= belowReduced.length - remBelow; i++) {
+      const node = belowReduced[i]!;
+      if (used[node.index]) continue;
+
+      if (topResults.length === top) {
+        const remMax = maxTopAvailableScore(belowReduced, i, remBelow, false);
+        if (remMax === null) break;
+        if (baseScore + currentSynergyScore + remMax + synBound + facBound < cutoffScore) {
+          break;
+        }
+      }
+
+      used[node.index] = 1;
+      pickedBelow.push(node.index);
+      pickNodeGroups(node);
+
+      searchBelow(
+        captainIdx,
+        i + 1,
+        remBelow - 1,
+        baseScore + node.belowScore,
+        combineFaction(commonFaction, node.officer.faction),
+      );
+
+      unpickNodeGroups(node);
+      pickedBelow.pop();
+      used[node.index] = 0;
+    }
+  };
+
+  const searchBridge = (
+    captainIdx: number,
+    startIdx: number,
+    remBridge: number,
+    baseScore: number,
+    commonFaction: Officer["faction"] | null | "mixed",
+  ): void => {
+    if (remBridge === 0) {
+      searchBelow(captainIdx, 0, required.below_deck, baseScore, commonFaction);
+      return;
+    }
+
+    const remTotal = remBridge + required.below_deck;
+    const synBound = upperBoundRemainingSynergy(remTotal);
+    const facBound = factionUpperBound(commonFaction);
+    const belowMaxBound =
+      required.below_deck > 0 ? maxTopAvailableScore(belowReduced, 0, required.below_deck, false) : 0;
+    if (belowMaxBound === null) return;
+
+    for (let i = startIdx; i <= bridgeReduced.length - remBridge; i++) {
+      const node = bridgeReduced[i]!;
+      if (used[node.index]) continue;
+
+      if (topResults.length === top) {
+        const bridgeMax = maxTopAvailableScore(bridgeReduced, i, remBridge, true);
+        if (bridgeMax === null) break;
+        if (baseScore + currentSynergyScore + bridgeMax + belowMaxBound + synBound + facBound < cutoffScore) {
+          break;
+        }
+      }
+
+      used[node.index] = 1;
+      pickedBridge.push(node.index);
+      pickNodeGroups(node);
+
+      searchBridge(
+        captainIdx,
+        i + 1,
+        remBridge - 1,
+        baseScore + node.bridgeScore,
+        combineFaction(commonFaction, node.officer.faction),
+      );
+
+      unpickNodeGroups(node);
+      pickedBridge.pop();
+      used[node.index] = 0;
+    }
+  };
+
+  if (canCompleteSlots) {
+    const captainOptions: Array<OwnedNode | null> = required.captain === 0 ? [null] : captainsReduced;
+    for (const captainNode of captainOptions) {
+      if (captainNode) {
+        used[captainNode.index] = 1;
+        pickNodeGroups(captainNode);
+      }
+
+      const capBase = captainNode ? captainNode.capScore : 0;
+      const capFaction: Officer["faction"] | null = captainNode ? captainNode.officer.faction : null;
+      const remSlots = required.bridge + required.below_deck;
+
+      let pruned = false;
+      if (topResults.length === top) {
+        const bridgeMax = maxTopAvailableScore(bridgeReduced, 0, required.bridge, true);
+        const belowMax = maxTopAvailableScore(belowReduced, 0, required.below_deck, false);
+        if (bridgeMax === null || belowMax === null) {
+          pruned = true;
+        } else {
+          const upper =
+            capBase +
+            currentSynergyScore +
+            bridgeMax +
+            belowMax +
+            upperBoundRemainingSynergy(remSlots) +
+            factionUpperBound(capFaction);
+          if (upper < cutoffScore) {
+            pruned = true;
+          }
+        }
+      }
+
+      if (!pruned) {
+        searchBridge(captainNode ? captainNode.index : -1, 0, required.bridge, capBase, capFaction);
+      }
+
+      if (captainNode) {
+        unpickNodeGroups(captainNode);
+        used[captainNode.index] = 0;
+      }
+    }
+  }
+
+  let rankedScored: ScoredCrew[];
+  if (topResults.length === 0) {
+    const bestCaptain = captainsAll[0]?.officer ?? null;
+    const bridge = bridgeAll
+      .filter((node) => node.officer.id !== bestCaptain?.id)
+      .slice(0, required.bridge)
+      .map((node) => node.officer);
+    const usedFallback = new Set(memberIds(bestCaptain, bridge, []));
+    const belowDeck = belowAll
+      .filter((node) => !usedFallback.has(node.officer.id))
+      .slice(0, required.below_deck)
+      .map((node) => node.officer);
+
+    rankedScored = [scoreCrew(allMembersByGroup, task, bestCaptain, bridge, belowDeck)];
+  } else {
+    rankedScored = topResults.map((entry) =>
+      scoreCrew(
+        allMembersByGroup,
+        task,
+        entry.captainIdx >= 0 ? nodes[entry.captainIdx]!.officer : null,
+        entry.bridgeIndices.map((idx) => nodes[idx]!.officer),
+        entry.belowIndices.map((idx) => nodes[idx]!.officer),
+      ),
+    );
+  }
+
+  const ranked = rankedScored.map((scored, index) => {
     const filled: SlotConstraints = {
       captain: scored.captain ? 1 : 0,
       bridge: scored.bridge.length,

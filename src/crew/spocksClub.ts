@@ -12,9 +12,12 @@ import { RosterSchema, type Officer, type Roster, type RosterEntry } from "./sch
  */
 const SpocksClubOfficerInputSchema = z
   .object({
-    id: z.string().min(1).optional(),
-    officerId: z.string().min(1).optional(),
+    id: z.union([z.string().min(1), z.number().int()]).optional(),
+    officerId: z.union([z.string().min(1), z.number().int()]).optional(),
+    officer_id: z.union([z.string().min(1), z.number().int()]).optional(),
     name: z.string().min(1).optional(),
+    displayName: z.string().min(1).optional(),
+    display_name: z.string().min(1).optional(),
     owned: z.boolean().optional(),
     unlocked: z.boolean().optional(),
     level: z.number().int().min(0).max(100).optional(),
@@ -24,11 +27,30 @@ const SpocksClubOfficerInputSchema = z
   })
   .passthrough();
 
+const SpocksClubOfficerCollectionSchema = z.union([
+  z.array(SpocksClubOfficerInputSchema),
+  z.record(z.string().min(1), SpocksClubOfficerInputSchema),
+]);
+
 const SpocksClubPayloadSchema = z.union([
   z.array(SpocksClubOfficerInputSchema),
   z
     .object({
-      officers: z.array(SpocksClubOfficerInputSchema),
+      officers: SpocksClubOfficerCollectionSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      roster: SpocksClubOfficerCollectionSchema,
+    })
+    .passthrough(),
+  z
+    .object({
+      data: z
+        .object({
+          officers: SpocksClubOfficerCollectionSchema,
+        })
+        .passthrough(),
     })
     .passthrough(),
 ]);
@@ -58,6 +80,8 @@ export interface SpocksClubImportResult {
 
 function normalizeLookupKey(raw: string): string {
   return raw
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
@@ -68,14 +92,61 @@ function normalizeCompactApostropheKey(raw: string): string {
   return normalizeLookupKey(raw.replace(/['’`]/g, ""));
 }
 
+function registerLookupKey(map: Map<string, Officer>, key: string, officer: Officer, overwrite: boolean): void {
+  if (!key) return;
+  if (overwrite || !map.has(key)) {
+    map.set(key, officer);
+  }
+}
+
 function buildOfficerLookup(database: OfficerDatabase): Map<string, Officer> {
   const map = new Map<string, Officer>();
   for (const officer of database.officers) {
-    map.set(officer.id, officer);
-    map.set(normalizeLookupKey(officer.name), officer);
-    map.set(normalizeCompactApostropheKey(officer.name), officer);
+    registerLookupKey(map, officer.id, officer, true);
+    registerLookupKey(map, normalizeLookupKey(officer.name), officer, true);
+    registerLookupKey(map, normalizeCompactApostropheKey(officer.name), officer, true);
+  }
+  for (const officer of database.officers) {
+    for (const alias of officer.aliases ?? []) {
+      registerLookupKey(map, normalizeLookupKey(alias), officer, false);
+      registerLookupKey(map, normalizeCompactApostropheKey(alias), officer, false);
+    }
   }
   return map;
+}
+
+type SpocksClubOfficerInput = z.infer<typeof SpocksClubOfficerInputSchema>;
+type SpocksClubOfficerCollection = z.infer<typeof SpocksClubOfficerCollectionSchema>;
+
+function normalizeCollection(
+  collection: SpocksClubOfficerCollection,
+): Array<SpocksClubOfficerInput & { _mapKey?: string }> {
+  if (Array.isArray(collection)) return collection;
+  return Object.entries(collection)
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([mapKey, value]) => ({ ...value, _mapKey: mapKey }));
+}
+
+function extractRawOfficers(
+  data: z.infer<typeof SpocksClubPayloadSchema>,
+): Array<SpocksClubOfficerInput & { _mapKey?: string }> {
+  if (Array.isArray(data)) return data;
+  if ("officers" in data && data.officers !== undefined) {
+    return normalizeCollection(data.officers as SpocksClubOfficerCollection);
+  }
+  if ("roster" in data && data.roster !== undefined) {
+    return normalizeCollection(data.roster as SpocksClubOfficerCollection);
+  }
+  if ("data" in data && data.data && typeof data.data === "object" && "officers" in data.data) {
+    return normalizeCollection((data.data as { officers: SpocksClubOfficerCollection }).officers);
+  }
+  return [];
+}
+
+function toTrimmedKey(value: string | number | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const text = String(value).trim();
+  return text.length > 0 ? text : undefined;
 }
 
 /**
@@ -103,16 +174,21 @@ export function importSpocksClubRoster(args: {
     throw new Error(`Invalid spocks.club JSON at ${where}: ${first?.message ?? parsed.error.message}`);
   }
 
-  const rawOfficers = Array.isArray(parsed.data) ? parsed.data : parsed.data.officers;
+  const rawOfficers = extractRawOfficers(parsed.data);
   const lookup = buildOfficerLookup(args.database);
   const entriesById = new Map<string, RosterEntry>();
   const unmatchedOfficers: string[] = [];
   const seenUnmatched = new Set<string>();
 
   for (const item of rawOfficers) {
-    const candidateKeys = [item.id, item.officerId, item.name]
-      .map((value) => value?.trim())
-      .filter((value): value is string => Boolean(value));
+    const displayName = toTrimmedKey(item.name) ?? toTrimmedKey(item.displayName) ?? toTrimmedKey(item.display_name);
+    const candidateKeys = [
+      toTrimmedKey(item.id),
+      toTrimmedKey(item.officerId),
+      toTrimmedKey(item.officer_id),
+      displayName,
+      toTrimmedKey(item._mapKey),
+    ].filter((value): value is string => Boolean(value));
     if (candidateKeys.length === 0) {
       if (!seenUnmatched.has("(unnamed-entry)")) {
         seenUnmatched.add("(unnamed-entry)");
@@ -129,7 +205,7 @@ export function importSpocksClubRoster(args: {
       if (matched) break;
     }
     if (!matched) {
-      const label = item.name?.trim() || candidateKeys[0]!;
+      const label = displayName || candidateKeys[0]!;
       const dedupKey = normalizeLookupKey(label) || label.toLowerCase();
       if (!seenUnmatched.has(dedupKey)) {
         seenUnmatched.add(dedupKey);
@@ -154,7 +230,15 @@ export function importSpocksClubRoster(args: {
     }
 
     const level = Math.max(1, item.level ?? 1);
-    const rank = Math.max(1, item.rank ?? 1);
+    const derivedRank =
+      item.rank !== undefined && item.rank >= 1
+        ? item.rank
+        : item.tier !== undefined && item.tier >= 1
+          ? Math.min(5, item.tier)
+          : item.promotions !== undefined
+            ? Math.min(5, item.promotions + 1)
+            : 1;
+    const rank = Math.min(5, Math.max(1, derivedRank));
     const promotions =
       item.promotions !== undefined
         ? item.promotions

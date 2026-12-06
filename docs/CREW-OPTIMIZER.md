@@ -65,33 +65,43 @@ npm run skill:roster -- export-json --account main --out ./spocks-club-export.js
 
 **Location:** `data/crew/officers.json`
 
-A JSON array of 37 `Officer` objects. Each officer has:
+A JSON array of 322 `Officer` objects spanning major Star Trek Fleet Command arcs (TOS, Kelvin, TNG/Enterprise-E, DS9, Voyager, Enterprise NX-01, Discovery, Strange New Worlds, Lower Decks, Wrath of Khan/Augments, Mirror Universe, Borg/Ex-Borg, Picard, and Syndicate/Mining/Faction specialists). Each officer has:
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | `string` | Stable kebab-case id (e.g. `"kirk"`, `"chen"`) |
+| `id` | `string` | Stable kebab-case id (e.g. `"kirk"`, `"chen"`, `"snw-pike"`) |
 | `name` | `string` | Display name (e.g. `"James T. Kirk"`) |
 | `faction` | enum | `federation`, `klingon`, `romulan`, `independent`, `rogue`, `non_aligned` |
 | `synergy_groups` | `string[]` | Group names used for synergy-bonus computation |
-| `captain_maneuver` | `{ text, tags[] }` | Maneuver description + closed `TagId` tags |
-| `officer_ability` | `{ text, tags[] }` | Ability description + closed `TagId` tags |
+| `captain_maneuver` | `{ text, tags[] }` | Original tag-oriented maneuver summary + closed `TagId` tags |
+| `officer_ability` | `{ text, tags[] }` | Original tag-oriented bridge ability summary + closed `TagId` tags |
+| `below_deck_ability` | `{ text, tags[] }` *(optional)* | Original tag-oriented below-deck summary + closed `TagId` tags |
 | `bda_role` | enum | `captain`, `officer`, or `either` |
 | `rank_curve` | enum | `linear`, `back_loaded`, or `front_loaded` |
-| `added_in_patch` | `string` | Patch reference (e.g. `"M91"`) |
-| `source` | `string` | Provenance (e.g. `"docs/stfc-game-knowledge.md#section-6"`) |
+| `arc` | `string` *(optional)* | Story/release arc slug (snake_case, e.g. `"tng"`, `"ds9"`, `"snw"`) |
+| `rarity` | enum *(optional)* | `common`, `uncommon`, `rare`, or `epic` |
+| `max_rank` | `integer` *(optional)* | Maximum officer rank (`1..5`) |
+| `max_tier` | `integer` *(optional)* | Maximum officer tier (`1..5`) |
+| `aliases` | `string[]` *(optional)* | Alternate shorthand/card labels for `spocks.club` JSON matching |
+| `added_in_patch` | `string` | Patch/milestone reference (e.g. `"M91"`) |
+| `source` | `string` | Provenance reference |
 
-**Seeding:** The initial 37 officers were hand-curated from
-`docs/stfc-game-knowledge.md` Section 6 and community knowledge. Coverage
-varies by faction and BDA role; the current distribution is:
+### Provenance
+
+`data/crew/officers.json` is an original factual taxonomy curated directly for `Jamula/stfc` (compliant with `#402`). Officer ability texts are concise, original tag-oriented summaries authored for this repository's deterministic scorer—no verbatim in-game tooltips, community spreadsheet mirrors, or third-party datasets are copied or redistributed. Star Trek and Star Trek Fleet Command are trademarks of their respective owners; this project is independent and unaffiliated.
+
+`src/crew/spocksClub.ts` is an original clean-room JSON format adapter for `spocks.club`-compatible roster import/export and vendors zero upstream code or datasets.
+
+Coverage across factions and BDA roles:
 
 | Faction | Captains | Officers | Either |
 |---|---:|---:|---:|
-| `federation` | 3 | 9 | 2 |
-| `independent` | 1 | 0 | 1 |
-| `klingon` | 3 | 4 | 1 |
-| `non_aligned` | 1 | 3 | 1 |
-| `rogue` | 1 | 0 | 0 |
-| `romulan` | 2 | 5 | 0 |
+| `federation` | 31 | 98 | 13 |
+| `independent` | 15 | 31 | 4 |
+| `klingon` | 13 | 17 | 5 |
+| `non_aligned` | 12 | 15 | 3 |
+| `rogue` | 15 | 20 | 1 |
+| `romulan` | 8 | 21 | 0 |
 
 See `data/crew/officers.json` for the current records; PRs are welcome to
 broaden coverage.
@@ -188,7 +198,7 @@ processing remaining rosters.
 
 ## `skill:roster` family
 
-Five subcommands for maintaining your roster. All verbs write keys in
+Seven subcommands for maintaining your roster (five YAML maintenance verbs plus `spocks.club`-compatible JSON import/export). All mutating verbs write keys in
 stable order (`account`, `last_updated`, `staleness_overrides`,
 `officers`) and sort `officers[]` by `id` before serializing (YAML
 round-trip is idempotent modulo `last_updated`).
@@ -242,8 +252,32 @@ npm run skill:roster -- validate                  # all accounts
 
 Validates the roster YAML against the zod schema in `src/crew/schemas.ts`
 and cross-checks every officer id against `data/crew/officers.json`. Exit
-0 = clean; exit 1 = schema or unknown-officer error (message names the
-offending field). Read-only; no file mutations.
+0 = clean; exit 1 = unknown-officer warning; exit 2 = schema or YAML error
+(message names the offending field). Read-only; no file mutations.
+
+### `import-json`
+
+```bash
+npm run skill:roster -- import-json --account main --file ./spocks-club-officers.json [--force]
+```
+
+Imports a `spocks.club`-compatible JSON roster (`[...]`, `{ "officers": [...] }`,
+`{ "officers": { "<id>": { ... } } }`, `{ "roster": [...] }`, or
+`{ "data": { "officers": ... } }`) into `data/crew/roster/{account}.yaml`.
+Resolves officers by canonical id, display name, or configured alias (normalizing
+case, punctuation, apostrophes, and diacritics), derives `rank` and `promotions`
+from `tier` when omitted, preserves `staleness_overrides` when overwriting with
+`--force`, and reports any unknown officers as warnings without crashing.
+
+### `export-json`
+
+```bash
+npm run skill:roster -- export-json --account main [--out ./spocks-club-export.json]
+```
+
+Exports `data/crew/roster/{account}.yaml` as a deterministic
+`spocks.club-compatible/v1` JSON payload enriched with canonical officer display
+names and `tier = promotions + 1`. Prints to stdout when `--out` is omitted.
 
 ---
 
