@@ -405,4 +405,74 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     });
     assert.equal(invalidXml.status, "invalid_payload");
   });
+
+  it("keeps timeout active while consuming response body so stalled streams fail closed", async () => {
+    let signalAborted = false;
+    const report = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      timeoutMs: 30,
+      transientRetryCap: 0,
+      fetchImpl: async (_input, init) => {
+        init?.signal?.addEventListener("abort", () => {
+          signalAborted = true;
+        });
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start() {
+            // Headers arrive immediately, body never closes.
+          },
+        });
+        return new Response(stalledBody, {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+
+    assert.equal(signalAborted, true, "abort timer must remain active during body consumption");
+    assert.equal(report.status, "network_error");
+    assert.equal(report.sources[0]?.httpStatus, 200);
+    assert.match(report.errorMessage ?? "", /timed out/i);
+  });
+
+  it("rejects truncated or malformed Atom documents instead of reporting a clean zero-candidate scan", async () => {
+    const malformedBodies = [
+      "<feed><entry>",
+      '<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Cut off</feed>',
+      '<feed xmlns="http://www.w3.org/2005/Atom"><entry><![CDATA[unclosed</entry></feed>',
+      '<feed xmlns="http://www.w3.org/2005/Atom"></feed>trailing',
+    ];
+
+    for (const body of malformedBodies) {
+      const report = await runRedditDiscoveryScan({
+        mode: "rss",
+        now: () => FIXED_NOW,
+        env: {},
+        fetchImpl: async () =>
+          new Response(body, {
+            status: 200,
+            headers: { "content-type": "application/atom+xml" },
+          }),
+      });
+      assert.equal(
+        report.status,
+        "invalid_payload",
+        `malformed Atom payload must fail closed: ${body}`,
+      );
+    }
+
+    const selfClosingEmpty = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response('<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"/>', {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        }),
+    });
+    assert.equal(selfClosingEmpty.status, "ok");
+    assert.equal(selfClosingEmpty.totals.itemsFetched, 0);
+  });
 });

@@ -336,6 +336,114 @@ export function isChallengeOrHtmlBlock(contentType: string | null, body: string)
   return false;
 }
 
+function readTextWithAbort(response: Response, signal: AbortSignal): Promise<string> {
+  if (signal.aborted) {
+    return Promise.reject(signal.reason ?? new Error("Request timed out while reading response body."));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const onAbort = () => {
+      reject(signal.reason ?? new Error("Request timed out while reading response body."));
+    };
+    signal.addEventListener("abort", onAbort, { once: true });
+    response.text().then(
+      (text) => {
+        signal.removeEventListener("abort", onAbort);
+        resolve(text);
+      },
+      (err: unknown) => {
+        signal.removeEventListener("abort", onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+export function validateRedditAtomDocument(body: string): string | null {
+  const withoutBom = body.replace(/^\uFEFF/, "");
+  if (withoutBom.trim().length === 0) {
+    return "Reddit RSS response was empty.";
+  }
+
+  // Verify CDATA sections and XML comments are properly terminated before stripping them.
+  let scan = "";
+  let i = 0;
+  while (i < withoutBom.length) {
+    if (withoutBom.startsWith("<![CDATA[", i)) {
+      const end = withoutBom.indexOf("]]>", i + 9);
+      if (end === -1) {
+        return "Reddit RSS Atom document has an unterminated CDATA section.";
+      }
+      i = end + 3;
+      continue;
+    }
+    if (withoutBom.startsWith("<!--", i)) {
+      const end = withoutBom.indexOf("-->", i + 4);
+      if (end === -1) {
+        return "Reddit RSS Atom document has an unterminated XML comment.";
+      }
+      i = end + 3;
+      continue;
+    }
+    scan += withoutBom[i];
+    i += 1;
+  }
+
+  const trimmed = scan
+    .replace(/^\s*(?:<\?xml\b[^>]*\?>\s*)*/i, "")
+    .trim();
+
+  if (!/^<feed(?:\s[^>]*)?>/i.test(trimmed)) {
+    return "Reddit RSS response did not start with a valid Atom <feed> element.";
+  }
+
+  const selfClosingRoot = /^<feed(?:\s[^>]*)?\/>\s*$/i.test(trimmed);
+  if (selfClosingRoot) {
+    return null;
+  }
+
+  const openEnd = trimmed.indexOf(">");
+  const closeMatch = /<\/feed\s*>\s*$/i.exec(trimmed);
+  if (openEnd === -1 || !closeMatch) {
+    return "Reddit RSS Atom document is truncated or missing a closing </feed> tag.";
+  }
+
+  const inner = trimmed.slice(openEnd + 1, closeMatch.index);
+  if (/<feed\b/i.test(inner) || /<\/feed\b/i.test(inner)) {
+    return "Reddit RSS Atom document contains unexpected nested or duplicate <feed> tags.";
+  }
+
+  const entryTagRe = /<(\/?)entry\b([^>]*)>/gi;
+  let depth = 0;
+  for (const match of inner.matchAll(entryTagRe)) {
+    const isClose = match[1] === "/";
+    const attrs = match[2] ?? "";
+    const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
+    if (isSelfClosing) continue;
+    if (isClose) {
+      depth -= 1;
+      if (depth < 0) {
+        return "Reddit RSS Atom document contains an unmatched </entry> tag.";
+      }
+    } else {
+      depth += 1;
+      if (depth > 1) {
+        return "Reddit RSS Atom document contains a nested or unclosed <entry> tag.";
+      }
+    }
+  }
+
+  if (depth !== 0) {
+    return "Reddit RSS Atom document contains an unclosed <entry> tag.";
+  }
+
+  // Catch trailing truncated tags like `<entry` with no closing `>`.
+  if (/<[^>]*$/.test(inner)) {
+    return "Reddit RSS Atom document is truncated mid-tag.";
+  }
+
+  return null;
+}
+
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -533,19 +641,22 @@ export async function runRedditDiscoveryScan(
   ): Promise<HttpAttemptResult> {
     let rateLimitRetries = 0;
     let transientRetries = 0;
-    let lastRateLimit: RedditRateLimitInfo = { retriesAttempted: 0 };
 
     for (;;) {
       let response: Response;
+      let responseStatus: number | undefined;
+      let body: string;
+      const controller = new AbortController();
+      const timer = setTimeout(
+        () => controller.abort(new Error(`Reddit request timed out after ${timeoutMs}ms.`)),
+        timeoutMs,
+      );
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), timeoutMs);
-        try {
-          response = await fetchImpl(url, { ...init, signal: controller.signal });
-        } finally {
-          clearTimeout(timer);
-        }
+        response = await fetchImpl(url, { ...init, signal: controller.signal });
+        responseStatus = response.status;
+        body = await readTextWithAbort(response, controller.signal);
       } catch (err) {
+        clearTimeout(timer);
         if (transientRetries < transientRetryCap) {
           transientRetries += 1;
           await sleep(Math.min(maxBackoffMs, baseBackoffMs * 2 ** (transientRetries - 1)));
@@ -555,7 +666,9 @@ export async function runRedditDiscoveryScan(
           err instanceof Error ? err.message : String(err),
           secretsToRedact,
         );
-        throw new RedditNetworkError(`Reddit request failed: ${detail}`);
+        throw new RedditNetworkError(`Reddit request failed: ${detail}`, responseStatus);
+      } finally {
+        clearTimeout(timer);
       }
 
       const contentType = response.headers.get("content-type");
@@ -567,23 +680,12 @@ export async function runRedditDiscoveryScan(
         nowFn().getTime(),
         maxBackoffMs,
       );
-      lastRateLimit = {
+      const rateLimit: RedditRateLimitInfo = {
         ...(remaining !== undefined ? { remaining } : {}),
         ...(resetSeconds !== undefined ? { resetSeconds } : {}),
         ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
         retriesAttempted: rateLimitRetries,
       };
-
-      let body = "";
-      try {
-        body = await response.text();
-      } catch (err) {
-        const detail = redactRedditSecrets(
-          err instanceof Error ? err.message : String(err),
-          secretsToRedact,
-        );
-        throw new RedditNetworkError(`Failed to read Reddit response body: ${detail}`, response.status);
-      }
 
       if (response.status === 429) {
         if (rateLimitRetries < rateLimitRetryCap) {
@@ -646,7 +748,7 @@ export async function runRedditDiscoveryScan(
         status: response.status,
         contentType,
         body,
-        rateLimit: lastRateLimit,
+        rateLimit,
       };
     }
   }
@@ -1024,11 +1126,9 @@ function parseFeedResponse(
     }
   }
 
-  if (!/<feed\b/i.test(body)) {
-    throw new RedditInvalidPayloadError(
-      "Reddit RSS response did not contain a valid Atom <feed> document.",
-      httpStatus,
-    );
+  const atomValidationError = validateRedditAtomDocument(body);
+  if (atomValidationError) {
+    throw new RedditInvalidPayloadError(atomValidationError, httpStatus);
   }
   const posts = parseRedditAtomFeed(body);
   const lastId = posts.length > 0 ? posts[posts.length - 1]!.id : "";
