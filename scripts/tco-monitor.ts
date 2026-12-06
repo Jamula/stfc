@@ -68,12 +68,13 @@ export interface TcoAlertEvaluation {
   unknowns: string[];
 }
 
-const AUTH_HEADER_RE = /(authorization\s*"?\s*[:=]\s*"?)(Bearer\s+)?[^",\s}]+/gi;
+const AUTH_HEADER_RE =
+  /(authorization\s*["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const NAMED_ID_RE =
-  /((?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)\s*"?\s*[:=]\s*"?)([A-Za-z0-9._-]{4,})/gi;
+  /((?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)\s*["']?\s*[:=]\s*["']?)([A-Za-z0-9._-]{4,})/gi;
 const STORAGE_KEY_RE = /((?:AccountKey|SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 

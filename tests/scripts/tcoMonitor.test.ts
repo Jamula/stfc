@@ -127,6 +127,9 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     // Construct synthetic sensitive strings dynamically so repository secret scanners never see literal fixtures.
     const fakeSubId = ["12345678", "90ab", "cdef", "1234", "567890abcdef"].join("-");
     const fakeJwt = ["eyJ" + "hbGciOiJIUzI1NiJ9", "eyJ" + "zdWIiOiJ0ZXN0In0", "c2lnbmF0dXJlMTIzNDU"].join(".");
+    const fakeOpaqueSingle = ["opaque", "SingleQuoted", "SecretValue987654"].join("");
+    const fakeOpaqueDouble = ["opaque", "DoubleQuoted", "SecretValue654321"].join("");
+    const fakeOpaqueUnquoted = ["opaque", "Unquoted", "SecretValue321098"].join("");
     const fakeGhPat = ["ghp", "_", "A".repeat(36)].join("");
     const fakeAccountKey = ["AccountKey", "=", "SuperSecretStorageKeyBase64Value=="].join("");
     const fakeCfAccount = ["cloudflare_account_id", "=", "a1b2c3d4e5f678901234567890abcdef"].join("");
@@ -141,6 +144,9 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       notes: [
         `Azure resource /subscriptions/${fakeSubId}/resourceGroups/stfc-control-panel-rg`,
         `Authorization: Bearer ${fakeJwt}`,
+        `Header Authorization: 'Bearer ${fakeOpaqueSingle}', status=ok`,
+        `Header "authorization": "Bearer ${fakeOpaqueDouble}", status=ok`,
+        `Header Authorization: Bearer ${fakeOpaqueUnquoted} status=ok`,
         `Standalone token ${fakeJwt}`,
         `Token ${fakeGhPat} and ${fakeAccountKey}`,
         `${fakeCfAccount} contact ${fakeEmail}`,
@@ -154,6 +160,9 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     for (const forbidden of [
       fakeSubId,
       fakeJwt,
+      fakeOpaqueSingle,
+      fakeOpaqueDouble,
+      fakeOpaqueUnquoted,
       fakeGhPat,
       "SuperSecretStorageKeyBase64Value==",
       "a1b2c3d4e5f678901234567890abcdef",
@@ -173,7 +182,15 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.match(summary, /\[REDACTED-TOKEN\]/);
     assert.match(summary, /\[REDACTED-EMAIL\]/);
     assert.match(summary, /\[REDACTED\]/);
-    assert.match(summary, /cdn-nv3-webstore-api\.startrek\.digitgaming\.com/);
+    const summaryLines = summary.split("\n");
+    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED], status=ok"));
+    assert.ok(summaryLines.includes('- Header "authorization": [REDACTED], status=ok'));
+    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED] status=ok"));
+    assert.ok(
+      summaryLines.includes(
+        "- Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
+      ),
+    );
     assert.match(summary, /Unmeasured unknowns \(not guessed\)/);
   });
 });
