@@ -65,7 +65,7 @@ for (const f of files) {
   byHash.set(h, [...(byHash.get(h) ?? []), { path: f, bytes: buf.length }]);
 }
 const dups = [...byHash.entries()].filter(([, list]) => list.length > 1);
-console.log({ files: files.length, totalBytes, duplicateGroups: dups.length, dups });
+console.log(JSON.stringify({ files: files.length, totalBytes, duplicateGroups: dups.length, dups }, null, 2));
 '
 
 # 2. Verify all CI quality & hygiene invariants (root + all sub-packages)

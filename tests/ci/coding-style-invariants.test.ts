@@ -579,11 +579,32 @@ describe("coding style & repository manifest invariants", () => {
     assert.ifError(lsFiles.error);
     assert.equal(lsFiles.status, 0, `git ls-files failed: ${lsFiles.stderr}`);
 
+    const importerPattern =
+      /(?:(?:\bfrom|\bimport)\s+|import\s*\(\s*)["'][^"']*set-discord-app-metadata(?:\.(?:ts|js|mjs|mts))?["']/;
+    assert.ok(
+      importerPattern.test('import "./set-discord-app-metadata.ts";'),
+      "importer guard must detect side-effect ESM imports",
+    );
+    assert.ok(
+      importerPattern.test('import { x } from "./set-discord-app-metadata.ts";'),
+      "importer guard must detect static from imports",
+    );
+    assert.ok(
+      importerPattern.test('await import("./set-discord-app-metadata.ts");'),
+      "importer guard must detect dynamic imports",
+    );
+
     const importers: string[] = [];
     for (const relPath of lsFiles.stdout.split("\0").filter(Boolean)) {
-      if (relPath === targetRel || !/\.(?:ts|tsx|js|jsx|mjs|mts)$/.test(relPath)) continue;
+      if (
+        relPath === targetRel ||
+        relPath === "tests/ci/coding-style-invariants.test.ts" ||
+        !/\.(?:ts|tsx|js|jsx|mjs|mts)$/.test(relPath)
+      ) {
+        continue;
+      }
       const content = readFileSync(path.join(REPO_ROOT, relPath), "utf8");
-      if (/(?:from|import\s*\()\s*["'][^"']*set-discord-app-metadata(?:\.ts|\.js)?["']/.test(content)) {
+      if (importerPattern.test(content)) {
         importers.push(relPath);
       }
     }
