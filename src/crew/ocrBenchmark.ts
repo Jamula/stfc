@@ -1524,7 +1524,10 @@ function formatCheck(passed: boolean): string {
 }
 
 function escapeCell(value: string): string {
-  return value.replace(/\|/g, "\\|").replace(/\r?\n/g, " ");
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|")
+    .replace(/\r?\n/g, " ");
 }
 
 export function formatIssue85MarkdownReport(report: OcrBenchmarkSuiteReport): string {

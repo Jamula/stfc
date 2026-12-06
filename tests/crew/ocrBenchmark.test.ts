@@ -482,6 +482,30 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.match(passMd, /1\.25 min \(75\.0s, measured\) \[PASS\]/);
       assert.match(passMd, /320\.0 MB \[PASS\]/);
       assert.match(passMd, /6\.50s \/ 6\.50s/);
+
+      // Verify Markdown table cell escaping handles backslashes before pipes and newlines.
+      const escapedReport = await runOcrBenchmarkSuite({
+        manifest,
+        screenshotDir: dir,
+        adapters: [
+          createJsonPredictionsAdapter(
+            buildPerfectPredictions(manifest, {
+              adapterId: "vision\\|id",
+              label: "Vision \\| Q4\nCPU",
+              batchReviewSeconds: 75,
+              compressedModelWeightMb: 320,
+              perShotElapsedMs: 6500,
+            }),
+          ),
+        ],
+        database: db,
+        now: () => new Date("2026-12-06T12:00:00.000Z"),
+      });
+      const escapedMd = formatIssue85MarkdownReport(escapedReport);
+      assert.ok(
+        escapedMd.includes("| Vision \\\\\\| Q4 CPU (`vision\\\\\\|id`) |"),
+        `Expected backslashes and pipes to be escaped in table cell, got:\n${escapedMd}`,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
