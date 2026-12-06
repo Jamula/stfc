@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-06 | 00:24 | main | Incursion Prep, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-05 | 18:20 | main | Daily Mission Key Drop, 10 Min Free Chest |
 | 2026-12-05 | 09:29 | main | Incursion Prep, 10 Min Free Chest |
 | 2026-12-05 | 01:22 | main | 4 Hr Free Chest, 10 Min Free Chest |
