@@ -910,22 +910,13 @@ export async function runGetRedeemCodes(
         latestAttempt = obs;
         continue;
       }
-      const prevMs = latestAttempt.attemptedAt ? Date.parse(latestAttempt.attemptedAt) : -Infinity;
-      const nextMs = obs.attemptedAt ? Date.parse(obs.attemptedAt) : -Infinity;
       const prevEvidenceMs = latestAttempt.evidenceOrderAt
         ? Date.parse(latestAttempt.evidenceOrderAt)
         : -Infinity;
       const nextEvidenceMs = obs.evidenceOrderAt ? Date.parse(obs.evidenceOrderAt) : -Infinity;
-      const newerUnknownDigest =
-        prevMs === -Infinity &&
-        nextMs === -Infinity &&
-        nextEvidenceMs > prevEvidenceMs;
       if (
-        nextMs > prevMs ||
-        newerUnknownDigest ||
-        (nextMs === prevMs &&
-          (!newerUnknownDigest && nextEvidenceMs === prevEvidenceMs) &&
-          obs.specificity > latestAttempt.specificity)
+        nextEvidenceMs > prevEvidenceMs ||
+        (nextEvidenceMs === prevEvidenceMs && obs.specificity > latestAttempt.specificity)
       ) {
         latestAttempt = obs;
       }

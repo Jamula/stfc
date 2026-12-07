@@ -120,6 +120,8 @@ export interface RawHistoryRow {
 export interface ParsedRedeemHistory {
   rows: RawHistoryRow[];
   isSeedFile: boolean;
+  tableFound: boolean;
+  malformedRowCount: number;
 }
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -138,23 +140,42 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
   const isSeedFile = SEED_BANNER_RE.test(normalized);
 
   if (sepIdx === -1) {
-    return { rows: [], isSeedFile };
+    return {
+      rows: [],
+      isSeedFile: false,
+      tableFound: false,
+      malformedRowCount: 0,
+    };
   }
 
   const rows: RawHistoryRow[] = [];
+  let malformedRowCount = 0;
   for (let i = sepIdx + 1; i < lines.length; i++) {
     const line = lines[i]!.trim();
     if (!line.startsWith("|") || !line.endsWith("|")) continue;
     const cells = splitMarkdownRow(line);
-    if (cells.length < 4) continue;
+    if (cells.length !== 4) {
+      malformedRowCount += 1;
+      continue;
+    }
     const dateUtc = cells[0]!.trim();
     const timeUtc = cells[1]!.trim();
     const account = cells[2]!.trim();
     const rawGifts = cells[3]!.trim();
 
-    if (!DATE_RE.test(dateUtc) || !TIME_RE.test(timeUtc) || account.length === 0) continue;
+    if (!DATE_RE.test(dateUtc) || !TIME_RE.test(timeUtc) || account.length === 0) {
+      malformedRowCount += 1;
+      continue;
+    }
     const timestampUtc = `${dateUtc}T${timeUtc}:00.000Z`;
-    if (!Number.isFinite(Date.parse(timestampUtc))) continue;
+    const timestampMs = Date.parse(timestampUtc);
+    if (
+      !Number.isFinite(timestampMs) ||
+      new Date(timestampMs).toISOString().slice(0, 16) !== timestampUtc.slice(0, 16)
+    ) {
+      malformedRowCount += 1;
+      continue;
+    }
 
     const giftsClaimed = rawGifts
       .split(",")
@@ -164,7 +185,12 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
     rows.push({ dateUtc, timeUtc, timestampUtc, account, giftsClaimed });
   }
 
-  return { rows, isSeedFile: isSeedFile && rows.length === 0 };
+  return {
+    rows,
+    isSeedFile: isSeedFile && rows.length === 0 && malformedRowCount === 0,
+    tableFound: true,
+    malformedRowCount,
+  };
 }
 
 function splitMarkdownRow(line: string): string[] {
@@ -283,6 +309,13 @@ export async function runGetRedeemHistory(
       "docs/redeem-history.md is the frozen main seed with zero rows; live claim history is stored on the automation-state branch.",
     );
   }
+  if (!parsed.tableFound) {
+    notes.push("docs/redeem-history.md has no valid table separator; history evidence is unavailable.");
+  } else if (parsed.malformedRowCount > 0) {
+    notes.push(
+      `Skipped ${parsed.malformedRowCount} malformed claim row(s) in docs/redeem-history.md.`,
+    );
+  }
   if (!access.allowAll && access.allowedLower.size === 0) {
     notes.push("Caller principal has no account scopes granted; no per-account history rows returned.");
   }
@@ -336,7 +369,10 @@ export async function runGetRedeemHistory(
   const availability: RedeemHistoryResult["availability"] =
     parsed.isSeedFile
       ? "partial"
-      : redeemRuns.status === "unavailable"
+      : !parsed.tableFound ||
+          (parsed.rows.length === 0 && parsed.malformedRowCount > 0)
+        ? "unavailable"
+      : parsed.malformedRowCount > 0 || redeemRuns.status === "unavailable"
         ? "partial"
         : "available";
 

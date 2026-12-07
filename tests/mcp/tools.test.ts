@@ -1095,7 +1095,18 @@ describe("MCP tool: get_redeem_codes", () => {
               },
             },
           ],
-          failed: [],
+          failed: [
+            {
+              code: "DIGESTORDER",
+              outcome: "transient-failure",
+              source: {
+                channelLabel: "promo-codes",
+                timestamp: "2026-12-06T21:00:00.000Z",
+                jumpLink:
+                  "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111112",
+              },
+            },
+          ],
           alreadyKnown: [],
           deferredCap: [],
         },
@@ -1113,6 +1124,33 @@ describe("MCP tool: get_redeem_codes", () => {
         path.join(fx.dir, "data", "digests", "2026-12-06.md"),
         `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(newerDigest)}\n-->\n`,
       );
+      writeFileSync(
+        path.join(fx.dir, "data", "discord", "candidates.jsonl"),
+        JSON.stringify({
+          value: "DIGESTORDER",
+          firstSeen: "2026-12-01T08:00:00.000Z",
+          lastAttempted: "2026-12-01T09:00:00.000Z",
+          suppressedUntil: null,
+          extractionConfidence: 0.95,
+          status: "redeemed",
+          source: {
+            messageId: "111111111111111113",
+            channelId: "222222222222222222",
+            channelLabel: "promo-codes",
+            timestamp: "2026-12-01T08:00:00.000Z",
+            jumpLink:
+              "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111113",
+          },
+          perAccountOutcome: [
+            {
+              accountName: "Main",
+              runId: "run-old",
+              outcome: "CODE_REDEEMED",
+              attemptedAt: "2026-12-01T09:00:00.000Z",
+            },
+          ],
+        }) + "\n",
+      );
 
       const result = await runGetRedeemCodes(
         {},
@@ -1121,18 +1159,23 @@ describe("MCP tool: get_redeem_codes", () => {
           now: () => new Date("2026-12-06T23:00:00.000Z"),
         },
       );
-      assert.equal(result.codes.length, 1);
-      assert.equal(result.codes[0]!.lastKnownAttempt.attemptedAt, null);
-      assert.equal(result.codes[0]!.lastKnownAttempt.outcome, "CODE_REDEEMED");
-      assert.equal(result.codes[0]!.lifecycleState, "successfully_redeemed");
-      assert.equal(result.codes[0]!.lastKnownAttempt.validationStatus, "verified_redeemed");
+      const byCode = new Map(result.codes.map((record) => [record.code, record]));
+      const digestOnly = byCode.get("DIGESTONLY")!;
+      assert.equal(digestOnly.lastKnownAttempt.attemptedAt, null);
+      assert.equal(digestOnly.lastKnownAttempt.outcome, "CODE_REDEEMED");
+      assert.equal(digestOnly.lifecycleState, "successfully_redeemed");
+      assert.equal(digestOnly.lastKnownAttempt.validationStatus, "verified_redeemed");
       assert.ok(
-        result.codes[0]!.sources.some(
+        digestOnly.sources.some(
           (source) =>
             source.kind === "digest" &&
             source.observedAt === "2026-12-04T08:00:00.000Z",
         ),
       );
+      const mixedSources = byCode.get("DIGESTORDER")!;
+      assert.equal(mixedSources.lastKnownAttempt.attemptedAt, null);
+      assert.equal(mixedSources.lastKnownAttempt.outcome, "TRANSIENT");
+      assert.equal(mixedSources.lifecycleState, "attempted_not_redeemed");
     } finally {
       fx.cleanup();
     }
@@ -1538,6 +1581,57 @@ describe("MCP tool: get_redeem_codes", () => {
 });
 
 describe("MCP tool: get_redeem_history", () => {
+  it("reports unavailable or partial history for malformed table evidence", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "docs", "redeem-history.md"),
+        [
+          "# Redeem history",
+          "",
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| 2026-12-06 | 22:30 | Main | Daily Chest |",
+        ].join("\n"),
+      );
+      let result = await runGetRedeemHistory(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          principal: OWNER_PRINCIPAL,
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
+      assert.equal(result.entries.length, 0);
+      assert.ok(result.notes.some((note) => /no valid table separator/.test(note)));
+
+      writeFileSync(
+        path.join(fx.dir, "docs", "redeem-history.md"),
+        [
+          "# Redeem history",
+          "",
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-12-06 | 22:30 | Main | Daily Chest |",
+          "| 2026-02-30 | 22:30 | Alt | Invalid |",
+        ].join("\n"),
+      );
+      result = await runGetRedeemHistory(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          principal: OWNER_PRINCIPAL,
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "partial");
+      assert.equal(result.entries.length, 1);
+      assert.ok(result.notes.some((note) => /Skipped 1 malformed claim row/.test(note)));
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   it("parses CRLF markdown rows, enforces account scoping, correlates runs, and redacts sensitive content", async () => {
     const fx = makeTempFixture();
     try {
