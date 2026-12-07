@@ -388,6 +388,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), "Safe reporting guidance.\n");
         writeFileSync(join(dir, "CHANGELOG.md"), "Safe change log.\n");
+        writeFileSync(join(dir, "LICENSE"), "Safe Apache-2.0 license text.\n");
+        writeFileSync(join(dir, "NOTICE"), "Safe project notice.\n");
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), "Safe third-party provenance notice.\n");
         mkdirSync(join(dir, "config"));
         writeFileSync(join(dir, "config", "discord-allowlist.json"), "{}\n");
         mkdirSync(join(dir, "data", "crew", "roster"), { recursive: true });
@@ -410,6 +413,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), `Token: ${secret}\n`);
         writeFileSync(join(dir, "CHANGELOG.md"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), `Token: ${secret}\n`);
         writeFileSync(join(dir, "config", "discord-allowlist.json"), `{"token":"${secret}"}\n`);
         writeFileSync(join(dir, "data", "crew", "roster", "demo.yaml"), `token: ${secret}\n`);
         writeFileSync(join(dir, "discord", "commands.json"), `{"token":"${secret}"}\n`);
@@ -435,6 +441,9 @@ describe("checkWorkflowPinningTests", () => {
         assert.equal(result.status, 1);
         assert.match(output, /SECURITY\.md:\d+  \[JWT\]/);
         assert.match(output, /CHANGELOG\.md:\d+  \[JWT\]/);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+        assert.match(output, /THIRD_PARTY_NOTICES\.md:\d+  \[JWT\]/);
         assert.match(output, /config[\\/]discord-allowlist\.json:1  \[JWT\]/);
         assert.match(output, /data[\\/]crew[\\/]roster[\\/]demo\.yaml:1  \[JWT\]/);
         assert.match(output, /discord[\\/]commands\.json:1  \[JWT\]/);
@@ -449,6 +458,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), "Safe reporting guidance.\n");
         writeFileSync(join(dir, "CHANGELOG.md"), "Safe change log.\n");
+        writeFileSync(join(dir, "LICENSE"), "Safe Apache-2.0 license text.\n");
+        writeFileSync(join(dir, "NOTICE"), "Safe project notice.\n");
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), "Safe third-party provenance notice.\n");
         writeFileSync(join(dir, "config", "discord-allowlist.json"), "{}\n");
         writeFileSync(join(dir, "data", "crew", "roster", "demo.yaml"), "account: demo\n");
         writeFileSync(join(dir, "discord", "commands.json"), "{}\n");
@@ -462,7 +474,7 @@ describe("checkWorkflowPinningTests", () => {
           env: isolatedGitEnv,
         });
         assert.equal(cleanArtifact.status, 0, cleanArtifact.stderr);
-        assert.match(cleanArtifact.stdout, /9 file\(s\) scanned, 0 violations/);
+        assert.match(cleanArtifact.stdout, /12 file\(s\) scanned, 0 violations/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

@@ -259,5 +259,23 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
         `${requiredFile} must be tracked in Git`,
       );
     }
+
+    const hygieneScanner = readRepoFile("scripts", "check-artifact-hygiene.ts");
+    const hygieneWorkflow = readRepoFile(".github", "workflows", "artifact-hygiene.yml");
+    for (const provenanceFile of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
+      assert.match(
+        hygieneScanner,
+        new RegExp(`"${provenanceFile.replace(".", "\\.")}"`),
+        `artifact hygiene scanner must watch ${provenanceFile}`,
+      );
+      assert.ok(
+        hygieneWorkflow.includes(`- '${provenanceFile}'`),
+        `artifact hygiene workflow must trigger for ${provenanceFile}`,
+      );
+      assert.ok(
+        hygieneWorkflow.includes(provenanceFile),
+        `artifact hygiene workflow scan filter must include ${provenanceFile}`,
+      );
+    }
   });
 });

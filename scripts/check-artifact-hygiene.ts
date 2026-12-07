@@ -51,6 +51,8 @@ const WATCHED_ROOT_FILES = new Set([
   "CHANGELOG.md",
   "SECURITY.md",
   "CONTRIBUTING.md",
+  "LICENSE",
+  "NOTICE",
   "THIRD_PARTY_NOTICES.md",
 ]);
 
@@ -138,8 +140,8 @@ function readStagedFile(filePath: string): string {
 function isWatched(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
   return (
-    WATCHED_EXTENSIONS.test(normalized) &&
-    (WATCHED_ROOT_FILES.has(normalized) ||
+    WATCHED_ROOT_FILES.has(normalized) ||
+    (WATCHED_EXTENSIONS.test(normalized) &&
       WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)))
   );
 }

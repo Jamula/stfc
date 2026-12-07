@@ -816,6 +816,8 @@ describe("workflow consolidation", () => {
     assert.ok(paths.includes("README.md"), "root README changes must trigger the scan");
     assert.ok(paths.includes("SECURITY.md"), "security policy changes must trigger the scan");
     assert.ok(paths.includes("CONTRIBUTING.md"), "contribution guidance changes must trigger the scan");
+    assert.ok(paths.includes("LICENSE"), "LICENSE changes must trigger the scan");
+    assert.ok(paths.includes("NOTICE"), "NOTICE changes must trigger the scan");
     assert.ok(
       paths.includes("THIRD_PARTY_NOTICES.md"),
       "third-party notices changes must trigger the scan",
