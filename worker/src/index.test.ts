@@ -372,6 +372,7 @@ describe("/game-state command", () => {
       guild_id: "guild-789",
       member: "user-001",
       member_handle: "cyrus",
+      uploader_handle: "cyrus",
       interaction_token: "gs-token",
       application_id: "app-id-123",
       attachment: {

@@ -5,9 +5,9 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import process from "node:process";
 import path from "node:path";
-import net from "node:net";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
 import {
   isAutomationStateCommitPublished,
   reconcileAutomationStateAfterPushFailure,
@@ -35,6 +35,7 @@ export interface DiscordClientPayload extends ValidatedDiscordPayload {
   uploader?: string;
   uploader_handle?: string;
   member?: string;
+  member_handle?: string;
   note?: string;
   attachment?: DiscordAttachment;
 }
@@ -353,40 +354,7 @@ function assertGuildAllowed(
 }
 
 function validateCdnUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("attachment.url must be a valid URL");
-  }
-
-  if (parsed.protocol !== "https:") {
-    throw new Error("attachment.url must use https");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("attachment.url must not include credentials");
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  const allowed = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
-  if (!allowed.has(hostname)) {
-    throw new Error("attachment.url must use Discord CDN hostname");
-  }
-  if (net.isIP(hostname) !== 0 || hostname === "localhost") {
-    throw new Error("attachment.url hostname is not allowed");
-  }
-
-  const canonical = parsed.toString();
-  if (
-    !(
-      canonical.startsWith("https://cdn.discordapp.com/") ||
-      canonical.startsWith("https://media.discordapp.net/")
-    )
-  ) {
-    throw new Error("attachment.url must start with allowed Discord CDN prefix");
-  }
-
-  return parsed;
+  return validateDiscordCdnUrl(rawUrl);
 }
 
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
@@ -1553,7 +1521,7 @@ async function handleGameStateCommand({
 
   const safeNote = sanitizeLine(payload.note, "no note");
   const safeUploaderHandle = sanitizeLine(
-    payload.uploader_handle || payload.member || "unknown",
+    payload.uploader_handle || payload.member_handle || payload.member || "unknown",
     "unknown",
   );
   const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
