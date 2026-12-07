@@ -18,10 +18,6 @@ export function validateDiscordCdnUrl(rawUrl: string): URL {
   ) {
     throw new Error("attachment.url must not contain URL separators or control characters");
   }
-  if (!DISCORD_CDN_PREFIXES.some((prefix) => rawUrl.startsWith(prefix))) {
-    throw new Error("attachment.url must start with allowed Discord CDN prefix");
-  }
-
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);
@@ -36,6 +32,9 @@ export function validateDiscordCdnUrl(rawUrl: string): URL {
     throw new Error("attachment.url must not include credentials");
   }
   const authorityMatch = rawUrl.match(/^https:\/\/([^/?#]+)(?:[/?#]|$)/i);
+  if (!authorityMatch) {
+    throw new Error("attachment.url must start with allowed Discord CDN prefix");
+  }
   if (authorityMatch?.[1]?.includes(":")) {
     throw new Error("attachment.url must not include a port");
   }
@@ -43,6 +42,9 @@ export function validateDiscordCdnUrl(rawUrl: string): URL {
   const hostname = parsed.hostname.toLowerCase();
   if (!(DISCORD_CDN_HOSTNAMES as readonly string[]).includes(hostname)) {
     throw new Error("attachment.url must use Discord CDN hostname");
+  }
+  if (!DISCORD_CDN_PREFIXES.some((prefix) => rawUrl.startsWith(prefix))) {
+    throw new Error("attachment.url must start with allowed Discord CDN prefix");
   }
   if (!DISCORD_CDN_PREFIXES.some((prefix) => parsed.toString().startsWith(prefix))) {
     throw new Error("attachment.url must start with allowed Discord CDN prefix");
