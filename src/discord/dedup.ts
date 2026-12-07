@@ -15,13 +15,258 @@
 //
 // No I/O — callers fetch the four sources via state.ts.
 
+import { createHash } from "node:crypto";
+import { CORE_CODE_REGEX } from "./extractor.ts";
 import { isInCooldown } from "./cooldown.ts";
+import { redactString } from "../lib/redact.ts";
 import type {
   CandidateCode,
   CandidateStatus,
   CooldownMap,
   OperatorSuppressionMap,
 } from "./schemas.ts";
+
+export type DiscoverySource =
+  | "reddit-rss"
+  | "reddit-api"
+  | "discord-announcement"
+  | "discord-channel"
+  | "manual";
+
+export interface DiscoverySighting {
+  code: string;
+  source: DiscoverySource;
+  permalink: string;
+  timestamp: string;
+  postId?: string;
+  evidenceSnippet?: string;
+}
+
+export interface DiscoveryProvenance {
+  source: DiscoverySource;
+  permalink: string;
+  timestamp: string;
+  postId?: string;
+}
+
+export interface MergedDiscoveryCandidate {
+  code: string;
+  dedupHash: string;
+  redemptionStatus: "reported";
+  firstSeenAt: string;
+  lastSeenAt: string;
+  source: DiscoverySource;
+  sourcePermalink: string;
+  sourceTimestamp: string;
+  provenance: DiscoveryProvenance[];
+  evidenceSnippet?: string;
+}
+
+export interface MergeDiscoverySightingsOptions {
+  windowStart?: string;
+  windowEnd?: string;
+}
+
+export interface MergedDiscoverySightings {
+  candidates: MergedDiscoveryCandidate[];
+  outOfWindow: number;
+  invalidSightings: number;
+}
+
+const ISO_UTC_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?Z$/;
+const DISCOVERY_SOURCES = new Set<DiscoverySource>([
+  "reddit-rss",
+  "reddit-api",
+  "discord-announcement",
+  "discord-channel",
+  "manual",
+]);
+
+function parseInstant(raw: string): number | undefined {
+  const match = ISO_UTC_RE.exec(raw);
+  if (!match) return undefined;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const fraction = match[7] ?? "";
+  const fractionMs = fraction
+    ? Number(fraction.padEnd(3, "0").slice(0, 3))
+    : 0;
+  const baseMs = Date.UTC(year, month - 1, day, hour, minute, second);
+  const ms = baseMs + fractionMs;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed === ms ? ms : undefined;
+}
+
+function normalizeTimestamp(raw: string): string | undefined {
+  const ms = parseInstant(raw);
+  return ms === undefined ? undefined : new Date(ms).toISOString();
+}
+
+function normalizePermalink(raw: string, source: DiscoverySource): string | undefined {
+  try {
+    const parsed = new URL(raw);
+    if (
+      parsed.protocol !== "https:" ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port
+    ) {
+      return undefined;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (source === "reddit-rss" || source === "reddit-api") &&
+      !["reddit.com", "www.reddit.com", "old.reddit.com"].includes(host)
+    ) {
+      return undefined;
+    }
+    if (
+      (source === "discord-announcement" || source === "discord-channel") &&
+      host !== "discord.com"
+    ) {
+      return undefined;
+    }
+    return parsed.href;
+  } catch {
+    return undefined;
+  }
+}
+
+function sanitizeEvidenceSnippet(raw: string): string | undefined {
+  const cleaned = redactString(raw)
+    .replace(/[\r\n\t]+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (!cleaned) return undefined;
+  return cleaned.length <= 160
+    ? cleaned
+    : `${cleaned.slice(0, 159).trimEnd()}…`;
+}
+
+/**
+ * Merge normalized sightings reported by any discovery source. This helper
+ * never changes redemption status to successful; that requires a separate,
+ * authorized actual redemption outcome.
+ */
+export function mergeDiscoverySightings(
+  sightings: readonly DiscoverySighting[],
+  opts: MergeDiscoverySightingsOptions = {},
+): MergedDiscoverySightings {
+  const windowStart = opts.windowStart !== undefined ? parseInstant(opts.windowStart) : undefined;
+  const windowEnd = opts.windowEnd !== undefined ? parseInstant(opts.windowEnd) : undefined;
+  if (
+    (opts.windowStart !== undefined && windowStart === undefined) ||
+    (opts.windowEnd !== undefined && windowEnd === undefined)
+  ) {
+    throw new Error("Discovery merge window timestamps must be valid ISO timestamps.");
+  }
+  if (windowStart !== undefined && windowEnd !== undefined && windowStart > windowEnd) {
+    throw new Error("Discovery merge window start must not follow window end.");
+  }
+
+  const byCode = new Map<string, MergedDiscoveryCandidate>();
+  let outOfWindow = 0;
+  let invalidSightings = 0;
+
+  for (const sighting of sightings) {
+    if (!DISCOVERY_SOURCES.has(sighting.source)) {
+      invalidSightings += 1;
+      continue;
+    }
+    const code = sighting.code.trim().toUpperCase();
+    const permalink = normalizePermalink(sighting.permalink, sighting.source);
+    const timestamp = normalizeTimestamp(sighting.timestamp);
+    const timestampMs = parseInstant(sighting.timestamp);
+    if (!CORE_CODE_REGEX.test(code) || !permalink || timestamp === undefined || timestampMs === undefined) {
+      invalidSightings += 1;
+      continue;
+    }
+    if (
+      (windowStart !== undefined && timestampMs < windowStart) ||
+      (windowEnd !== undefined && timestampMs > windowEnd)
+    ) {
+      outOfWindow += 1;
+      continue;
+    }
+
+    const provenance: DiscoveryProvenance = {
+      source: sighting.source,
+      permalink,
+      timestamp,
+      ...(sighting.postId ? { postId: sighting.postId } : {}),
+    };
+    const existing = byCode.get(code);
+    if (!existing) {
+      const evidenceSnippet = sighting.evidenceSnippet
+        ? sanitizeEvidenceSnippet(sighting.evidenceSnippet)
+        : undefined;
+      byCode.set(code, {
+        code,
+        dedupHash: createHash("sha256").update(code, "utf8").digest("hex"),
+        redemptionStatus: "reported",
+        firstSeenAt: timestamp,
+        lastSeenAt: timestamp,
+        source: sighting.source,
+        sourcePermalink: permalink,
+        sourceTimestamp: timestamp,
+        provenance: [provenance],
+        ...(evidenceSnippet ? { evidenceSnippet } : {}),
+      });
+      continue;
+    }
+
+    const existingMs = parseInstant(existing.firstSeenAt)!;
+    if (timestampMs < existingMs || (timestampMs === existingMs && permalink < existing.sourcePermalink)) {
+      existing.source = sighting.source;
+      existing.sourcePermalink = permalink;
+      existing.sourceTimestamp = timestamp;
+      const evidenceSnippet = sighting.evidenceSnippet
+        ? sanitizeEvidenceSnippet(sighting.evidenceSnippet)
+        : undefined;
+      if (evidenceSnippet) existing.evidenceSnippet = evidenceSnippet;
+      else delete existing.evidenceSnippet;
+    }
+    if (timestampMs < parseInstant(existing.firstSeenAt)!) {
+      existing.firstSeenAt = timestamp;
+    }
+    const lastSeenMs = parseInstant(existing.lastSeenAt)!;
+    if (timestampMs > lastSeenMs) existing.lastSeenAt = timestamp;
+
+    const provenanceKey = `${provenance.source}|${provenance.permalink}`;
+    const existingProvenance = existing.provenance.find(
+      (item) => `${item.source}|${item.permalink}` === provenanceKey,
+    );
+    if (!existingProvenance) {
+      existing.provenance.push(provenance);
+    } else if (timestampMs < parseInstant(existingProvenance.timestamp)!) {
+      existingProvenance.timestamp = timestamp;
+      if (provenance.postId) existingProvenance.postId = provenance.postId;
+    } else if (!existingProvenance.postId && provenance.postId) {
+      existingProvenance.postId = provenance.postId;
+    }
+  }
+
+  const candidates = [...byCode.values()].sort((a, b) => {
+    const timestampDiff = (parseInstant(a.sourceTimestamp) ?? 0) - (parseInstant(b.sourceTimestamp) ?? 0);
+    if (timestampDiff !== 0) return timestampDiff;
+    return `${a.source}|${a.sourcePermalink}`.localeCompare(`${b.source}|${b.sourcePermalink}`);
+  });
+
+  for (const candidate of candidates) {
+    candidate.provenance.sort((a, b) => {
+      const timestampDiff = (parseInstant(a.timestamp) ?? 0) - (parseInstant(b.timestamp) ?? 0);
+      if (timestampDiff !== 0) return timestampDiff;
+      return `${a.source}|${a.permalink}`.localeCompare(`${b.source}|${b.permalink}`);
+    });
+  }
+
+  return { candidates, outOfWindow, invalidSightings };
+}
 
 export interface DedupContext {
   promoCodesTxt: Set<string>;

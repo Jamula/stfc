@@ -8,7 +8,7 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { dedup } from "../../src/discord/dedup.ts";
+import { dedup, mergeDiscoverySightings } from "../../src/discord/dedup.ts";
 import type {
   CandidateCode,
   CooldownMap,
@@ -285,5 +285,156 @@ describe("dedup multi-candidate mixing", () => {
       annotated.map((c) => c.status),
       ["already-known", "pending", "suppressed-cooldown", "pending"],
     );
+  });
+});
+
+describe("cross-source discovery merge", () => {
+  it("normalizes codes, merges Reddit and Discord provenance, and retains reported status", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: " honor26 ",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/abc/",
+        timestamp: "2026-11-20T10:00:00Z",
+        evidenceSnippet: "Reddit report: HONOR26",
+      },
+      {
+        code: "HONOR26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/3",
+        timestamp: "2026-11-20T09:30:00Z",
+        evidenceSnippet: "Announcement: HONOR26",
+      },
+    ]);
+
+    assert.equal(merged.invalidSightings, 0);
+    assert.equal(merged.outOfWindow, 0);
+    assert.equal(merged.candidates.length, 1);
+    assert.equal(merged.candidates[0]?.code, "HONOR26");
+    assert.equal(merged.candidates[0]?.redemptionStatus, "reported");
+    assert.equal(merged.candidates[0]?.source, "discord-announcement");
+    assert.equal(merged.candidates[0]?.sourcePermalink, "https://discord.com/channels/1/2/3");
+    assert.equal(merged.candidates[0]?.firstSeenAt, "2026-11-20T09:30:00.000Z");
+    assert.equal(merged.candidates[0]?.lastSeenAt, "2026-11-20T10:00:00.000Z");
+    assert.deepEqual(
+      merged.candidates[0]?.provenance.map((item) => item.source),
+      ["discord-announcement", "reddit-rss"],
+    );
+  });
+
+  it("applies date-window bounds and isolates stale or malformed sightings", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "FRESH26",
+        source: "reddit-api",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/fresh/",
+        timestamp: "2026-11-20T11:00:00Z",
+      },
+      {
+        code: "STALE26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/stale/",
+        timestamp: "2026-11-19T11:00:00Z",
+      },
+      {
+        code: "A",
+        source: "manual",
+        permalink: "https://example.com/report",
+        timestamp: "2026-11-20T11:30:00Z",
+      },
+      {
+        code: "INVALID26",
+        source: "reddit-rss",
+        permalink: "http://www.reddit.com/r/startrekfleetcommand/comments/bad/",
+        timestamp: "2026-99-99T99:99:99Z",
+      },
+    ], {
+      windowStart: "2026-11-20T10:00:00Z",
+      windowEnd: "2026-11-20T12:00:00Z",
+    });
+
+    assert.deepEqual(merged.candidates.map((candidate) => candidate.code), ["FRESH26"]);
+    assert.equal(merged.outOfWindow, 1);
+    assert.equal(merged.invalidSightings, 2);
+  });
+
+  it("compares fractional timestamps by instant and keeps earliest duplicate provenance", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "TIME26",
+        source: "discord-channel",
+        permalink: "https://discord.com/channels/1/2/4",
+        timestamp: "2026-11-20T10:00:00.500Z",
+      },
+      {
+        code: "TIME26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/3",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+    ]);
+
+    assert.equal(merged.candidates[0]?.firstSeenAt, "2026-11-20T10:00:00.000Z");
+    assert.equal(merged.candidates[0]?.lastSeenAt, "2026-11-20T10:00:00.500Z");
+  });
+
+  it("rejects empty discovery bounds and unknown runtime sources", () => {
+    assert.throws(
+      () => mergeDiscoverySightings([], { windowStart: "" }),
+      /valid ISO timestamps/,
+    );
+
+    const merged = mergeDiscoverySightings([
+      {
+        code: "SAFE26",
+        source: "evil-source" as "manual",
+        permalink: "https://evil.example/report",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+    ]);
+
+    assert.equal(merged.invalidSightings, 1);
+    assert.equal(merged.candidates.length, 0);
+  });
+
+  it("clears primary evidence when the new earliest sighting has no evidence", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "EVID26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/evidence/",
+        timestamp: "2026-11-20T10:00:00Z",
+        evidenceSnippet: "Old Reddit evidence",
+      },
+      {
+        code: "EVID26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/3",
+        timestamp: "2026-11-20T09:30:00Z",
+      },
+    ]);
+
+    assert.equal(merged.candidates[0]?.source, "discord-announcement");
+    assert.equal(merged.candidates[0]?.evidenceSnippet, undefined);
+  });
+
+  it("retains post IDs from later sightings of the same source and permalink", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "POST26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/post/",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+      {
+        code: "POST26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/post/",
+        timestamp: "2026-11-20T11:00:00Z",
+        postId: "t3_post",
+      },
+    ]);
+
+    assert.equal(merged.candidates[0]?.provenance[0]?.postId, "t3_post");
   });
 });
