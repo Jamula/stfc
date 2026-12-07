@@ -365,6 +365,88 @@ describe("checkWorkflowPinningTests", () => {
       }
     });
 
+    it("scans explicitly watched extensionless root files in the staged index", () => {
+      const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-root-staged-"));
+      const scanner = resolve("scripts/check-artifact-hygiene.ts");
+      const isolatedGitEnv = { ...process.env };
+      for (const key of Object.keys(isolatedGitEnv)) {
+        if (key.startsWith("GIT_")) delete isolatedGitEnv[key];
+      }
+      const secret = [
+        `eyJ${"a".repeat(10)}`,
+        "b".repeat(10),
+        "c".repeat(10),
+      ].join(".");
+      try {
+        execFileSync("git", ["init", "--quiet"], { cwd: dir, env: isolatedGitEnv });
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        execFileSync("git", ["add", "LICENSE", "NOTICE"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+
+        const result = spawnSync(process.execPath, [scanner, "--staged"], {
+          cwd: dir,
+          encoding: "utf8",
+          env: isolatedGitEnv,
+        });
+        const output = `${result.stdout}${result.stderr}`;
+        assert.equal(result.status, 1);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("scans explicitly watched extensionless root files from all tracked files", () => {
+      const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-root-tracked-"));
+      const scanner = resolve("scripts/check-artifact-hygiene.ts");
+      const isolatedGitEnv = { ...process.env };
+      for (const key of Object.keys(isolatedGitEnv)) {
+        if (key.startsWith("GIT_")) delete isolatedGitEnv[key];
+      }
+      const secret = [
+        `eyJ${"a".repeat(10)}`,
+        "b".repeat(10),
+        "c".repeat(10),
+      ].join(".");
+      try {
+        execFileSync("git", ["init", "--quiet"], { cwd: dir, env: isolatedGitEnv });
+        execFileSync("git", ["config", "user.name", "Artifact hygiene test"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        execFileSync("git", ["config", "user.email", "artifact-hygiene@example.invalid"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        execFileSync("git", ["add", "LICENSE", "NOTICE"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        execFileSync("git", ["commit", "--quiet", "-m", "base"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+
+        const result = spawnSync(process.execPath, [scanner], {
+          cwd: dir,
+          encoding: "utf8",
+          env: isolatedGitEnv,
+        });
+        const output = `${result.stdout}${result.stderr}`;
+        assert.equal(result.status, 1);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("scans changed contribution documents and source code for secrets and account data", () => {
       const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-changed-"));
       const scanner = resolve("scripts/check-artifact-hygiene.ts");

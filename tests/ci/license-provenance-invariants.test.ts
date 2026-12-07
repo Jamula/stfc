@@ -262,6 +262,12 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
 
     const hygieneScanner = readRepoFile("scripts", "check-artifact-hygiene.ts");
     const hygieneWorkflow = readRepoFile(".github", "workflows", "artifact-hygiene.yml");
+    assert.ok(
+      hygieneWorkflow.includes(
+        "README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\\",
+      ),
+      "artifact hygiene workflow changed-file case filter must include root provenance files",
+    );
     for (const provenanceFile of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
       assert.match(
         hygieneScanner,
