@@ -1,9 +1,11 @@
 import { createHash } from "node:crypto";
+import { constants as fsConstants } from "node:fs";
 import {
   copyFile,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readFile,
   readdir,
   rename,
@@ -11,7 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import {
   deleteR2Object,
   uploadR2Object,
@@ -150,6 +152,50 @@ async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> 
   await rename(tempPath, filePath);
 }
 
+async function readRegularMigrationFile(filePath: string): Promise<Buffer> {
+  const flags =
+    process.platform === "win32"
+      ? fsConstants.O_RDONLY
+      : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(filePath, flags);
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ELOOP"
+    ) {
+      throw new Error(`historical migration path is not a regular file: ${filePath}`);
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    if (!info.isFile()) {
+      throw new Error(`historical migration path is not a regular file: ${filePath}`);
+    }
+    if (process.platform === "win32") {
+      const pathInfo = await lstat(filePath);
+      if (!pathInfo.isFile()) {
+        throw new Error(`historical migration path is not a regular file: ${filePath}`);
+      }
+      if (
+        pathInfo.dev !== info.dev ||
+        pathInfo.ino !== info.ino ||
+        pathInfo.size !== info.size ||
+        pathInfo.mtimeMs !== info.mtimeMs
+      ) {
+        throw new Error(`historical migration blob changed while opening: ${filePath}`);
+      }
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function buildHistoricalMigrationPlan({
   sourceDir = HISTORICAL_GAME_STATE_DIR,
   bucket = "stfc-game-state",
@@ -172,11 +218,9 @@ export async function buildHistoricalMigrationPlan({
         await walk(absolute);
         continue;
       }
-      const info = await lstat(absolute);
-      if (!info.isFile()) {
+      if (!entry.isFile()) {
         continue;
       }
-
       const relativePath = normalizeRelativePath(path.relative(resolvedSource, absolute));
       if (
         relativePath.endsWith(".json") ||
@@ -192,7 +236,7 @@ export async function buildHistoricalMigrationPlan({
         throw new Error(`historical game-state blob is outside a YYYY-MM-DD day folder: ${relativePath}`);
       }
 
-      const buffer = await readFile(absolute);
+      const buffer = await readRegularMigrationFile(absolute);
       if (buffer.length === 0) {
         throw new Error(`historical game-state blob is empty: ${relativePath}`);
       }
@@ -454,7 +498,7 @@ export async function verifyHistoricalMigrationInvariants({
         }
       }
     } else {
-      const buffer = await readFile(absolute);
+      const buffer = await readRegularMigrationFile(absolute);
       if (buffer.length !== file.size_bytes || sha256Hex(buffer) !== file.sha256) {
         throw new Error(`historical blob changed before migration: ${file.relative_path}`);
       }
@@ -544,7 +588,7 @@ export async function executeHistoricalMigrationUpload({
   try {
     for (const file of plan.files) {
       const absolute = resolveContainedMigrationPath(sourceDir, file.relative_path);
-      const buffer = await readFile(absolute);
+      const buffer = await readRegularMigrationFile(absolute);
       if (buffer.length !== file.size_bytes || sha256Hex(buffer) !== file.sha256) {
         throw new Error(`historical blob changed during migration: ${file.relative_path}`);
       }

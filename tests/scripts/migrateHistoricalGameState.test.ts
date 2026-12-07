@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -80,6 +80,29 @@ describe("historical game-state migration", () => {
       assert.equal(plan.files[0]?.r2_key, "2026-06-02/capture.png");
       assert.match(plan.files[0]?.sha256 ?? "", /^[a-f0-9]{64}$/);
       assert.match(hashHistoricalMigrationPlan(plan), /^[a-f0-9]{64}$/);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects symbolic-link blobs before verification", async () => {
+    if (process.platform === "win32") return;
+    const fixture = await makeMigrationFixture();
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const captured = path.join(fixture.sourceDir, "2026-06-02", "capture.png");
+      const outside = path.join(fixture.root, "outside.png");
+      await writeFile(outside, "outside-data", "utf8");
+      await rm(captured);
+      await symlink(outside, captured, "file");
+
+      await assert.rejects(
+        verifyHistoricalMigrationInvariants({ sourceDir: fixture.sourceDir, plan }),
+        /not a regular file/,
+      );
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
