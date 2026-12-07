@@ -379,6 +379,34 @@ describe("coding style & repository manifest invariants", () => {
     }
   });
 
+  it("keeps the crew v1.5 OCR contract R2-backed and private", () => {
+    const readRepoFile = (...segments: string[]): string =>
+      readFileSync(path.join(REPO_ROOT, ...segments), "utf8").replace(/\r\n/g, "\n");
+
+    const spec = readRepoFile("specs", "004-crew-optimizer", "spec.md");
+    const tasks = readRepoFile("specs", "004-crew-optimizer", "tasks.md");
+    const dataModel = readRepoFile("specs", "004-crew-optimizer", "data-model.md");
+
+    assert.match(spec, /private Cloudflare R2/i);
+    assert.match(spec, /metadata,\s+index,\s+and\s+lineage are committed to the `automation-state` branch/i);
+    assert.match(spec, /committed metadata is not the binary source/i);
+    assert.match(spec, /Discord CDN image URL rotation/i);
+    assert.match(spec, /OCR cannot proceed; the metadata location is not treated as image bytes/i);
+    assert.match(spec, /≥95% field accuracy/);
+    assert.match(spec, /≤500 MB model/);
+    assert.match(spec, /≤30s\s+per screenshot/);
+
+    assert.match(tasks, /\| T200 \| #85 \|/);
+    assert.match(tasks, /\| T202 \| #87 \|/);
+    assert.match(tasks, /\| T203 \| #88 \|/);
+    assert.match(tasks, /\| T204 \| #89 \|/);
+    assert.match(tasks, /do not implement Discord CDN attachment ingestion as the OCR source/i);
+    assert.match(tasks, /R2-backed image input and authorized access path/i);
+
+    assert.match(dataModel, /No screenshot binaries are committed to the repository/i);
+    assert.doesNotMatch(dataModel, /screenshot binary in the repository/i);
+  });
+
   it("keeps the PR template, enforcement-gate checklist, and secondary docs aligned with the 0.1.0 baseline", () => {
     const readRepoFile = (...segments: string[]): string =>
       readFileSync(path.join(REPO_ROOT, ...segments), "utf8").replace(/\r\n/g, "\n");
