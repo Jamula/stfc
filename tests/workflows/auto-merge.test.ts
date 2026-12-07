@@ -137,9 +137,9 @@ describe("auto-merge workflow", () => {
     assert.match(appConfigStep.run ?? "", /configured=false/);
     assert.match(appConfigStep.run ?? "", /auto-merge is disabled/);
     assert.equal(appTokenStep.if, "steps.app-config.outputs.configured == 'true'");
-    assert.match(
-      appTokenStep.uses ?? "",
-      /^actions\/create-github-app-token@[0-9a-f]{40}$/,
+    assert.equal(
+      appTokenStep.uses,
+      "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
     );
     assert.deepEqual(appTokenStep.with, {
       "client-id": "${{ vars.AUTO_MERGE_APP_CLIENT_ID }}",
