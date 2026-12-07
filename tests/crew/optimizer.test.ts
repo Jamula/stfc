@@ -472,6 +472,134 @@ describe("crew optimizer", () => {
     assert.deepEqual(result.ranked_crews[0]?.crew.bridge, ["a-a-a-a-a-a-a-a-a-a"]);
   });
 
+  it("handles tie-heavy 225+ officer 5-slot rosters with zero synergy within bounded latency while preserving joined crew-key order", async () => {
+    const database = await loadOfficerDatabase(path.join(process.cwd(), "data/crew/officers.json"));
+    const equalScoreRoster: Roster = {
+      account: "tie-heavy-large",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: database.officers.slice(0, 225).map((entry, idx) => ({
+        id: entry.id,
+        owned: true as const,
+        level: 10 + (idx % 21),
+        rank: 1 + (idx % 5),
+        promotions: idx % 5,
+      })),
+    };
+
+    const t0 = performance.now();
+    const res = optimizeCrew({
+      database,
+      roster: equalScoreRoster,
+      task: {
+        id: "equal-score-5slot",
+        name: "Equal Score 5-Slot",
+        tag_weights: {},
+        synergy_bonus: 0,
+        slot_constraints: { captain: 1, bridge: 2, below_deck: 2 },
+      },
+      top: 3,
+    });
+    const elapsedMs = performance.now() - t0;
+
+    assert.equal(res.ranked_crews.length, 3);
+    assert.equal(res.ranked_crews[0]?.score, 0);
+    assertSlotLegal(database, res.ranked_crews[0]!);
+    assert.ok(
+      elapsedMs < 500,
+      `expected tie-heavy 225-officer 5-slot search in < 500ms, took ${elapsedMs.toFixed(1)}ms`,
+    );
+
+    // Also verify hyphenated-prefix ties inside a 225-officer 5-slot equal-score roster.
+    const hyphenIds = Array.from({ length: 10 }, (_, i) => Array(i + 1).fill("a").join("-"));
+    const synthOfficers: Officer[] = [
+      ...hyphenIds.map((id) => officer(id, "either", [])),
+      ...Array.from({ length: 215 }, (_, i) => officer(`officer-${String(i).padStart(3, "0")}`, "either", [])),
+    ];
+    const synthDb: OfficerDatabase = {
+      officers: synthOfficers,
+      byId: new Map(synthOfficers.map((o) => [o.id, o])),
+      getOfficerById: (id) => {
+        const found = synthOfficers.find((o) => o.id === id);
+        if (!found) throw new Error(id);
+        return found;
+      },
+    };
+    const synthRoster: Roster = {
+      account: "tie-heavy-hyphen",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: synthOfficers.map((o) => ({ id: o.id, owned: true as const, level: 30, rank: 5, promotions: 4 })),
+    };
+
+    const tHyphen0 = performance.now();
+    const hyphenRes = optimizeCrew({
+      database: synthDb,
+      roster: synthRoster,
+      task: {
+        id: "hyphen-5slot",
+        name: "Hyphen 5-Slot",
+        tag_weights: {},
+        synergy_bonus: 0,
+        slot_constraints: { captain: 1, bridge: 2, below_deck: 2 },
+      },
+      top: 1,
+    });
+    const hyphenElapsedMs = performance.now() - tHyphen0;
+
+    const winnerIds = crewMemberIds(hyphenRes.ranked_crews[0]!).sort();
+    // Under UTF-16 sorting followed by localeCompare on `.join("+")`, keeping the
+    // 10-part ID first (`a-a-...-a+officer-000+...`) beats any crew containing a
+    // shorter hyphenated prefix (e.g. 9-part) because the shorter prefix sorts before
+    // the 10-part ID in UTF-16 and places `+` where the 10-part ID has `-`.
+    assert.deepEqual(winnerIds, [
+      "a-a-a-a-a-a-a-a-a-a",
+      "officer-000",
+      "officer-001",
+      "officer-002",
+      "officer-003",
+    ]);
+    assert.ok(
+      hyphenElapsedMs < 500,
+      `expected hyphenated 225-officer 5-slot tie search in < 500ms, took ${hyphenElapsedMs.toFixed(1)}ms`,
+    );
+  });
+
+  it("does not award self-synergy when an officer repeats the same synergy_group entry", () => {
+    const officers: Officer[] = [
+      { ...officer("solo-cap", "captain", []), synergy_groups: ["solo", "solo"] },
+      officer("wing-a", "officer", []),
+      officer("wing-b", "officer", []),
+    ];
+    const database: OfficerDatabase = {
+      officers,
+      byId: new Map(officers.map((o) => [o.id, o])),
+      getOfficerById: (id) => {
+        const found = officers.find((o) => o.id === id);
+        if (!found) throw new Error(id);
+        return found;
+      },
+    };
+    const roster: Roster = {
+      account: "dup-group",
+      last_updated: "2026-12-06T00:00:00Z",
+      officers: officers.map((o) => ({ id: o.id, owned: true as const, level: 20, rank: 2, promotions: 1 })),
+    };
+
+    const res = optimizeCrew({
+      database,
+      roster,
+      task: {
+        id: "dup-group-task",
+        name: "Dup Group Task",
+        tag_weights: {},
+        synergy_bonus: 10,
+        slot_constraints: { captain: 1, bridge: 2, below_deck: 0 },
+      },
+      top: 1,
+    });
+    assert.equal(res.ranked_crews[0]?.score, 0);
+    assert.deepEqual(res.ranked_crews[0]?.rationale.synergy_matches, []);
+  });
+
   it("optimizes a realistic 220+ owned-officer roster within bounded latency across all tasks and below-deck slots", async () => {
     const database = await loadOfficerDatabase(path.join(process.cwd(), "data/crew/officers.json"));
     const tasks = await loadTaskDefinitions(path.join(process.cwd(), "data/crew/tasks"));

@@ -132,7 +132,7 @@ function memberIds(captain: Officer | null, bridge: Officer[], belowDeck: Office
 function buildAllMembersByGroup(database: OfficerDatabase): Map<string, string[]> {
   const byGroup = new Map<string, string[]>();
   for (const officer of database.officers) {
-    for (const group of officer.synergy_groups) {
+    for (const group of new Set(officer.synergy_groups)) {
       let members = byGroup.get(group);
       if (!members) {
         members = [];
@@ -269,6 +269,10 @@ function toTaskInput(task: TaskDefinition | OptimizerTaskInput): OptimizerTaskIn
   };
 }
 
+function compareIdPlus(a: string, b: string): number {
+  return `${a}+`.localeCompare(`${b}+`);
+}
+
 function reducePoolByDominance(
   pool: OwnedNode[],
   scoreOf: (node: OwnedNode) => number,
@@ -296,8 +300,8 @@ function reducePoolByDominance(
     list.sort((a, b) => {
       const diff = scoreOf(b) - scoreOf(a);
       if (diff !== 0) return diff;
-      const byId = a.officer.id.localeCompare(b.officer.id);
-      if (byId !== 0) return byId;
+      const byPlus = compareIdPlus(a.officer.id, b.officer.id);
+      if (byPlus !== 0) return byPlus;
       return b.level - a.level;
     });
     if (list.length <= perBucketLimit) {
@@ -317,7 +321,7 @@ function reducePoolByDominance(
   kept.sort((a, b) => {
     const diff = scoreOf(b) - scoreOf(a);
     if (diff !== 0) return diff;
-    return a.officer.id.localeCompare(b.officer.id);
+    return compareIdPlus(a.officer.id, b.officer.id);
   });
   return kept;
 }
@@ -391,20 +395,10 @@ export function optimizeCrew(input: {
     }
   }
 
-  let maxGroupsPerOfficer = 0;
-  for (const node of nodes) {
-    if (node.scoringGroupIds.length > maxGroupsPerOfficer) {
-      maxGroupsPerOfficer = node.scoringGroupIds.length;
-    }
-  }
-
-  const groupsWithSizeAtMost: number[] = new Array(totalSlots + 1).fill(0);
-  for (let r = 0; r <= totalSlots; r++) {
-    let count = 0;
-    for (const g of achievableGroups) {
-      if (g.size <= r) count++;
-    }
-    groupsWithSizeAtMost[r] = count;
+  const sortedDegrees = nodes.map((node) => node.scoringGroupIds.length).sort((a, b) => b - a);
+  const topDegreeSum: number[] = new Array(totalSlots + 1).fill(0);
+  for (let r = 1; r <= totalSlots; r++) {
+    topDegreeSum[r] = topDegreeSum[r - 1]! + (sortedDegrees[r - 1] ?? 0);
   }
 
   const factionBonusMap = task.faction_bonus;
@@ -443,18 +437,64 @@ export function optimizeCrew(input: {
     hasFactionBonus,
   );
 
-  // Order captains by optimistic score (capScore + own synergy upper bound) so high-scoring crews
-  // tighten the branch-and-bound cutoff immediately.
+  // Order captains by optimistic score (capScore + own synergy upper bound), then
+  // joined-key-compatible `(id + "+")` order so the first visited leaves tighten
+  // both score and tie-break cutoffs immediately.
   captainsReduced.sort((a, b) => {
     const aOpt = a.capScore + a.scoringGroupIds.length * task.synergy_bonus;
     const bOpt = b.capScore + b.scoringGroupIds.length * task.synergy_bonus;
     if (bOpt !== aOpt) return bOpt - aOpt;
-    return a.officer.id.localeCompare(b.officer.id);
+    return compareIdPlus(a.officer.id, b.officer.id);
   });
+
+  // Precomputed position maps and sorted indices for O(totalSlots) exact
+  // optimistic tie-break lower bounds when upperScore === cutoffScore.
+  const bridgePosByNode = new Int32Array(nodes.length).fill(-1);
+  for (let i = 0; i < bridgeReduced.length; i++) {
+    bridgePosByNode[bridgeReduced[i]!.index] = i;
+  }
+  const belowPosByNode = new Int32Array(nodes.length).fill(-1);
+  for (let i = 0; i < belowReduced.length; i++) {
+    belowPosByNode[belowReduced[i]!.index] = i;
+  }
+
+  const bridgeByPlus = bridgeReduced
+    .map((node, poolPos) => ({ nodeIdx: node.index, poolPos, id: node.officer.id }))
+    .sort((a, b) => compareIdPlus(a.id, b.id));
+  const belowByPlus = belowReduced
+    .map((node, poolPos) => ({ nodeIdx: node.index, poolPos, id: node.officer.id }))
+    .sort((a, b) => compareIdPlus(a.id, b.id));
+  const bridgeByPlain = bridgeReduced
+    .map((node, poolPos) => ({ nodeIdx: node.index, poolPos, id: node.officer.id }))
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const belowByPlain = belowReduced
+    .map((node, poolPos) => ({ nodeIdx: node.index, poolPos, id: node.officer.id }))
+    .sort((a, b) => a.id.localeCompare(b.id));
 
   const topResults: CandidateEntry[] = [];
   const topSlotKeys = new Set<string>();
   let cutoffScore = Number.NEGATIVE_INFINITY;
+  let cutoffTieBreakerKey = "";
+  // Smallest UTF-16 officer ID `x` with `(x + "+").localeCompare(cutoffTieBreakerKey) <= 0`.
+  // Any crew containing an officer with `id < minAllowedUtf16` (UTF-16) forces
+  // `s_0 <= id < minAllowedUtf16`, so `(s_0 + "+") > cutoffTieBreakerKey` and
+  // `K(crew) > cutoffTieBreakerKey` strictly whenever `totalSlots >= 2`.
+  let minAllowedUtf16 = "";
+
+  const refreshMinAllowedUtf16 = (): void => {
+    if (totalSlots < 2 || !cutoffTieBreakerKey) {
+      minAllowedUtf16 = "";
+      return;
+    }
+    let minId = "";
+    for (let i = 0; i < nodes.length; i++) {
+      const id = nodes[i]!.officer.id;
+      if (`${id}+`.localeCompare(cutoffTieBreakerKey) <= 0) {
+        if (!minId || id < minId) minId = id;
+      }
+    }
+    minAllowedUtf16 = minId;
+  };
 
   const considerCrew = (
     captainIdx: number,
@@ -514,6 +554,8 @@ export function optimizeCrew(input: {
     }
     if (topResults.length === top) {
       cutoffScore = topResults[top - 1]!.score;
+      cutoffTieBreakerKey = topResults[top - 1]!.tieBreakerKey;
+      refreshMinAllowedUtf16();
     }
   };
 
@@ -618,6 +660,51 @@ export function optimizeCrew(input: {
     }
   }
 
+  // Also seed with a few greedy UTF-16-monotonic top-scoring crews so tie-heavy
+  // rosters (including hyphenated-prefix IDs like `a-a-...-a` + `officer-000`)
+  // immediately tighten cutoffTieBreakerKey before branch-and-bound starts.
+  if (canCompleteSlots) {
+    const seedCapChoices = required.captain === 0 ? [-1] : captainsReduced.slice(0, Math.min(captainsReduced.length, 3)).map((n) => n.index);
+    for (const capIdx of seedCapChoices) {
+      const capId = capIdx >= 0 ? nodes[capIdx]!.officer.id : "";
+      const seedUsed = new Set<number>();
+      if (capIdx >= 0) seedUsed.add(capIdx);
+
+      // Prefer candidates whose ID is >= capId in UTF-16 so capId stays the first
+      // joined token when it already minimizes `(id + "+")`.
+      const bridgePick: number[] = [];
+      for (const pass of [0, 1]) {
+        for (const n of bridgeReduced) {
+          if (bridgePick.length >= required.bridge) break;
+          if (seedUsed.has(n.index)) continue;
+          if (pass === 0 && capId && n.officer.id < capId) continue;
+          bridgePick.push(n.index);
+          seedUsed.add(n.index);
+        }
+      }
+      if (bridgePick.length !== required.bridge) continue;
+
+      let minPickedId = capId;
+      for (const idx of bridgePick) {
+        const id = nodes[idx]!.officer.id;
+        if (!minPickedId || id < minPickedId) minPickedId = id;
+      }
+
+      const belowPick: number[] = [];
+      for (const pass of [0, 1]) {
+        for (const n of belowReduced) {
+          if (belowPick.length >= required.below_deck) break;
+          if (seedUsed.has(n.index)) continue;
+          if (pass === 0 && minPickedId && n.officer.id < minPickedId) continue;
+          belowPick.push(n.index);
+          seedUsed.add(n.index);
+        }
+      }
+      if (belowPick.length !== required.below_deck) continue;
+      evaluateExact(capIdx, bridgePick, belowPick);
+    }
+  }
+  // Restore comment before branch-and-bound state.
   // Branch-and-bound state
   const used = new Uint8Array(nodes.length);
   const groupCounts = new Uint16Array(achievableGroups.length);
@@ -655,21 +742,22 @@ export function optimizeCrew(input: {
 
   const upperBoundRemainingSynergy = (remSlots: number): number => {
     if (remSlots === 0 || achievableGroups.length === 0) return 0;
-    let maxCompleted = 0;
+    const budget = topDegreeSum[remSlots] ?? 0;
+    if (budget === 0) return 0;
+    let need1Count = 0;
     for (let i = 0; i < startedGroups.length; i++) {
       const gId = startedGroups[i]!;
-      const need = achievableGroups[gId]!.size - groupCounts[gId]!;
-      if (need > 0 && need <= remSlots) {
-        maxCompleted++;
+      if (achievableGroups[gId]!.size - groupCounts[gId]! === 1) {
+        need1Count++;
       }
     }
-    if (remSlots >= 2 && maxGroupsPerOfficer > 0) {
-      const maxUnstarted = Math.min(
-        groupsWithSizeAtMost[remSlots] ?? 0,
-        Math.floor((remSlots * maxGroupsPerOfficer) / 2),
-      );
-      maxCompleted += maxUnstarted;
-    }
+    // Every group needing 1 more member consumes >= 1 from the remaining officer-group
+    // degree budget, and every other completable group (started with need >= 2 or
+    // unstarted with size >= 2) consumes >= 2. Taking as many need-1 groups as fit
+    // maximizes k1 + floor((budget - k1) / 2).
+    const take1 = Math.min(need1Count, budget);
+    const take2Plus = Math.floor((budget - take1) / 2);
+    const maxCompleted = Math.min(achievableGroups.length, take1 + take2Plus);
     return maxCompleted * task.synergy_bonus;
   };
 
@@ -712,6 +800,212 @@ export function optimizeCrew(input: {
     return "mixed";
   };
 
+  const optSelected = new Uint8Array(nodes.length);
+
+  // Computes an exact localeCompare lower bound on tieBreakerKey for any legal
+  // completion drawing `remBridge` unused officers from bridgeReduced[startBridge..]
+  // and `remBelow` unused officers from belowReduced[startBelow..].
+  //
+  // Proof sketch:
+  // 1. For any crew S of n >= 2 kebab-case IDs, sorting S by `(id + "+").localeCompare`
+  //    gives U(S) <= K(S) = sortUTF16(S).join("+") because at the first differing token
+  //    (always < n - 1, hence followed by "+"), `(u_k + "+") < (s_k + "+")`.
+  // 2. Valid disjoint picks (Q_B subset B, Q_D subset D) form a rank-(remBridge + remBelow)
+  //    transversal matroid; greedily scanning B U D in ascending `(id + "+")` order while
+  //    enforcing Hall's bounds (`onlyB <= remBridge`, `onlyD <= remBelow`) yields the
+  //    component-wise minimum tuple for positions 0 .. n - 2.
+  // 3. For the final token (no trailing "+"), taking the minimum plain `id.localeCompare`
+  //    among all remaining candidates outside the prefix guarantees LB <= U(S) <= K(S).
+  const optimisticTieBreakerKey = (
+    captainIdx: number,
+    bridgePicked: number[],
+    belowPicked: number[],
+    startBridge: number,
+    remBridge: number,
+    startBelow: number,
+    remBelow: number,
+  ): string | null => {
+    const remTotal = remBridge + remBelow;
+    const picked: number[] = [];
+    if (captainIdx >= 0) picked.push(captainIdx);
+    for (let i = 0; i < bridgePicked.length; i++) picked.push(bridgePicked[i]!);
+    for (let i = 0; i < belowPicked.length; i++) picked.push(belowPicked[i]!);
+
+    if (minAllowedUtf16) {
+      for (let i = 0; i < picked.length; i++) {
+        if (nodes[picked[i]!]!.officer.id < minAllowedUtf16) return null;
+      }
+    }
+
+    const optPicked: number[] = [];
+    let onlyB = 0;
+    let onlyD = 0;
+    let pb = 0;
+    let pd = 0;
+
+    while (optPicked.length < remTotal) {
+      const canUseB = remBridge > 0 && onlyB < remBridge;
+      const canUseD = remBelow > 0 && onlyD < remBelow;
+      // Note: once onlyD === remBelow, every remaining pick must belong to B (which
+      // includes B ∩ D); symmetrically once onlyB === remBridge, every remaining pick
+      // must belong to D.
+      const scanB = remBridge > 0 && (canUseB || !canUseD);
+      const scanD = remBelow > 0 && (canUseD || !canUseB);
+
+      while (
+        scanB &&
+        pb < bridgeByPlus.length &&
+        (bridgeByPlus[pb]!.poolPos < startBridge ||
+          used[bridgeByPlus[pb]!.nodeIdx] ||
+          optSelected[bridgeByPlus[pb]!.nodeIdx] ||
+          (minAllowedUtf16 !== "" && bridgeByPlus[pb]!.id < minAllowedUtf16))
+      ) {
+        pb++;
+      }
+      while (
+        scanD &&
+        pd < belowByPlus.length &&
+        (belowByPlus[pd]!.poolPos < startBelow ||
+          used[belowByPlus[pd]!.nodeIdx] ||
+          optSelected[belowByPlus[pd]!.nodeIdx] ||
+          (minAllowedUtf16 !== "" && belowByPlus[pd]!.id < minAllowedUtf16))
+      ) {
+        pd++;
+      }
+
+      const bCand = scanB && pb < bridgeByPlus.length ? bridgeByPlus[pb]! : null;
+      const dCand = scanD && pd < belowByPlus.length ? belowByPlus[pd]! : null;
+
+      if (!bCand && !dCand) {
+        for (let i = 0; i < optPicked.length; i++) optSelected[optPicked[i]!] = 0;
+        return null;
+      }
+
+      let chooseB: boolean;
+      if (bCand && dCand) {
+        if (bCand.nodeIdx === dCand.nodeIdx) {
+          optSelected[bCand.nodeIdx] = 1;
+          optPicked.push(bCand.nodeIdx);
+          pb++;
+          pd++;
+          continue;
+        }
+        chooseB = compareIdPlus(bCand.id, dCand.id) <= 0;
+      } else {
+        chooseB = Boolean(bCand);
+      }
+
+      if (chooseB) {
+        const idx = bCand!.nodeIdx;
+        const inD = remBelow > 0 && belowPosByNode[idx]! >= startBelow;
+        if (!inD) {
+          if (onlyB >= remBridge) {
+            pb++;
+            continue;
+          }
+          onlyB++;
+        }
+        optSelected[idx] = 1;
+        optPicked.push(idx);
+        pb++;
+      } else {
+        const idx = dCand!.nodeIdx;
+        const inB = remBridge > 0 && bridgePosByNode[idx]! >= startBridge;
+        if (!inB) {
+          if (onlyD >= remBelow) {
+            pd++;
+            continue;
+          }
+          onlyD++;
+        }
+        optSelected[idx] = 1;
+        optPicked.push(idx);
+        pd++;
+      }
+    }
+
+    const allIndices = [...picked, ...optPicked];
+    for (let i = 0; i < optPicked.length; i++) optSelected[optPicked[i]!] = 0;
+
+    if (allIndices.length === 1) {
+      let bestPlain = nodes[allIndices[0]!]!.officer.id;
+      if (remBridge > 0) {
+        for (let i = 0; i < bridgeByPlain.length; i++) {
+          const entry = bridgeByPlain[i]!;
+          if (entry.poolPos < startBridge || used[entry.nodeIdx]) continue;
+          if (entry.id.localeCompare(bestPlain) < 0) bestPlain = entry.id;
+          break;
+        }
+      }
+      if (remBelow > 0) {
+        for (let i = 0; i < belowByPlain.length; i++) {
+          const entry = belowByPlain[i]!;
+          if (entry.poolPos < startBelow || used[entry.nodeIdx]) continue;
+          if (entry.id.localeCompare(bestPlain) < 0) bestPlain = entry.id;
+          break;
+        }
+      }
+      return bestPlain;
+    }
+
+    allIndices.sort((a, b) => compareIdPlus(nodes[a]!.officer.id, nodes[b]!.officer.id));
+    const prefixCount = allIndices.length - 1;
+    const prefixTokens: string[] = new Array(prefixCount);
+    for (let i = 0; i < prefixCount; i++) {
+      const idx = allIndices[i]!;
+      optSelected[idx] = 1;
+      prefixTokens[i] = nodes[idx]!.officer.id;
+    }
+
+    let minLast: string | null = null;
+    const considerPlain = (id: string): void => {
+      if (minLast === null || id.localeCompare(minLast) < 0) {
+        minLast = id;
+      }
+    };
+
+    for (let i = 0; i < picked.length; i++) {
+      const idx = picked[i]!;
+      if (!optSelected[idx]) considerPlain(nodes[idx]!.officer.id);
+    }
+    if (remBridge > 0) {
+      for (let i = 0; i < bridgeByPlain.length; i++) {
+        const entry = bridgeByPlain[i]!;
+        if (
+          entry.poolPos < startBridge ||
+          used[entry.nodeIdx] ||
+          optSelected[entry.nodeIdx] ||
+          (minAllowedUtf16 !== "" && entry.id < minAllowedUtf16)
+        ) {
+          continue;
+        }
+        considerPlain(entry.id);
+        break;
+      }
+    }
+    if (remBelow > 0) {
+      for (let i = 0; i < belowByPlain.length; i++) {
+        const entry = belowByPlain[i]!;
+        if (
+          entry.poolPos < startBelow ||
+          used[entry.nodeIdx] ||
+          optSelected[entry.nodeIdx] ||
+          (minAllowedUtf16 !== "" && entry.id < minAllowedUtf16)
+        ) {
+          continue;
+        }
+        considerPlain(entry.id);
+        break;
+      }
+    }
+
+    for (let i = 0; i < prefixCount; i++) {
+      optSelected[allIndices[i]!] = 0;
+    }
+
+    return `${prefixTokens.join("+")}+${minLast ?? nodes[allIndices[prefixCount]!]!.officer.id}`;
+  };
+
   const searchBelow = (
     captainIdx: number,
     startIdx: number,
@@ -735,8 +1029,18 @@ export function optimizeCrew(input: {
       if (topResults.length === top) {
         const remMax = maxTopAvailableScore(belowReduced, i, remBelow, false);
         if (remMax === null) break;
-        if (baseScore + currentSynergyScore + remMax + synBound + facBound < cutoffScore) {
+        const upper = baseScore + currentSynergyScore + remMax + synBound + facBound;
+        if (upper < cutoffScore) {
           break;
+        }
+        if (upper === cutoffScore) {
+          const optKey = optimisticTieBreakerKey(captainIdx, pickedBridge, pickedBelow, 0, 0, i, remBelow);
+          if (optKey === null || optKey.localeCompare(cutoffTieBreakerKey) > 0) {
+            break;
+          }
+          if (minAllowedUtf16 !== "" && node.officer.id < minAllowedUtf16) {
+            continue;
+          }
         }
       }
 
@@ -784,8 +1088,26 @@ export function optimizeCrew(input: {
       if (topResults.length === top) {
         const bridgeMax = maxTopAvailableScore(bridgeReduced, i, remBridge, true);
         if (bridgeMax === null) break;
-        if (baseScore + currentSynergyScore + bridgeMax + belowMaxBound + synBound + facBound < cutoffScore) {
+        const upper = baseScore + currentSynergyScore + bridgeMax + belowMaxBound + synBound + facBound;
+        if (upper < cutoffScore) {
           break;
+        }
+        if (upper === cutoffScore) {
+          const optKey = optimisticTieBreakerKey(
+            captainIdx,
+            pickedBridge,
+            pickedBelow,
+            i,
+            remBridge,
+            0,
+            required.below_deck,
+          );
+          if (optKey === null || optKey.localeCompare(cutoffTieBreakerKey) > 0) {
+            break;
+          }
+          if (minAllowedUtf16 !== "" && node.officer.id < minAllowedUtf16) {
+            continue;
+          }
         }
       }
 
@@ -835,6 +1157,20 @@ export function optimizeCrew(input: {
             factionUpperBound(capFaction);
           if (upper < cutoffScore) {
             pruned = true;
+          } else if (upper === cutoffScore) {
+            const capIdx = captainNode ? captainNode.index : -1;
+            const optKey = optimisticTieBreakerKey(
+              capIdx,
+              [],
+              [],
+              0,
+              required.bridge,
+              0,
+              required.below_deck,
+            );
+            if (optKey === null || optKey.localeCompare(cutoffTieBreakerKey) > 0) {
+              pruned = true;
+            }
           }
         }
       }
