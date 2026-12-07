@@ -23,7 +23,8 @@ export function validateDiscordCdnUrl(rawUrl: string): URL {
   if (parsed.username || parsed.password) {
     throw new Error("attachment.url must not include credentials");
   }
-  if (parsed.port) {
+  const authorityMatch = rawUrl.match(/^https:\/\/([^/?#]+)(?:[/?#]|$)/i);
+  if (authorityMatch?.[1]?.includes(":")) {
     throw new Error("attachment.url must not include a port");
   }
 

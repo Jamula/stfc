@@ -8,6 +8,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
+import { GameStateManifestEntrySchema } from "../src/discord/schemas.ts";
 import {
   isAutomationStateCommitPublished,
   reconcileAutomationStateAfterPushFailure,
@@ -698,6 +699,13 @@ async function readDailyManifest(
   if (!Array.isArray(obj["files"])) {
     throw new Error("daily manifest is malformed: expected a files array");
   }
+  const version = obj["version"];
+  if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
+    throw new Error("daily manifest is malformed: invalid version");
+  }
+  if (version !== undefined && version !== 1) {
+    throw new Error(`daily manifest version ${String(version)} is unsupported; supported version is 1`);
+  }
   const files = obj["files"] as unknown[];
   if (
     files.some(
@@ -712,14 +720,15 @@ async function readDailyManifest(
   ) {
     throw new Error("daily manifest is malformed: invalid file entry");
   }
+  if (
+    files.some((file) => {
+      const result = GameStateManifestEntrySchema.safeParse(file);
+      return !result.success;
+    })
+  ) {
+    throw new Error("daily manifest is malformed: invalid file entry");
+  }
   const typedFiles = files as PersistedDailyManifestEntry[];
-  const version = obj["version"];
-  if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
-    throw new Error("daily manifest is malformed: invalid version");
-  }
-  if (version !== undefined && version !== 1) {
-    throw new Error(`daily manifest version ${String(version)} is unsupported; supported version is 1`);
-  }
   if (obj["bucket"] !== undefined && typeof obj["bucket"] !== "string") {
     throw new Error("daily manifest is malformed: invalid bucket");
   }
@@ -750,6 +759,9 @@ export async function updateDailyManifestAtomic({
   writeFileImpl?: WriteFileLike;
   renameImpl?: RenameLike;
 }): Promise<DailyManifest> {
+  if (!GameStateManifestEntrySchema.safeParse(entry).success) {
+    throw new Error("daily manifest is malformed: invalid file entry");
+  }
   const doc = await readDailyManifest(manifestPath, readFileImpl, entry.r2_bucket);
   doc.files.push(entry);
   await writeDailyJsonAtomic(manifestPath, doc, writeFileImpl, renameImpl);
