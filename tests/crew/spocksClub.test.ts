@@ -207,6 +207,7 @@ describe("spocksClub — JSON roster import/export compatibility (#472)", () => 
         { name: "TPRING", owned: true, level: 30, rank: 5 },
         { name: "BYR CHKELRER", owned: true, level: 10, rank: 2 },
         { name: "MIRROR PICARD", owned: true, level: 5, rank: 1 },
+        { name: "UNRELEASED QUANTUM ADMIRAL", owned: true, level: 10, rank: 1 },
       ],
     });
 
@@ -222,14 +223,151 @@ describe("spocksClub — JSON roster import/export compatibility (#472)", () => 
       [
         { id: "barot", owned: true, level: 30, rank: 5, promotions: 4 },
         { id: "byr-chkelrer", owned: true, level: 10, rank: 2, promotions: 1 },
+        { id: "keenser", owned: true, level: 20, rank: 4, promotions: 3 },
         { id: "khan", owned: true, level: 20, rank: 4, promotions: 3 },
         { id: "kirk", owned: true, level: 15, rank: 3, promotions: 2 },
+        { id: "mirror-picard", owned: true, level: 5, rank: 1, promotions: 0 },
         { id: "moreau", owned: true, level: 15, rank: 3, promotions: 2 },
         { id: "pike", owned: true, level: 15, rank: 3, promotions: 2 },
         { id: "stonn", owned: true, level: 30, rank: 5, promotions: 4 },
         { id: "t-pring", owned: true, level: 30, rank: 5, promotions: 4 },
       ],
     );
-    assert.deepEqual(imported.unmatchedOfficers, ["KEENSER", "MIRROR PICARD"]);
+    assert.deepEqual(imported.unmatchedOfficers, ["UNRELEASED QUANTUM ADMIRAL"]);
+  });
+
+  it("supports object-map officers, nested data/roster wrappers, aliases, and tier-to-rank normalization", async () => {
+    const db = await loadOfficerDatabase();
+    const fixedNow = new Date("2026-12-06T00:00:00.000Z");
+
+    const mapPayload = JSON.stringify({
+      officers: {
+        "snw-pike": { owned: true, level: 30, tier: 5 },
+        "jlp": { displayName: "JLP", level: 25, tier: 4 },
+        "5-of-11": { display_name: "5 of 11", unlocked: true, level: 20, tier: 3 },
+        "belanna": { name: "B’Élanna Torres", owned: true, level: 15, promotions: 2 },
+        "unknown-hero": { name: "Unknown Future Hero", owned: true, level: 10, tier: 2 },
+      },
+    });
+
+    const fromMap = importSpocksClubRoster({
+      rawJson: mapPayload,
+      account: "sync",
+      database: db,
+      now: fixedNow,
+    });
+
+    assert.equal(fromMap.importedCount, 4);
+    assert.deepEqual(fromMap.unmatchedOfficers, ["Unknown Future Hero"]);
+    assert.deepEqual(fromMap.roster.officers, [
+      { id: "belanna-torres", owned: true, level: 15, rank: 3, promotions: 2 },
+      { id: "five-of-eleven", owned: true, level: 20, rank: 3, promotions: 2 },
+      { id: "picard", owned: true, level: 25, rank: 4, promotions: 3 },
+      { id: "snw-pike", owned: true, level: 30, rank: 5, promotions: 4 },
+    ]);
+
+    const wrapped = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        data: {
+          officers: [
+            { officer_id: "ent-e-data", owned: true, level: 30, tier: 5 },
+            { name: "7 of 9", level: 25, tier: 4 },
+          ],
+        },
+      }),
+      account: "wrapped",
+      database: db,
+      now: fixedNow,
+    });
+    assert.deepEqual(
+      wrapped.roster.officers.map((o) => o.id),
+      ["ent-e-data", "seven-of-nine"],
+    );
+  });
+
+  it("ignores invalid passthrough officers field when roster or data.officers validates, and prioritizes map keys over display names", async () => {
+    const db = await loadOfficerDatabase();
+    const fixedNow = new Date("2026-12-06T00:00:00.000Z");
+
+    const nullOfficersWithRoster = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: null,
+        roster: [{ id: "spock", owned: true, level: 20, rank: 3 }],
+      }),
+      account: "fallback-roster",
+      database: db,
+      now: fixedNow,
+    });
+    assert.deepEqual(nullOfficersWithRoster.roster.officers, [
+      { id: "spock", owned: true, level: 20, rank: 3, promotions: 2 },
+    ]);
+
+    const invalidOfficersWithData = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: "not-a-collection",
+        data: { officers: [{ id: "kirk", owned: true, level: 30, tier: 4 }] },
+      }),
+      account: "fallback-data",
+      database: db,
+      now: fixedNow,
+    });
+    assert.deepEqual(invalidOfficersWithData.roster.officers, [
+      { id: "kirk", owned: true, level: 30, rank: 4, promotions: 3 },
+    ]);
+
+    const mapKeyPrecedence = importSpocksClubRoster({
+      rawJson: JSON.stringify({
+        officers: {
+          "snw-spock": { name: "Spock", owned: true, level: 20, rank: 3 },
+          "12345": { name: "Spock", owned: true, level: 15, rank: 2 },
+        },
+      }),
+      account: "variant-map",
+      database: db,
+      now: fixedNow,
+    });
+    assert.equal(mapKeyPrecedence.unmatchedOfficers.length, 0);
+    assert.deepEqual(mapKeyPrecedence.roster.officers, [
+      { id: "snw-spock", owned: true, level: 20, rank: 3, promotions: 2 },
+      { id: "spock", owned: true, level: 15, rank: 2, promotions: 1 },
+    ]);
+  });
+
+  it("round-trips a 220+ officer spocks.club export cleanly across the full dataset", async () => {
+    const db = await loadOfficerDatabase();
+    const fixedNow = new Date("2026-12-06T00:00:00.000Z");
+    assert.ok(db.officers.length >= 250);
+
+    const originalRoster = {
+      account: "large",
+      last_updated: fixedNow.toISOString(),
+      officers: db.officers.slice(0, 225).map((officer, index) =>
+        index % 10 === 0
+          ? { id: officer.id, owned: false as const }
+          : {
+              id: officer.id,
+              owned: true as const,
+              level: 1 + (index % 30),
+              rank: 1 + (index % 5),
+              promotions: index % 5,
+            },
+      ),
+    };
+
+    const exported = exportSpocksClubRoster({ roster: originalRoster, database: db, now: fixedNow });
+    assert.equal(exported.officers.length, 225);
+
+    const reimported = importSpocksClubRoster({
+      rawJson: JSON.stringify(exported),
+      account: "large",
+      database: db,
+      now: fixedNow,
+    });
+    assert.equal(reimported.unmatchedOfficers.length, 0);
+    assert.equal(reimported.importedCount, 225);
+    assert.deepEqual(
+      reimported.roster.officers,
+      [...originalRoster.officers].sort((a, b) => a.id.localeCompare(b.id)),
+    );
   });
 });

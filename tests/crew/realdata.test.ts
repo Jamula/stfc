@@ -16,11 +16,45 @@ describe("crew real data validation", () => {
     const tasks = await loadTaskDefinitions(path.join(process.cwd(), "data/crew/tasks"));
     const demoRoster = await loadRoster(path.join(process.cwd(), "data/crew/roster/demo.yaml"));
 
-    assert.ok(officerDb.officers.length >= 30);
+    assert.ok(officerDb.officers.length >= 250, `expected >= 250 officers, got ${officerDb.officers.length}`);
     assert.ok(tasks.length >= 4);
     assert.equal(demoRoster.account, "demo");
     assert.ok(officerDb.byId.has("kirk"));
     assert.ok(officerDb.byId.has("spock"));
+
+    // Verify major STFC arc coverage, faction diversity, below-deck slots, and #402 provenance.
+    const arcs = new Set(officerDb.officers.map((o) => o.arc).filter(Boolean));
+    for (const requiredArc of [
+      "tos",
+      "kelvin",
+      "tng",
+      "ds9",
+      "voyager",
+      "enterprise",
+      "discovery",
+      "snw",
+      "lower_decks",
+      "wrath_of_khan",
+      "mirror_universe",
+      "borg",
+      "picard",
+      "syndicate",
+    ]) {
+      assert.ok(arcs.has(requiredArc), `expected officer dataset to cover arc '${requiredArc}'`);
+    }
+
+    const factions = new Set(officerDb.officers.map((o) => o.faction));
+    assert.equal(factions.size, 6, "all 6 closed factions must be represented");
+
+    const withBelowDeck = officerDb.officers.filter((o) => o.below_deck_ability !== undefined);
+    assert.ok(withBelowDeck.length >= 50, `expected >= 50 below-deck abilities, got ${withBelowDeck.length}`);
+
+    for (const officer of officerDb.officers) {
+      assert.equal(officer.max_rank, 5, `${officer.id} max_rank`);
+      assert.equal(officer.max_tier, 5, `${officer.id} max_tier`);
+      assert.ok(officer.rarity, `${officer.id} rarity`);
+      assert.match(officer.source, /non-affiliated; no third-party text copied/i);
+    }
 
     const known = validateRosterOfficerIds(demoRoster, officerDb);
     assert.equal(known.length, demoRoster.officers.length);
