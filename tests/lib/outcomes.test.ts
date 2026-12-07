@@ -73,6 +73,10 @@ describe("classifyGiftSkip", () => {
   it("isClaimable=false → UNKNOWN_RESULT", () => {
     assert.equal(classifyGiftSkip({ isClaimable: false }), Outcomes.UNKNOWN_RESULT);
   });
+  it("numeric isClaimable=0 on camelCase or snake_case → UNKNOWN_RESULT", () => {
+    assert.equal(classifyGiftSkip({ isClaimable: 0 }), Outcomes.UNKNOWN_RESULT);
+    assert.equal(classifyGiftSkip({ is_claimable: 0 }), Outcomes.UNKNOWN_RESULT);
+  });
   it("no flags → null (claimable)", () => {
     assert.equal(classifyGiftSkip({}), null);
   });

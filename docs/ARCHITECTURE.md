@@ -282,7 +282,10 @@ summary, keeping the account degraded and the existing repeated-failure alert
 open. State is migrated from versions 1 and 2 before claims proceed. Missing
 state is initialized; unreadable or unwritable state is surfaced as an
 infrastructure error and prevents gift claim POSTs rather than risking
-untracked retries. Claim POSTs are never replayed within one run.
+untracked retries. Omitted gifts retain their streak and cooldown state rather
+than treating omission as recovery. Claimability is explicit for both boolean
+and 0/1 API flags: `false`/`0` is never sent as a claim POST. Claim POSTs are
+never replayed within one run.
 
 ### 3.2 Discord Monitor — `src/discord/`
 

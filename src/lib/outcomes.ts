@@ -107,6 +107,7 @@ export interface GiftLike {
 }
 
 const truthy = (v: unknown): boolean => (typeof v === "number" ? v !== 0 : v === true);
+const falsy = (v: unknown): boolean => (typeof v === "number" ? v === 0 : v === false);
 
 export function classifyGiftSkip(gift: GiftLike): Outcome | null {
   if (truthy(gift.isClaimed) || truthy(gift.is_claimed)) return Outcomes.ALREADY_CLAIMED;
@@ -115,6 +116,6 @@ export function classifyGiftSkip(gift: GiftLike): Outcome | null {
   if (truthy(gift.isAtMax) || truthy(gift.is_at_max)) return Outcomes.AT_MAX;
   const title = gift.title ?? gift.name ?? "";
   if (/^\s*cannot collect more\b/i.test(title)) return Outcomes.AT_MAX;
-  if (gift.isClaimable === false || gift.is_claimable === false) return Outcomes.UNKNOWN_RESULT;
+  if (falsy(gift.isClaimable) || falsy(gift.is_claimable)) return Outcomes.UNKNOWN_RESULT;
   return null; // null = the gift is claimable; orchestrator should attempt claim
 }

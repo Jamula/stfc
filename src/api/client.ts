@@ -293,8 +293,12 @@ async function parseAndValidate<T>(
   }
 
   if (status >= 500 && status <= 599) {
+    const body = await readResponseTextLimited(res, 500);
+    const bodyDetail = body.trim().length > 0
+      ? `: ${truncate(redactResponseBody(body), 500)}`
+      : "";
     throw new TransientError(
-      redactString(`Server error ${status} on ${method} ${path}`),
+      redactString(`Server error ${status} on ${method} ${path}${bodyDetail}`),
       status,
     );
   }
@@ -360,6 +364,57 @@ async function safeReadText(res: Response): Promise<string> {
   } catch {
     return "(could not read body)";
   }
+}
+
+async function readResponseTextLimited(res: Response, maxChars: number): Promise<string> {
+  if (!res.body) return safeReadText(res);
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (text.length < maxChars) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += decoder.decode(value, { stream: true });
+    }
+  } catch {
+    return "(could not read body)";
+  } finally {
+    try {
+      await reader.cancel();
+    } catch {
+      // The response can already be closed after decoding enough text.
+    }
+  }
+  return text.slice(0, maxChars);
+}
+
+function redactResponseBody(body: string): string {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    return JSON.stringify(redactResponseJson(parsed));
+  } catch {
+    return redactString(body);
+  }
+}
+
+function redactResponseJson(value: unknown): unknown {
+  if (value == null) return value;
+  if (typeof value === "string") return redactString(value);
+  if (Array.isArray(value)) return value.map(redactResponseJson);
+  if (typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
+      if (/^(authorization|auth|token|cookie|secret|api[-_]key|password|credential|bearer|player|account|identity|email)$/i.test(key)) {
+        out[key] = "[REDACTED]";
+      } else {
+        out[key] = redactResponseJson(child);
+      }
+    }
+    return out;
+  }
+  return value;
 }
 
 function truncate(s: string, max: number): string {

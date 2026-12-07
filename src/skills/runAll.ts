@@ -767,7 +767,7 @@ async function updateDegradedGiftState(
     }
 
     for (const [giftKey, prior] of Object.entries(previous)) {
-      if (prior.nextAttemptAt !== undefined && !observedGiftKeys.has(giftKey)) {
+      if (!observedGiftKeys.has(giftKey)) {
         current[giftKey] = prior;
       }
     }
