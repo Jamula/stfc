@@ -769,6 +769,13 @@ describe("workflow consolidation", () => {
       steps.some((step) => step.run?.includes("node scripts/check-artifact-hygiene.ts")),
       "the PR workflow must run the artifact scanner",
     );
+    assert.ok(
+      steps.some((step) =>
+        step.name === "Audit public branch and tag refs" &&
+        step.run?.includes("node scripts/check-personal-data.ts --fail-on-agent-history")
+      ),
+      "the PR workflow must fail closed on public refs carrying agent-history state",
+    );
   });
 
   it("runs artifact hygiene inside the required test gate", () => {

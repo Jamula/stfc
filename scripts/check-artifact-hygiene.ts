@@ -58,6 +58,9 @@ const WATCHED_ROOT_FILES = new Set([
 
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;
 
+const FORBIDDEN_AGENT_HISTORY_PATH =
+  /(?:^|\/)\.squad\/agents\/[^/]+\/history\.md$/i;
+
 const PATTERNS: readonly SecretPattern[] = [
   {
     name: "JWT",
@@ -168,6 +171,16 @@ function scanFile(filePath: string, { staged = false }: { staged?: boolean } = {
   const normalizedPath = filePath.replace(/\\/g, "/");
   const lines = content.split("\n");
   const found: HygieneViolation[] = [];
+
+  if (FORBIDDEN_AGENT_HISTORY_PATH.test(normalizedPath)) {
+    found.push({
+      file: filePath,
+      line: 1,
+      pattern: "PERSONAL_AGENT_HISTORY",
+      description:
+        "Agent-history files are private session state and must not be tracked in public-facing repository refs",
+    });
+  }
 
   for (const pattern of PATTERNS) {
     if (pattern.appliesTo && !pattern.appliesTo.some((p) => normalizedPath.startsWith(p))) {

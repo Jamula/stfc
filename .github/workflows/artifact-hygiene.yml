@@ -56,6 +56,13 @@ jobs:
         with:
           node-version-file: .nvmrc
 
+      - name: Audit public branch and tag refs
+        run: |
+          git fetch --prune --tags --force origin \
+            '+refs/heads/*:refs/remotes/origin/*' \
+            '+refs/tags/*:refs/tags/*'
+          node scripts/check-personal-data.ts --fail-on-agent-history
+
       # Collect the files changed in this PR that fall within watched paths.
       # The three-dot diff gives us only changes introduced by the PR branch,
       # not additional commits made on the base branch after the branch point.
@@ -113,7 +120,7 @@ jobs:
               '',
               'This PR was **blocked by the artifact hygiene scanner**.',
               'One or more changed files contain patterns that match real tokens, API keys,',
-              'bearer credentials, or STFC account data.',
+              'bearer credentials, STFC account data, or private agent-history paths.',
               '',
               '### Why this matters',
               'Committed specs, plans, and tasks are indexed by search engines and AI systems.',
