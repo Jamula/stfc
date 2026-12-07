@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  buildRosterSyncPrArgs,
+  createRosterSyncBranch,
+  createSafeRosterSyncTimestamp,
+  renderRosterSyncPrBody,
+} from "../../src/crew/rosterSync.ts";
+
+describe("roster sync PR automation", () => {
+  it("creates a safe branch and timestamp", () => {
+    const now = new Date("2026-12-06T20:38:36.045Z");
+    assert.equal(createSafeRosterSyncTimestamp(now), "2026-12-06T20-38-36Z");
+    assert.equal(
+      createRosterSyncBranch("main", now),
+      "roster-sync/main-2026-12-06T20-38-36Z",
+    );
+  });
+
+  it("renders the exact draft PR title inputs and never requests ready or merge", () => {
+    const request = buildRosterSyncPrArgs({
+      account: "main",
+      branch: "roster-sync/main-2026-12-06T20-38-36Z",
+      title: "Roster sync (main): 1 changes from 1 screenshots",
+      body: "Human review required.",
+    });
+    assert.deepEqual(request.command, "gh");
+    assert.ok(request.args.includes("--draft"));
+    assert.ok(request.args.includes("main"));
+    assert.doesNotMatch(request.args.join(" "), /--ready|--merge|merge-pull-request/i);
+  });
+
+  it("PR body includes diff, confidence, stable R2 refs, and no Discord CDN URL", () => {
+    const body = renderRosterSyncPrBody({
+      account: "main",
+      diff: {
+        changes: [
+          {
+            officer_id: "kirk",
+            change: "changed",
+            before: { id: "kirk", owned: true, level: 40, rank: 3, promotions: 2 },
+            after: { id: "kirk", owned: true, level: 45, rank: 4, promotions: 3 },
+            deltas: { level_delta: 5, rank_delta: 1, promotions_delta: 1 },
+          },
+        ],
+      },
+      screenshotCount: 1,
+      captureRefs: [{
+        captureId: "capture-001",
+        stableRef: "r2:stfc-captures/game-state/2026-12-06/capture-001.png",
+      }],
+      lowConfidenceFields: [{
+        captureRef: "capture-001",
+        officerName: "Kirk",
+        officerId: "kirk",
+        field: "level",
+        confidence: 0.4,
+      }],
+      unmatchedNames: ["Unknown Officer"],
+    });
+    assert.match(body, /Kirk/);
+    assert.match(body, /r2:stfc-captures\/game-state/);
+    assert.match(body, /draft-only/);
+    assert.doesNotMatch(body, /cdn\.discordapp\.com|discord\.com\/api\/webhooks/i);
+  });
+});

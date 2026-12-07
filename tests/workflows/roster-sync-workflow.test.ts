@@ -1,0 +1,34 @@
+import assert from "node:assert/strict";
+import { readFileSync, existsSync } from "node:fs";
+import { describe, it } from "node:test";
+import { parse } from "yaml";
+
+describe("roster-sync workflow guardrails", () => {
+  it("is manual-only, fail-closed, draft-only, and pins actions", () => {
+    const file = ".github/workflows/roster-sync.yml";
+    assert.equal(existsSync(file), true);
+    const source = readFileSync(file, "utf8");
+    const workflow = parse(source) as {
+      on: Record<string, unknown>;
+      jobs: Record<string, { steps: Array<{ uses?: string; run?: string }> }>;
+    };
+
+    assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
+    assert.doesNotMatch(source, /schedule\s*:|pull_request\s*:|push\s*:/);
+    assert.match(source, /ROSTER_SYNC_POC_APPROVED/);
+    assert.match(source, /ROSTER_SYNC_R2_AUTHORIZED/);
+    assert.match(source, /ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED/);
+    assert.match(source, /--open-pr/);
+    assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
+    assert.doesNotMatch(source, /cdn\.discordapp\.com/i);
+
+    const uses = Object.values(workflow.jobs)
+      .flatMap((job) => job.steps)
+      .map((step) => step.uses)
+      .filter((value): value is string => Boolean(value));
+    assert.ok(uses.length >= 2);
+    for (const action of uses) {
+      assert.match(action, /^[^@]+@[a-f0-9]{40}\b/, `${action} must be SHA-pinned`);
+    }
+  });
+});

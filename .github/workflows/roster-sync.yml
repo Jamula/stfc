@@ -1,0 +1,94 @@
+name: Roster sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      account:
+        description: "Roster account filename (for example main)"
+        required: true
+        type: string
+      mode:
+        description: "Observed-field merge mode"
+        required: true
+        type: choice
+        options:
+          - diff
+          - overwrite
+        default: diff
+      open_pr:
+        description: "Open a draft PR after a change is written"
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+  pull-requests: write
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+concurrency:
+  group: stfc-gift-redeemer
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Verify approved OCR and R2 gates
+        env:
+          ROSTER_SYNC_POC_APPROVED: ${{ vars.ROSTER_SYNC_POC_APPROVED }}
+          ROSTER_SYNC_R2_AUTHORIZED: ${{ vars.ROSTER_SYNC_R2_AUTHORIZED }}
+          ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED: ${{ vars.ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED }}
+        run: |
+          set -euo pipefail
+          if [[ "$ROSTER_SYNC_POC_APPROVED" != "true" ||
+                "$ROSTER_SYNC_R2_AUTHORIZED" != "true" ||
+                "$ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED" != "true" ]]; then
+            echo "::error::Roster sync is fail-closed: POC, R2 authorization, and capture-selection gates must all be approved."
+            exit 1
+          fi
+
+      - name: Restore capture metadata from automation-state
+        run: |
+          set -euo pipefail
+          RESTORE_DIR="$RUNNER_TEMP/automation-state-restore"
+          rm -rf "$RESTORE_DIR"
+          git worktree prune
+          if git ls-remote --exit-code --heads origin automation-state >/dev/null; then
+            git fetch --depth=1 --no-tags origin \
+              refs/heads/automation-state:refs/remotes/origin/automation-state
+            git worktree add --detach "$RESTORE_DIR" origin/automation-state
+            echo "METADATA_DIR=$RESTORE_DIR/data/discord/game-state" >> "$GITHUB_ENV"
+          else
+            echo "::error::automation-state is required for roster capture metadata."
+            exit 1
+          fi
+
+      - run: npm ci
+
+      - name: Sync approved R2 captures and optionally open a draft PR
+        env:
+          STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
+          STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
+          STFC_R2_SECRET_ACCESS_KEY: ${{ secrets.STFC_R2_SECRET_ACCESS_KEY }}
+          STFC_R2_BUCKET: ${{ vars.STFC_R2_BUCKET }}
+        run: |
+          set -euo pipefail
+          npm run skill:roster-sync -- \
+            --account "${{ inputs.account }}" \
+            --mode "${{ inputs.mode }}" \
+            --metadata-dir "$METADATA_DIR" \
+            --open-pr ${{ inputs.open_pr }}
