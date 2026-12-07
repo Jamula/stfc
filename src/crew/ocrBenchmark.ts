@@ -763,7 +763,7 @@ export function scoreScreenshotSample(args: {
           officerId: expected.officerId,
           field: "owned",
           expected: false,
-          actual: actual.owned,
+          actual: actual.owned ?? null,
         });
       }
       continue;
