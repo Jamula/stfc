@@ -7,7 +7,6 @@ import {
   createAuthorizedR2CaptureSource,
   loadR2CaptureManifest,
   R2CaptureAccessError,
-  R2CaptureError,
   validateR2ObjectKey,
 } from "../../src/crew/r2Capture.ts";
 
@@ -55,7 +54,9 @@ describe("crew R2 image input", () => {
   });
 
   it("uses an injected authorized fetch and verifies an optional SHA-256", async () => {
-    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+    const bytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+    ]);
     const { createHash } = await import("node:crypto");
     const checksum = createHash("sha256").update(bytes).digest("hex");
     const source = createAuthorizedR2CaptureSource({
@@ -87,6 +88,33 @@ describe("crew R2 image input", () => {
         checksum_sha256: checksum,
       }, output);
       assert.deepEqual(await fs.readFile(output), bytes);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects network bytes that do not match the declared image type", async () => {
+    const source = createAuthorizedR2CaptureSource({
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      accessKeyId: "test-access-key",
+      secretAccessKey: "test-secret-key",
+      bucket: "stfc-captures",
+      fetchImpl: async () => new Response("not a PNG", { status: 200 }),
+    });
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-invalid-"));
+    try {
+      const output = path.join(dir, "capture.png");
+      await assert.rejects(
+        source.download({
+          capture_id: "capture-001",
+          object_key: "game-state/capture-001.png",
+          bucket: "stfc-captures",
+          mime_type: "image/png",
+          created_at: "2026-12-06T20:00:00Z",
+        }, output),
+        /does not match image\/png/,
+      );
+      await assert.rejects(fs.access(output), /ENOENT/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

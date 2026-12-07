@@ -147,7 +147,10 @@ describe("crew OCR extraction", () => {
         screenshotPaths: [png],
         database,
         extractor: {
-          async extract() {
+          async extract(input) {
+            await fs.writeFile(png, Buffer.from("changed-after-read"));
+            assert.notEqual(input.filePath, png);
+            assert.deepEqual(input.bytes, await fs.readFile(input.filePath));
             return { text: "Spock | Level 30 | Rank 3 | Promotions 2" };
           },
         },

@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { diffRosters } from "./diff.ts";
 import type { RosterDiff } from "./diff.ts";
 import type { R2CaptureMetadata } from "./r2Capture.ts";
 
@@ -254,7 +253,7 @@ export async function createAndPushRosterSyncBranch(args: {
     // injected runners that represent a clean diff with an empty result.
   }
 
-  let changed = true;
+  let changed: boolean;
   try {
     await runner.run({
       command: "git",

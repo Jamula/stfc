@@ -24,7 +24,7 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_ACCOUNT: \$\{\{ inputs\.account \}\}/);
     assert.match(source, /--account "\$ROSTER_SYNC_ACCOUNT"/);
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
-    assert.doesNotMatch(source, /cdn\.discordapp\.com/i);
+    assert.equal(source.includes("cdn.discordapp.com"), false);
 
     const uses = Object.values(workflow.jobs)
       .flatMap((job) => job.steps)

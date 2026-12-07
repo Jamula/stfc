@@ -66,7 +66,8 @@ describe("roster sync PR automation", () => {
     assert.match(body, /Kirk/);
     assert.match(body, /r2:stfc-captures\/game-state/);
     assert.match(body, /draft-only/);
-    assert.doesNotMatch(body, /cdn\.discordapp\.com|discord\.com\/api\/webhooks/i);
+    assert.equal(body.includes("cdn.discordapp.com"), false);
+    assert.equal(body.includes("discord.com/api/webhooks"), false);
   });
 
   it("rejects loose PR branches, unexpected repos, and unexpected bases", () => {

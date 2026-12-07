@@ -154,6 +154,25 @@ function hmacSha256(key: Buffer | string, value: string): Buffer {
   return createHmac("sha256", key).update(value).digest();
 }
 
+function hasExpectedImageSignature(
+  mimeType: R2CaptureMetadata["mime_type"],
+  bytes: Buffer,
+): boolean {
+  if (mimeType === "image/png") {
+    return bytes.length >= 8 &&
+      bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  }
+  if (mimeType === "image/jpeg") {
+    return bytes.length >= 3 &&
+      bytes[0] === 0xff &&
+      bytes[1] === 0xd8 &&
+      bytes[2] === 0xff;
+  }
+  return bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("ascii") === "RIFF" &&
+    bytes.subarray(8, 12).toString("ascii") === "WEBP";
+}
+
 function uriEncode(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (char) =>
     `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
@@ -279,6 +298,11 @@ export function createAuthorizedR2CaptureSource(args: {
           `R2 capture '${capture.capture_id}' exceeds ${maxBytes} bytes.`,
         );
       }
+      if (!hasExpectedImageSignature(capture.mime_type, bytes)) {
+        throw new R2CaptureAccessError(
+          `R2 capture '${capture.capture_id}' does not match ${capture.mime_type}.`,
+        );
+      }
       if (capture.checksum_sha256) {
         const actual = sha256Hex(bytes);
         if (actual !== capture.checksum_sha256) {
@@ -288,7 +312,7 @@ export function createAuthorizedR2CaptureSource(args: {
         }
       }
       await fs.mkdir(path.dirname(outputPath), { recursive: true });
-      await fs.writeFile(outputPath, bytes, { mode: 0o600 });
+      await fs.writeFile(outputPath, bytes, { flag: "wx", mode: 0o600 });
     },
   };
 }

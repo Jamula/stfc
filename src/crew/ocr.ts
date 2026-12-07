@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
-import { promises as fs } from "node:fs";
+import { constants, promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { z } from "zod";
@@ -100,6 +101,66 @@ export class OcrError extends Error {
 }
 
 export class OcrModelUnavailableError extends OcrError {
+}
+
+async function readRegularScreenshot(filePath: string): Promise<Buffer> {
+  let handle;
+  try {
+    handle = await fs.open(
+      filePath,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+    );
+  } catch (err) {
+    const error = err as NodeJS.ErrnoException;
+    if (error.code === "ELOOP" || error.code === "EMLINK") {
+      throw new OcrError(`Screenshot '${filePath}' must be a regular, non-symlink file.`);
+    }
+    throw new OcrError(`Could not read screenshot '${filePath}': ${error.message}`);
+  }
+
+  try {
+    const [pathStat, openedStat] = await Promise.all([
+      fs.lstat(filePath),
+      handle.stat(),
+    ]);
+    if (
+      pathStat.isSymbolicLink() ||
+      !pathStat.isFile() ||
+      !openedStat.isFile() ||
+      pathStat.dev !== openedStat.dev ||
+      pathStat.ino !== openedStat.ino
+    ) {
+      throw new OcrError(`Screenshot '${filePath}' must be a regular, non-symlink file.`);
+    }
+    if (openedStat.size > OCR_MAX_SCREENSHOT_BYTES) {
+      throw new OcrError(
+        `Screenshot '${filePath}' exceeds ${OCR_MAX_SCREENSHOT_BYTES} bytes.`,
+      );
+    }
+    return await handle.readFile();
+  } finally {
+    await handle.close();
+  }
+}
+
+async function extractFromImageSnapshot(args: {
+  captureRef: string;
+  extension: string;
+  bytes: Buffer;
+  extractor: OcrExtractor;
+}): Promise<OcrTextResult> {
+  const directory = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-"));
+  const snapshotPath = path.join(directory, `capture${args.extension}`);
+  try {
+    await fs.writeFile(snapshotPath, args.bytes, { flag: "wx", mode: 0o600 });
+    return await args.extractor.extract({
+      captureRef: args.captureRef,
+      filePath: snapshotPath,
+      bytes: args.bytes,
+    });
+  } finally {
+    await fs.rm(directory, { recursive: true, force: true });
+  }
 }
 
 interface TesseractRunner {
@@ -367,22 +428,7 @@ export async function extractRosterObservations(args: {
     const captureRef = path.basename(filePath);
     captureRefs.push(captureRef);
 
-    let stat;
-    try {
-      stat = await fs.lstat(filePath);
-    } catch (err) {
-      throw new OcrError(`Could not read screenshot '${filePath}': ${(err as Error).message}`);
-    }
-    if (stat.isSymbolicLink() || !stat.isFile()) {
-      throw new OcrError(`Screenshot '${filePath}' must be a regular, non-symlink file.`);
-    }
-    if (stat.size > OCR_MAX_SCREENSHOT_BYTES) {
-      throw new OcrError(
-        `Screenshot '${filePath}' exceeds ${OCR_MAX_SCREENSHOT_BYTES} bytes.`,
-      );
-    }
-
-    const bytes = await fs.readFile(filePath);
+    const bytes = await readRegularScreenshot(filePath);
     const extension = path.extname(filePath).toLowerCase();
     let textResult: OcrTextResult;
     if (extension === ".json") {
@@ -410,7 +456,12 @@ export async function extractRosterObservations(args: {
         `Unsupported screenshot type '${extension}' for '${filePath}'. Use PNG, JPG, JPEG, or WEBP.`,
       );
     } else {
-      textResult = await extractor.extract({ captureRef, filePath, bytes });
+      textResult = await extractFromImageSnapshot({
+        captureRef,
+        extension,
+        bytes,
+        extractor,
+      });
     }
 
     const observationCountBeforeCapture = observations.length;
