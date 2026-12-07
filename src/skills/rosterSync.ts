@@ -1,4 +1,5 @@
 import { promises as fs } from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
 import {
   extractRosterObservations,
@@ -8,7 +9,7 @@ import {
 } from "../crew/ocr.ts";
 import { loadOfficerDatabase } from "../crew/database.ts";
 import { diffRosters } from "../crew/diff.ts";
-import { loadRoster, saveRoster } from "../crew/roster.ts";
+import { loadRoster, RosterFileError, saveRoster } from "../crew/roster.ts";
 import { exportSpocksClubRoster } from "../crew/spocksClub.ts";
 import {
   captureRefsFromMetadata,
@@ -160,44 +161,57 @@ export async function rosterSync(
     }
 
     const rosterPath = path.join(rosterDir, `${account}.yaml`);
-    const [existingRoster, database] = await Promise.all([
-      loadRoster(rosterPath),
-      loadOfficerDatabase(officerDatabasePath),
-    ]);
+    let existingRoster;
+    try {
+      existingRoster = await loadRoster(rosterPath);
+    } catch (err) {
+      if (
+        err instanceof RosterFileError &&
+        /\bENOENT\b/.test(err.message)
+      ) {
+        existingRoster = {
+          account,
+          last_updated: now().toISOString(),
+          officers: [],
+        };
+      } else {
+        throw err;
+      }
+    }
+    const database = await loadOfficerDatabase(officerDatabasePath);
 
     let screenshotPaths: string[] = [];
     let captures: R2CaptureMetadata[] = [];
     let temporaryDirectory: string | undefined;
 
-    if (screenshots) {
-      screenshotPaths = await resolveScreenshots(screenshots);
-    } else if (metadataDir) {
-      captures = await loadR2CaptureManifest({ metadataDir, account });
-      if (captures.length === 0) {
-        writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
-        return { result: { error: "no-captures" }, exitCode: 1 };
-      }
-      temporaryDirectory = await fs.mkdtemp(path.join(process.cwd(), "roster-sync-r2-"));
-      const r2Source =
-        opts.r2Source ??
-        createR2CaptureSourceFromEnv(env);
-      for (const capture of captures) {
-        const outputPath = path.join(
-          temporaryDirectory,
-          `${capture.capture_id}${captureExtension(capture)}`,
-        );
-        await r2Source.download(capture, outputPath);
-        screenshotPaths.push(outputPath);
-      }
-    }
-
-    if (screenshotPaths.length === 0) {
-      writer.error("No eligible screenshot files found.");
-      return { result: { error: "no-screenshots" }, exitCode: 1 };
-    }
-
     let extraction: OcrExtractionResult;
     try {
+      if (screenshots) {
+        screenshotPaths = await resolveScreenshots(screenshots);
+      } else if (metadataDir) {
+        captures = await loadR2CaptureManifest({ metadataDir, account });
+        if (captures.length === 0) {
+          writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
+          return { result: { error: "no-captures" }, exitCode: 1 };
+        }
+        temporaryDirectory = await fs.mkdtemp(path.join(tmpdir(), "stfc-roster-sync-r2-"));
+        const r2Source =
+          opts.r2Source ??
+          createR2CaptureSourceFromEnv(env);
+        for (const capture of captures) {
+          const outputPath = path.join(
+            temporaryDirectory,
+            `${capture.capture_id}${captureExtension(capture)}`,
+          );
+          await r2Source.download(capture, outputPath);
+          screenshotPaths.push(outputPath);
+        }
+      }
+
+      if (screenshotPaths.length === 0) {
+        writer.error("No eligible screenshot files found.");
+        return { result: { error: "no-screenshots" }, exitCode: 1 };
+      }
       extraction = await extractRosterObservations({
         screenshotPaths,
         database,

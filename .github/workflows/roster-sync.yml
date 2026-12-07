@@ -29,7 +29,7 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 concurrency:
-  group: stfc-gift-redeemer
+  group: stfc-roster-sync
   queue: max
   cancel-in-progress: false
 
@@ -41,6 +41,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
+          ref: main
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
@@ -81,6 +82,7 @@ jobs:
 
       - name: Sync approved R2 captures and optionally open a draft PR
         env:
+          ROSTER_SYNC_ACCOUNT: ${{ inputs.account }}
           STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
           STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
           STFC_R2_SECRET_ACCESS_KEY: ${{ secrets.STFC_R2_SECRET_ACCESS_KEY }}
@@ -88,7 +90,7 @@ jobs:
         run: |
           set -euo pipefail
           npm run skill:roster-sync -- \
-            --account "${{ inputs.account }}" \
+            --account "$ROSTER_SYNC_ACCOUNT" \
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \
             --open-pr ${{ inputs.open_pr }}

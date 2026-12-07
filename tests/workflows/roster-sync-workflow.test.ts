@@ -19,6 +19,10 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_R2_AUTHORIZED/);
     assert.match(source, /ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED/);
     assert.match(source, /--open-pr/);
+    assert.match(source, /group:\s+stfc-roster-sync/);
+    assert.match(source, /ref:\s+main/);
+    assert.match(source, /ROSTER_SYNC_ACCOUNT: \$\{\{ inputs\.account \}\}/);
+    assert.match(source, /--account "\$ROSTER_SYNC_ACCOUNT"/);
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
     assert.doesNotMatch(source, /cdn\.discordapp\.com/i);
 

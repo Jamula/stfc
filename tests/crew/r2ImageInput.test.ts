@@ -35,6 +35,14 @@ describe("crew R2 image input", () => {
         roster_class: false,
         classes: ["other"],
       }), "utf8");
+      await fs.writeFile(path.join(dir, "missing-account.json"), JSON.stringify({
+        capture_id: "capture-003",
+        object_key: "game-state/2026-12-06/capture-003.png",
+        bucket: "stfc-captures",
+        mime_type: "image/png",
+        created_at: "2026-12-06T20:02:00Z",
+        roster_class: true,
+      }), "utf8");
 
       const captures = await loadR2CaptureManifest({ metadataDir: dir, account: "main" });
       assert.deepEqual(captures.map((capture) => capture.capture_id), ["capture-001"]);

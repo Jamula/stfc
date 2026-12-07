@@ -84,7 +84,16 @@ export function buildRosterSyncPrArgs(args: RosterSyncPrOptions): {
   command: "gh";
   args: string[];
 } {
-  if (!/^roster-sync\/[A-Za-z0-9][A-Za-z0-9._-]{0,63}-/.test(args.branch)) {
+  if (args.repo && args.repo !== "Jamula/stfc") {
+    throw new RosterSyncError("Refusing to open a roster PR in an unexpected repository.");
+  }
+  if ((args.baseBranch ?? "main") !== "main") {
+    throw new RosterSyncError("Refusing to open a roster PR against an unexpected base.");
+  }
+  const expectedBranch =
+    `^roster-sync\/${args.account.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-` +
+    `\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z$`;
+  if (!new RegExp(expectedBranch).test(args.branch)) {
     throw new RosterSyncError("Refusing to open a roster PR from an unexpected branch.");
   }
   return {

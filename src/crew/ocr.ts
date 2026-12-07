@@ -389,6 +389,11 @@ export async function extractRosterObservations(args: {
       const jsonText = bytes.toString("utf8");
       const direct = parseJsonObservation(jsonText, captureRef, lookup);
       if (!direct) throw new OcrError(`Invalid OCR fixture JSON '${filePath}'.`);
+      if (direct.observations.length === 0) {
+        throw new OcrError(
+          `OCR produced no recognized roster officers for '${filePath}'.`,
+        );
+      }
       observations.push(...direct.observations);
       for (const name of direct.unmatchedNames) {
         if (!seenUnmatched.has(name)) {
@@ -408,12 +413,13 @@ export async function extractRosterObservations(args: {
       textResult = await extractor.extract({ captureRef, filePath, bytes });
     }
 
+    const observationCountBeforeCapture = observations.length;
     for (const line of textResult.text.split(/\r?\n/)) {
       const observation = parseTextObservation(line, captureRef, lookup);
       if (observation) observations.push(observation);
     }
 
-    if (observations.length === 0) {
+    if (observations.length === observationCountBeforeCapture) {
       throw new OcrError(`OCR produced no recognized roster officers for '${filePath}'.`);
     }
   }
@@ -486,9 +492,15 @@ export function mergeRosterWithOcr(args: {
   mode: OcrMergeMode;
   now: Date;
 }): Roster {
+  if (args.observations.length === 0) {
+    throw new OcrError("Refusing to merge an empty OCR observation batch.");
+  }
   if (args.mode === "overwrite") {
     const officers: RosterEntry[] = args.observations
-      .filter((observation) => observation.owned)
+      .filter((observation) =>
+        observation.owned &&
+        observation.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR,
+      )
       .filter((observation) =>
         observation.level !== undefined &&
         observation.rank !== undefined &&
@@ -515,7 +527,9 @@ export function mergeRosterWithOcr(args: {
   }
 
   const officersById = new Map(args.before.officers.map((entry) => [entry.id, entry]));
+  let appliedObservationCount = 0;
   for (const observation of args.observations) {
+    if (observation.confidence.name < OCR_FIELD_CONFIDENCE_FLOOR) continue;
     if (
       observation.owned &&
       (
@@ -548,6 +562,12 @@ export function mergeRosterWithOcr(args: {
         promotions,
       });
     }
+    appliedObservationCount++;
+  }
+  if (appliedObservationCount === 0) {
+    throw new OcrError(
+      "Refusing to merge OCR observations below the name confidence floor.",
+    );
   }
 
   return {

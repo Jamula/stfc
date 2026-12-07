@@ -51,7 +51,7 @@ export function validateR2ObjectKey(rawKey: string): boolean {
 }
 
 function isRosterCapture(capture: R2CaptureMetadata, account?: string): boolean {
-  if (account && capture.account && capture.account !== account) return false;
+  if (account && capture.account !== account) return false;
   return capture.roster_class === true || capture.classes?.includes("roster") === true;
 }
 

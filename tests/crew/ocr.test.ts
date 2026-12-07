@@ -168,4 +168,53 @@ describe("crew OCR extraction", () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("rejects empty and name-low-confidence observations instead of erasing a roster", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-empty-"));
+    try {
+      const empty = path.join(dir, "empty.json");
+      await fs.writeFile(empty, JSON.stringify({ officers: [] }), "utf8");
+      await assert.rejects(
+        extractRosterObservations({ screenshotPaths: [empty], database }),
+        /no recognized roster officers/,
+      );
+
+      const before: Roster = {
+        account: "main",
+        last_updated: "2026-01-01T00:00:00Z",
+        officers: [{ id: "kirk", owned: true, level: 40, rank: 3, promotions: 2 }],
+      };
+      const lowName = {
+        id: "kirk",
+        name: "Kirk",
+        owned: true,
+        level: 45,
+        rank: 4,
+        promotions: 3,
+        confidence: { name: 0.20, level: 0.95, rank: 0.95, promotions: 0.95 },
+        captureRef: "low-name.json",
+      } satisfies OcrOfficerObservation;
+      assert.throws(
+        () => mergeRosterWithOcr({
+          before,
+          observations: [lowName],
+          mode: "diff",
+          now: new Date("2026-12-06T20:00:00Z"),
+        }),
+        /confidence floor/,
+      );
+      assert.throws(
+        () => mergeRosterWithOcr({
+          before,
+          observations: [],
+          mode: "overwrite",
+          now: new Date("2026-12-06T20:00:00Z"),
+        }),
+        /empty OCR observation/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });
