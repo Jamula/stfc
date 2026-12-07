@@ -232,6 +232,20 @@ describe("crew knowledge — embedder + cache invalidation", () => {
     );
   });
 
+  it("normalizes source separators for portable cache identities", async () => {
+    const inputs = syntheticInputs();
+    inputs.knowledgeDoc.source = "docs\\stfc-game-knowledge.md";
+    inputs.officers.source = "data\\crew\\officers.json";
+    inputs.tasks[0]!.source = "data\\crew\\tasks\\synthetic.yaml";
+
+    const cache = await buildCache(inputs, {
+      embedder: createHashedEmbedder(),
+      modelId: "test-embedder-v1",
+    });
+    assert.ok(cache.chunks.every((chunk) => !chunk.source.includes("\\")));
+    assert.equal(cache.chunks[0]!.source, "docs/stfc-game-knowledge.md");
+  });
+
   it("rebuildCommand writes a fresh cache and skips when up-to-date", async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stfc-knowledge-"));
     try {

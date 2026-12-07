@@ -69,6 +69,10 @@ export interface KnowledgeBuildInputs {
   tasks: SourceFile[];
 }
 
+function portableSource(source: string): string {
+  return source.replace(/\\/g, "/");
+}
+
 // ── Chunking ───────────────────────────────────────────────────────────────
 
 /** Chunk the main markdown knowledge doc by `##` heading, splitting oversized
@@ -259,10 +263,10 @@ export function chunkTask(source: string, content: string): KnowledgeChunk[] {
 
 export function buildChunks(inputs: KnowledgeBuildInputs): KnowledgeChunk[] {
   const chunks: KnowledgeChunk[] = [];
-  chunks.push(...chunkMarkdown(inputs.knowledgeDoc.source, inputs.knowledgeDoc.content));
-  chunks.push(...chunkOfficers(inputs.officers.source, inputs.officers.content));
+  chunks.push(...chunkMarkdown(portableSource(inputs.knowledgeDoc.source), inputs.knowledgeDoc.content));
+  chunks.push(...chunkOfficers(portableSource(inputs.officers.source), inputs.officers.content));
   for (const task of inputs.tasks) {
-    chunks.push(...chunkTask(task.source, task.content));
+    chunks.push(...chunkTask(portableSource(task.source), task.content));
   }
   return chunks;
 }
@@ -275,14 +279,16 @@ export function hashSources(inputs: KnowledgeBuildInputs, modelId: string): stri
   const hash = createHash("sha256");
   hash.update(`model:${modelId}\n`);
   hash.update(`chunker:${CHUNKER_VERSION}\n`);
-  hash.update(`source:${inputs.knowledgeDoc.source}\n`);
+  hash.update(`source:${portableSource(inputs.knowledgeDoc.source)}\n`);
   hash.update(inputs.knowledgeDoc.content);
   hash.update("\n");
-  hash.update(`source:${inputs.officers.source}\n`);
+  hash.update(`source:${portableSource(inputs.officers.source)}\n`);
   hash.update(inputs.officers.content);
   hash.update("\n");
-  for (const task of inputs.tasks.slice().sort((a, b) => a.source.localeCompare(b.source))) {
-    hash.update(`source:${task.source}\n`);
+  for (const task of inputs.tasks
+    .slice()
+    .sort((a, b) => portableSource(a.source).localeCompare(portableSource(b.source)))) {
+    hash.update(`source:${portableSource(task.source)}\n`);
     hash.update(task.content);
     hash.update("\n");
   }
@@ -474,14 +480,14 @@ export async function loadInputs(paths: SourcePaths = {}): Promise<KnowledgeBuil
     .sort();
   const tasks = await Promise.all(
     taskFiles.map(async (file) => ({
-      source: path.join(tasksDir, file),
+      source: portableSource(path.join(tasksDir, file)),
       content: await fs.readFile(path.join(tasksDir, file), "utf8"),
     })),
   );
 
   return {
-    knowledgeDoc: { source: knowledgeDocPath, content: knowledgeDoc },
-    officers: { source: officersPath, content: officers },
+    knowledgeDoc: { source: portableSource(knowledgeDocPath), content: knowledgeDoc },
+    officers: { source: portableSource(officersPath), content: officers },
     tasks,
   };
 }
