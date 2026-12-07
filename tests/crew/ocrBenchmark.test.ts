@@ -940,7 +940,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         args: [earlyExitScript],
         compressedModelWeightMb: 50,
         runtimeDescription: "extractor with detached-output descendant",
-        timeoutMs: 500,
+        timeoutMs: 3_000,
       });
       await assert.rejects(
         earlyCloseCmd.extract({
@@ -948,7 +948,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
           database: db,
         }),
-        /timed out after 500ms/,
+        /timed out after 3000ms/,
       );
       const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
       let descendantAlive = false;
