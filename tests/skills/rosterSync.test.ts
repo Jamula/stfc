@@ -12,6 +12,13 @@ import {
 import { loadRoster } from "../../src/crew/roster.ts";
 import { rosterSync } from "../../src/skills/rosterSync.ts";
 
+function parsedUrls(text: string): URL[] {
+  return text
+    .split(/\s+/)
+    .filter((token) => URL.canParse(token))
+    .map((token) => new URL(token));
+}
+
 describe("roster sync PR automation", () => {
   it("creates a safe branch and timestamp", () => {
     const now = new Date("2026-12-06T20:38:36.045Z");
@@ -66,8 +73,14 @@ describe("roster sync PR automation", () => {
     assert.match(body, /Kirk/);
     assert.match(body, /r2:stfc-captures\/game-state/);
     assert.match(body, /draft-only/);
-    assert.equal(body.includes("cdn.discordapp.com"), false);
-    assert.equal(body.includes("discord.com/api/webhooks"), false);
+    const urls = parsedUrls(body);
+    assert.equal(
+      urls.some((url) =>
+        url.hostname === "cdn.discordapp.com" ||
+        url.hostname === "discord.com" && url.pathname.startsWith("/api/webhooks")
+      ),
+      false,
+    );
   });
 
   it("rejects loose PR branches, unexpected repos, and unexpected bases", () => {

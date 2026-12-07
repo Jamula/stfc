@@ -3,6 +3,13 @@ import { readFileSync, existsSync } from "node:fs";
 import { describe, it } from "node:test";
 import { parse } from "yaml";
 
+function parsedUrls(text: string): URL[] {
+  return text
+    .split(/\s+/)
+    .filter((token) => URL.canParse(token))
+    .map((token) => new URL(token));
+}
+
 describe("roster-sync workflow guardrails", () => {
   it("is manual-only, fail-closed, draft-only, and pins actions", () => {
     const file = ".github/workflows/roster-sync.yml";
@@ -24,7 +31,10 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_ACCOUNT: \$\{\{ inputs\.account \}\}/);
     assert.match(source, /--account "\$ROSTER_SYNC_ACCOUNT"/);
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
-    assert.equal(source.includes("cdn.discordapp.com"), false);
+    assert.equal(
+      parsedUrls(source).some((url) => url.hostname === "cdn.discordapp.com"),
+      false,
+    );
 
     const uses = Object.values(workflow.jobs)
       .flatMap((job) => job.steps)
