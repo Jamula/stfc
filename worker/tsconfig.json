@@ -7,6 +7,7 @@
     "strict": true,
     "moduleResolution": "bundler",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     // @cloudflare/workers-types and @types/node (pulled in by vitest) both
     // declare the same Web platform globals (URL, Headers, fetch, etc.).
     // skipLibCheck suppresses the duplicate-identifier noise from node_modules

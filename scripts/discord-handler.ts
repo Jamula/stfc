@@ -38,8 +38,8 @@ export interface DiscordClientPayload extends ValidatedDiscordPayload {
   jumplink?: string;
   uploader?: string;
   uploader_handle?: string;
-  member?: string;
   member_handle?: string;
+  member?: string;
   note?: string;
   attachment?: DiscordAttachment;
 }
@@ -131,6 +131,7 @@ export type ReconcileAutomationStateLike = (args: {
   ref: string;
   relativePaths: string[];
 }) => Promise<string>;
+export type RunArtifactHygieneLike = () => Promise<void>;
 
 export interface HandleGameStateOptions {
   payload: DiscordClientPayload;
@@ -147,6 +148,7 @@ export interface HandleGameStateOptions {
   rmImpl?: RmLike;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }
 
 export interface ResolveResponseTextOptions {
@@ -167,6 +169,7 @@ export interface ResolveResponseTextOptions {
   fetchImpl?: DiscordFetchImpl;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }
 
 export interface RunCliOptions {
@@ -181,6 +184,7 @@ export interface RunCliOptions {
   rmImpl?: RmLike;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
   stdout?: { write: (chunk: string) => unknown };
   stderr?: { write: (chunk: string) => unknown };
 }
@@ -207,7 +211,6 @@ class R2VerificationFailureError extends Error {
   readonly preserveObject: boolean;
   readonly recoveryLocation: string | undefined;
   readonly cleanupOutcome: string | undefined;
-
   constructor(message: string, options?: {
     preserveObject?: boolean;
     recoveryLocation?: string;
@@ -1119,6 +1122,7 @@ export async function persistPreservedR2Reservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   indexPath: string;
   r2Bucket: string;
@@ -1140,6 +1144,7 @@ export async function persistPreservedR2Reservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   const hasHead = await prepareReservationWorktree(runGit, ref);
   if (hasHead && runGit === defaultRunGit) {
@@ -1205,7 +1210,7 @@ export async function persistPreservedR2Reservation({
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", indexPath]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
 
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
@@ -1296,6 +1301,7 @@ async function persistPrePutReservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   r2Bucket: string;
   r2Key: string;
@@ -1315,6 +1321,7 @@ async function persistPrePutReservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1348,7 +1355,7 @@ async function persistPrePutReservation({
   await runGit(["config", "user.email", "actions@github.com"]);
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
       "data(game-state): reserve R2 upload",
@@ -1384,6 +1391,7 @@ export async function clearPostOutcomeReservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   r2Key: string;
   ref: string;
@@ -1391,6 +1399,7 @@ export async function clearPostOutcomeReservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1459,7 +1468,7 @@ export async function clearPostOutcomeReservation({
   await runGit(["config", "user.email", "actions@github.com"]);
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
       "data(game-state): clear R2 outcome reservation",
@@ -1502,6 +1511,7 @@ async function handleGameStateCommand({
   renameImpl = rename,
   nowFn = () => new Date(),
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: HandleGameStateOptions): Promise<{
   responseText: string;
   outFile: string;
@@ -1529,12 +1539,16 @@ async function handleGameStateCommand({
     throw new Error("resolved output path escapes data/discord/game-state");
   }
 
+  const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
   const safeNote = sanitizeLine(payload.note, "no note");
-  const safeUploaderHandle = sanitizeLine(
+  const handleCandidate = sanitizeLine(
     payload.uploader_handle || payload.member_handle || payload.member || "unknown",
     "unknown",
   );
-  const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
+  const reservedDiscordHandle =
+    /discord[_-]?bot[_-]?token/i.test(handleCandidate) ||
+    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/.test(handleCandidate);
+  const safeUploaderHandle = reservedDiscordHandle ? safeUploader : handleCandidate;
   const r2Key = `${today}/${path.basename(outFile)}`;
   const lineagePath = `${outFile}.lineage.json`;
   const indexPath = `${outDir}/_index.json`;
@@ -1873,7 +1887,7 @@ async function handleGameStateCommand({
     await runGit(["add", "--", lineagePath]);
     await runGit(["add", "--", indexPath]);
     await runGit(["add", "--", manifestPath]);
-    await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+    await runArtifactHygieneImpl();
 
     const commitMessage = [
       `data(game-state): ${safeNote || "no note"}`,
@@ -1899,7 +1913,7 @@ async function handleGameStateCommand({
           });
         } catch (confirmationError: unknown) {
           publicationUncertain = true;
-          throw new Error(
+          throw new R2PreservationError(
             `Game-state publication uncertain; preserved R2 object ${upload.bucket}/${upload.key}: ${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}`,
             { cause: new AggregateError([error, confirmationError]) },
           );
@@ -2091,7 +2105,7 @@ async function handleGameStateCommand({
               ? reservationError.message
               : String(reservationError);
           throw new R2VerificationFailureError(
-            `Game-state save failed (${failure}); R2 object cleanup failed (${cleanupFailure}); recovery reservation publication failed: ${reservationFailure}; object location: ${r2Config.bucket}/${r2Key}`,
+            `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${cleanupFailure}); save failed (${failure}); recovery reservation publication failed: ${reservationFailure}`,
             {
               preserveObject: true,
               recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2140,6 +2154,7 @@ export async function resolveResponseText({
   fetchImpl,
   nowFn,
   reconcileAutomationStateImpl,
+  runArtifactHygieneImpl,
 }: ResolveResponseTextOptions): Promise<string> {
   const command = payload.command;
 
@@ -2175,6 +2190,7 @@ export async function resolveResponseText({
       rmImpl,
       nowFn,
       reconcileAutomationStateImpl,
+      runArtifactHygieneImpl,
     });
     return responseText;
   }
@@ -2194,6 +2210,7 @@ export async function runCli({
   rmImpl = rm,
   nowFn = () => new Date(),
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
   stdout = process.stdout,
   stderr = process.stderr,
 }: RunCliOptions = {}): Promise<number> {
@@ -2241,6 +2258,7 @@ export async function runCli({
       rmImpl,
       nowFn,
       reconcileAutomationStateImpl,
+      runArtifactHygieneImpl,
     });
 
     await postDiscordFollowup({
@@ -2307,6 +2325,10 @@ async function defaultRunGh(args: string[]): Promise<string> {
 
 async function defaultRunGit(args: string[], { stdin }: { stdin?: string } = {}): Promise<string> {
   return runCommand("git", args, { stdin });
+}
+
+async function defaultRunArtifactHygiene(): Promise<void> {
+  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
 }
 
 function runCommand(
