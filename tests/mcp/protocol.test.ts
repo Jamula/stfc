@@ -199,6 +199,16 @@ describe("MCP Streamable HTTP protocol end-to-end", () => {
       });
       assert.equal(batchRes.status, 400);
 
+      const oversizedIdRes = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(300), method: "ping" }),
+      });
+      assert.equal(oversizedIdRes.status, 400);
+
       const postRpc = async (body: unknown, token: string = OWNER_TOKEN) => {
         const res = await fetch(`${baseUrl}/mcp`, {
           method: "POST",
@@ -338,6 +348,44 @@ describe("MCP Streamable HTTP protocol end-to-end", () => {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
     }
   });
+
+  it("charges authenticated malformed HTTP requests before parsing", async () => {
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource: new LocalFilesystemDataSource({ repoRoot: REPO_ROOT }),
+      rateLimiter: new McpRateLimiter({
+        windowMs: 60_000,
+        maxPerPrincipal: 1,
+        maxGlobal: 10,
+      }),
+    });
+    const httpServer = createMcpHttpServer({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as AddressInfo;
+
+    try {
+      const request = () =>
+        fetch(`http://127.0.0.1:${port}/mcp`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${OWNER_TOKEN}`,
+          },
+          body: "{not-json",
+        });
+      assert.equal((await request()).status, 400);
+      const limited = await request();
+      assert.equal(limited.status, 429);
+      assert.equal(
+        ((await limited.json()) as { error: { code: number } }).error.code,
+        JSON_RPC_ERRORS.RATE_LIMITED,
+      );
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
 });
 
 describe("MCP Stdio protocol end-to-end", () => {
@@ -463,12 +511,32 @@ describe("MCP Stdio protocol end-to-end", () => {
 describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
   it("handles 200 decode, 304 ETag revalidation, 404 missing, and 503 unavailable cleanly", async () => {
     let calls = 0;
+    const commitSha = "a".repeat(40);
+    const regularTree = [
+      "promo-codes.txt",
+      "data/promo-code-dead.json",
+      "data/discord/candidates.jsonl",
+      "docs/redeem-history.md",
+    ].map((entryPath) => ({ path: entryPath, mode: "100644", type: "blob" }));
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
       calls += 1;
       assert.equal(init?.method, "GET");
 
+      if (url.includes("/git/ref/heads/")) {
+        return new Response(JSON.stringify({ object: { sha: commitSha } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes(`/git/trees/${commitSha}`)) {
+        return new Response(JSON.stringify({ truncated: false, tree: regularTree }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
       if (url.includes("promo-codes.txt")) {
+        assert.match(url, new RegExp(`ref=${commitSha}`));
         const headers = (init?.headers ?? {}) as Record<string, string>;
         if (headers["If-None-Match"] === '"etag-1"') {
           return new Response(null, { status: 304 });
@@ -507,7 +575,7 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     const second = await ds.readTextFile("promo-codes.txt", "automation-state");
     assert.equal(second.status, "available");
     assert.equal(second.content, first.content);
-    assert.equal(calls, 2);
+    assert.ok(calls >= 6);
 
     const missing = await ds.readTextFile("data/promo-code-dead.json", "automation-state");
     assert.equal(missing.status, "missing");
@@ -519,5 +587,33 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     const unavailable = await ds.readTextFile("docs/redeem-history.md", "automation-state");
     assert.equal(unavailable.status, "unavailable");
     assert.equal(unavailable.errorCode, "UPSTREAM_HTTP_ERROR");
+  });
+
+  it("rejects GitHub symlink entries before retrieving allowlisted content", async () => {
+    const commitSha = "b".repeat(40);
+    let contentsReads = 0;
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/git/ref/heads/")) {
+        return new Response(JSON.stringify({ object: { sha: commitSha } }), { status: 200 });
+      }
+      if (url.includes(`/git/trees/${commitSha}`)) {
+        return new Response(
+          JSON.stringify({
+            truncated: false,
+            tree: [{ path: "promo-codes.txt", mode: "120000", type: "blob" }],
+          }),
+          { status: 200 },
+        );
+      }
+      contentsReads += 1;
+      return new Response("should-not-read", { status: 200 });
+    };
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const result = await ds.readTextFile("promo-codes.txt", "automation-state");
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.errorCode, "UPSTREAM_PATH_UNSAFE");
+    assert.equal(contentsReads, 0);
   });
 });

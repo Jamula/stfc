@@ -61,6 +61,8 @@ export const JSON_RPC_ERRORS = {
   RATE_LIMITED: -32029,
 } as const;
 
+export const MAX_JSON_RPC_ID_BYTES = 192;
+
 export const REGISTERED_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   GET_SYSTEM_HEALTH_DESCRIPTOR,
   GET_REDEEM_CODES_DESCRIPTOR,
@@ -100,7 +102,13 @@ function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
     obj.id !== undefined &&
     obj.id !== null &&
     typeof obj.id !== "string" &&
-    typeof obj.id !== "number"
+    (typeof obj.id !== "number" || !Number.isFinite(obj.id))
+  ) {
+    return false;
+  }
+  if (
+    obj.id !== undefined &&
+    Buffer.byteLength(JSON.stringify(obj.id), "utf8") > MAX_JSON_RPC_ID_BYTES
   ) {
     return false;
   }
@@ -185,8 +193,50 @@ export class StfcCompanionMcpServer {
   ): Promise<DispatchResult> {
     const startedMs = Date.now();
     const requestId = context.requestId ?? randomUUID();
+    const candidateMethod =
+      rawMessage &&
+      typeof rawMessage === "object" &&
+      !Array.isArray(rawMessage) &&
+      typeof (rawMessage as Record<string, unknown>).method === "string"
+        ? (rawMessage as { method: string }).method
+        : null;
+    const KNOWN_METHODS = new Set([
+      "initialize",
+      "notifications/initialized",
+      "notifications/cancelled",
+      "ping",
+      "tools/list",
+      "tools/call",
+    ]);
+    const safeMethodAction =
+      candidateMethod && KNOWN_METHODS.has(candidateMethod)
+        ? `mcp:${candidateMethod}`
+        : "mcp:unsupported_method";
+    const validEnvelope = isJsonRpcRequest(rawMessage);
+    const isNotification = validEnvelope && rawMessage.id === undefined;
+    const id = validEnvelope ? (rawMessage.id ?? null) : null;
 
-    if (!isJsonRpcRequest(rawMessage)) {
+    // Enforce rate limiting before request validation for transports that call
+    // this method directly. HTTP preflights earlier, before body parsing.
+    if (!context.rateLimitAlreadyChecked) {
+      const rateBlocked = this.checkRateLimit(
+        context.principal,
+        context.transport,
+        safeMethodAction,
+        requestId,
+      );
+      if (rateBlocked) {
+        if (isNotification) return { ...rateBlocked, response: null };
+        if (rateBlocked.response) {
+          return {
+            ...rateBlocked,
+            response: { ...rateBlocked.response, id },
+          };
+        }
+      }
+    }
+
+    if (!validEnvelope) {
       this.auditLogger.record({
         actor: context.principal.principal,
         action: "mcp:invalid_request",
@@ -207,41 +257,6 @@ export class StfcCompanionMcpServer {
           },
         },
       };
-    }
-
-    const isNotification = rawMessage.id === undefined;
-    const id = rawMessage.id ?? null;
-
-    const KNOWN_METHODS = new Set([
-      "initialize",
-      "notifications/initialized",
-      "notifications/cancelled",
-      "ping",
-      "tools/list",
-      "tools/call",
-    ]);
-    const safeMethodAction = KNOWN_METHODS.has(rawMessage.method)
-      ? `mcp:${rawMessage.method}`
-      : "mcp:unsupported_method";
-
-    // Enforce rate limiting on every authenticated JSON-RPC call. HTTP transport
-    // can preflight malformed/oversized/batched requests and mark this as done.
-    if (!context.rateLimitAlreadyChecked) {
-      const rateBlocked = this.checkRateLimit(
-        context.principal,
-        context.transport,
-        safeMethodAction,
-        requestId,
-      );
-      if (rateBlocked) {
-        if (isNotification) return { ...rateBlocked, response: null };
-        if (rateBlocked.response) {
-          return {
-            ...rateBlocked,
-            response: { ...rateBlocked.response, id },
-          };
-        }
-      }
     }
 
     try {

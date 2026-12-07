@@ -17,10 +17,10 @@ import { z } from "zod";
 import {
   DiscordAllowlistSchema,
   IngestionCursorMapSchema,
-  type DailyDigest,
 } from "../../discord/schemas.ts";
 import { formatPromoScanStatus } from "../../discord/scanStatus.ts";
 import type { McpDataSource, WorkflowRunSnapshot } from "../dataSource.ts";
+import { parseDailyDigestStateBlock, type DailyDigestState } from "../digest.ts";
 import {
   MCP_SCHEMA_VERSION,
   type HealthStatus,
@@ -96,16 +96,6 @@ function computeAgeSeconds(observedAt: string | null, nowMs: number): number | n
   return Math.max(0, Math.round((nowMs - ts) / 1000));
 }
 
-function parseDigestStateBlock(markdown: string): DailyDigest | null {
-  const match = /<!--\s*\nDIGEST_STATE_V1\b[^\n]*\n([^\n]+)\n-->/m.exec(markdown);
-  if (!match?.[1]) return null;
-  try {
-    return JSON.parse(match[1]) as DailyDigest;
-  } catch {
-    return null;
-  }
-}
-
 function parseDegradedGiftSummary(raw: string): {
   valid: boolean;
   degradedAccountCount: number;
@@ -131,16 +121,38 @@ function parseDegradedGiftSummary(raw: string): {
     let degradedGiftCount = 0;
     let activeBackoffCount = 0;
     for (const entry of Object.values(accounts)) {
-      if (!entry || typeof entry !== "object" || Array.isArray(entry)) continue;
-      const gifts = Object.values(entry as Record<string, unknown>);
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+      }
+      const gifts = Object.entries(entry as Record<string, unknown>);
       if (gifts.length > 0) degradedAccountCount += 1;
-      for (const gift of gifts) {
-        if (!gift || typeof gift !== "object") continue;
-        degradedGiftCount += 1;
-        const nextAttemptAt = (gift as Record<string, unknown>).nextAttemptAt;
-        if (typeof nextAttemptAt === "string" && Number.isFinite(Date.parse(nextAttemptAt))) {
-          activeBackoffCount += 1;
+      for (const [, gift] of gifts) {
+        if (obj.version === 1) {
+          if (typeof gift !== "number" || !Number.isInteger(gift) || gift < 1) {
+            return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+          }
+          degradedGiftCount += 1;
+          continue;
         }
+
+        if (!gift || typeof gift !== "object" || Array.isArray(gift)) {
+          return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+        }
+        const giftState = gift as Record<string, unknown>;
+        if (
+          typeof giftState.streak !== "number" ||
+          !Number.isInteger(giftState.streak) ||
+          giftState.streak < 1 ||
+          typeof giftState.title !== "string" ||
+          (giftState.legacy !== undefined && giftState.legacy !== true) ||
+          (giftState.nextAttemptAt !== undefined &&
+            (typeof giftState.nextAttemptAt !== "string" ||
+              !Number.isFinite(Date.parse(giftState.nextAttemptAt))))
+        ) {
+          return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
+        }
+        degradedGiftCount += 1;
+        if (typeof giftState.nextAttemptAt === "string") activeBackoffCount += 1;
       }
     }
     return { valid: true, degradedAccountCount, degradedGiftCount, activeBackoffCount };
@@ -261,15 +273,10 @@ export async function runGetSystemHealth(
   const redeemObservedAt = redeemRunObservedAt ?? latestHistoryTs;
   const redeemAgeSec = redeemRunObservedAt !== null ? redeemRunAgeSec : historyAgeSec;
 
-  const hasExplicitCleanRedeemOutcome =
-    latestRedeemRun !== undefined &&
-    latestRedeemRun.conclusion === "success" &&
-    latestRedeemRun.businessResult !== null &&
-    latestRedeemRun.businessResult.infra_errors.length === 0 &&
-    degradedStateFile.status === "available" &&
-    degradedSummary !== null &&
-    degradedSummary.valid &&
-    degradedSummary.degradedGiftCount === 0;
+  // RunResult v1 exposes aggregate counts only. A successful workflow with no
+  // infra errors still permits degraded per-account outcomes, so this must
+  // remain false until run-correlated account-health telemetry exists.
+  const hasExplicitCleanRedeemOutcome = false;
 
   let redeemStatus: HealthStatus;
   let redeemSummary: string;
@@ -385,7 +392,8 @@ export async function runGetSystemHealth(
     }
   }
 
-  let latestDigest: DailyDigest | null = null;
+  let latestDigest: DailyDigestState | null = null;
+  let latestDigestInvalid = false;
   if (digestsDir.status === "available" && digestsDir.files.length > 0) {
     const newestDigestName = digestsDir.files[digestsDir.files.length - 1]!;
     const digestRead = await deps.dataSource.readTextFile(
@@ -394,7 +402,12 @@ export async function runGetSystemHealth(
     );
     discordProvenance.push(digestRead.provenance);
     if (digestRead.status === "available" && digestRead.content !== undefined) {
-      latestDigest = parseDigestStateBlock(digestRead.content);
+      const parsedDigest = parseDailyDigestStateBlock(digestRead.content);
+      if (parsedDigest.status === "valid") {
+        latestDigest = parsedDigest.digest;
+      } else {
+        latestDigestInvalid = true;
+      }
     }
   }
 
@@ -428,6 +441,7 @@ export async function runGetSystemHealth(
   const digestHasCompleteCoverage =
     latestDigest !== null &&
     latestDigest.health.channelsErrored.length === 0 &&
+    Object.values(latestDigest.health.errorsByClass).every((count) => count === 0) &&
     !latestDigest.health.deadCodeCacheUnavailable &&
     (latestDigest.health.promoChannelsConfigured ?? 0) > 0 &&
     (latestDigest.health.promoChannelsRead ?? 0) >=
@@ -438,9 +452,11 @@ export async function runGetSystemHealth(
   if (allowlistFile.status === "unavailable" && discordRuns.status === "unavailable") {
     discordStatus = "unavailable";
     discordSummary = "Discord monitor configuration and run telemetry are unavailable.";
-  } else if (allowlistMalformed || cursorsMalformed) {
+  } else if (allowlistMalformed || cursorsMalformed || latestDigestInvalid) {
     discordStatus = "degraded";
-    discordSummary = "Discord monitor state or allowlist failed schema validation.";
+    discordSummary = latestDigestInvalid
+      ? "Latest Discord digest failed schema validation."
+      : "Discord monitor state or allowlist failed schema validation.";
   } else if (isRunFailed(latestDiscordRun)) {
     discordStatus = "degraded";
     discordSummary = `Latest discord-monitor workflow run ended with conclusion "${latestDiscordRun?.conclusion ?? "unknown"}".`;
@@ -452,6 +468,7 @@ export async function runGetSystemHealth(
     latestDigest &&
     (latestDigest.health.deadCodeCacheUnavailable ||
       latestDigest.health.channelsErrored.length > 0 ||
+    Object.values(latestDigest.health.errorsByClass).some((count) => count > 0) ||
       (latestDigest.health.promoChannelsConfigured !== undefined &&
         latestDigest.health.promoChannelsConfigured > 0 &&
         (latestDigest.health.promoChannelsRead ?? 0) < latestDigest.health.promoChannelsConfigured))
@@ -496,6 +513,13 @@ export async function runGetSystemHealth(
           latestDigestDate: latestDigest?.date ?? null,
           promoScanStatus: scanStatusLine,
           channelsErroredCount: latestDigest?.health.channelsErrored.length ?? null,
+          digestErrorCount:
+            latestDigest === null
+              ? null
+              : Object.values(latestDigest.health.errorsByClass).reduce(
+                  (sum, count) => sum + count,
+                  0,
+                ),
           latestRunConclusion: latestDiscordRun?.conclusion ?? null,
         }
       : {},

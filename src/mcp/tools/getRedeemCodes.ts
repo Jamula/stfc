@@ -23,10 +23,10 @@ import {
   OperatorSuppressionMapSchema,
   type CandidateCode,
   type CooldownEntry,
-  type DailyDigest,
   type OperatorSuppressionRule,
 } from "../../discord/schemas.ts";
 import type { McpDataSource } from "../dataSource.ts";
+import { parseDailyDigestStateBlock } from "../digest.ts";
 import { sanitizeProvenanceUrl } from "../redact.ts";
 import {
   MCP_SCHEMA_VERSION,
@@ -217,6 +217,7 @@ function parseCandidatesJsonl(raw: string): {
   firstSeenByCode: Map<string, string>;
   urlsByCode: Map<string, Set<string>>;
   malformedLines: number;
+  parsedLines: number;
 } {
   const latestByCode = new Map<string, CandidateCode>();
   const latestAttemptByCode = new Map<string, CandidateCode>();
@@ -225,6 +226,7 @@ function parseCandidatesJsonl(raw: string): {
   const firstSeenByCode = new Map<string, string>();
   const urlsByCode = new Map<string, Set<string>>();
   let malformedLines = 0;
+  let parsedLines = 0;
 
   for (const line of raw.split(/\r?\n/)) {
     const trimmed = line.trim();
@@ -236,6 +238,7 @@ function parseCandidatesJsonl(raw: string): {
         continue;
       }
       const c = parsed.data;
+      parsedLines += 1;
       const code = c.value.toUpperCase();
       latestByCode.set(code, c);
       if (isAttemptedCandidate(c)) {
@@ -270,6 +273,7 @@ function parseCandidatesJsonl(raw: string): {
     firstSeenByCode,
     urlsByCode,
     malformedLines,
+    parsedLines,
   };
 }
 
@@ -282,16 +286,6 @@ function isAttemptedCandidate(c: CandidateCode): boolean {
     c.status === "invalid-or-expired" ||
     c.status === "transient-failure"
   );
-}
-
-function parseDigestBlock(markdown: string): DailyDigest | null {
-  const match = /<!--\s*\nDIGEST_STATE_V1\b[^\n]*\n([^\n]+)\n-->/m.exec(markdown);
-  if (!match?.[1]) return null;
-  try {
-    return JSON.parse(match[1]) as DailyDigest;
-  } catch {
-    return null;
-  }
 }
 
 function minIso(values: Array<string | null | undefined>): string | null {
@@ -326,7 +320,8 @@ interface DigestCodeObservation {
   bucket: "redeemed" | "failed" | "alreadyKnown" | "deferredCap";
   outcome: string | null;
   accountCount: number | null;
-  timestamp: string | null;
+  sourceTimestamp: string | null;
+  digestGeneratedAt: string;
   jumpLink: string | null;
   digestDate: string;
 }
@@ -393,6 +388,7 @@ export async function runGetRedeemCodes(
           firstSeenByCode: new Map<string, string>(),
           urlsByCode: new Map<string, Set<string>>(),
           malformedLines: 0,
+          parsedLines: 0,
         };
   if (candidateData.malformedLines > 0) {
     notes.push(
@@ -440,6 +436,7 @@ export async function runGetRedeemCodes(
   const digestObservations = new Map<string, DigestCodeObservation[]>();
   let digestFilesParsed = 0;
   let digestFilesUnavailable = 0;
+  let digestFilesInvalid = 0;
   if (digestsDir.status === "available" && digestsDir.files.length > 0) {
     const recentFiles = digestsDir.files.slice(-5);
     const digestReads = await Promise.all(
@@ -454,8 +451,13 @@ export async function runGetRedeemCodes(
         continue;
       }
       if (read.status !== "available" || !read.content) continue;
-      const digest = parseDigestBlock(read.content);
-      if (!digest) continue;
+      const parsedDigest = parseDailyDigestStateBlock(read.content);
+      if (parsedDigest.status !== "valid") {
+        digestFilesInvalid += 1;
+        notes.push(`Skipped malformed digest artifact for ${read.provenance.source}.`);
+        continue;
+      }
+      const digest = parsedDigest.digest;
       digestFilesParsed += 1;
       const pushObs = (codeRaw: string, obs: DigestCodeObservation) => {
         const code = codeRaw.trim().toUpperCase();
@@ -468,7 +470,8 @@ export async function runGetRedeemCodes(
           bucket: "redeemed",
           outcome: "CODE_REDEEMED",
           accountCount: r.accounts.length,
-          timestamp: r.source.timestamp,
+          sourceTimestamp: r.source.timestamp,
+          digestGeneratedAt: digest.generatedAt,
           jumpLink: sanitizeProvenanceUrl(r.source.jumpLink),
           digestDate: digest.date,
         });
@@ -478,7 +481,8 @@ export async function runGetRedeemCodes(
           bucket: "failed",
           outcome: f.outcome,
           accountCount: null,
-          timestamp: f.source.timestamp,
+          sourceTimestamp: f.source.timestamp,
+          digestGeneratedAt: digest.generatedAt,
           jumpLink: sanitizeProvenanceUrl(f.source.jumpLink),
           digestDate: digest.date,
         });
@@ -490,7 +494,8 @@ export async function runGetRedeemCodes(
           bucket: "alreadyKnown",
           outcome: null,
           accountCount: null,
-          timestamp: a.source.timestamp,
+          sourceTimestamp: a.source.timestamp,
+          digestGeneratedAt: digest.generatedAt,
           jumpLink: sanitizeProvenanceUrl(a.source.jumpLink),
           digestDate: digest.date,
         });
@@ -500,7 +505,8 @@ export async function runGetRedeemCodes(
           bucket: "deferredCap",
           outcome: "DEFERRED_CAP",
           accountCount: null,
-          timestamp: d.source.timestamp,
+          sourceTimestamp: d.source.timestamp,
+          digestGeneratedAt: digest.generatedAt,
           jumpLink: sanitizeProvenanceUrl(d.source.jumpLink),
           digestDate: digest.date,
         });
@@ -522,7 +528,16 @@ export async function runGetRedeemCodes(
   };
   countFileStatus(promoFile.status, true);
   countFileStatus(deadFile.status, deadFile.status !== "available" || deadParsedOk);
-  countFileStatus(candidatesFile.status, true);
+  if (candidatesFile.status === "available") {
+    if (candidateData.malformedLines === 0 || candidateData.parsedLines > 0) {
+      availableSources += 1;
+    }
+    if (candidateData.malformedLines > 0) {
+      unavailableSources += 1;
+    }
+  } else if (candidatesFile.status === "unavailable") {
+    unavailableSources += 1;
+  }
   countFileStatus(cooldownsFile.status, cooldownsFile.status !== "available" || cooldownsParsedOk);
   countFileStatus(suppressionFile.status, suppressionFile.status !== "available" || suppressionParsedOk);
   if (digestsDir.status === "unavailable") {
@@ -530,6 +545,7 @@ export async function runGetRedeemCodes(
   } else if (digestsDir.status === "available") {
     if (digestFilesParsed > 0) availableSources += 1;
     if (digestFilesUnavailable > 0) unavailableSources += 1;
+    if (digestFilesInvalid > 0) unavailableSources += 1;
   }
 
   if (availableSources === 0) {
@@ -602,7 +618,7 @@ export async function runGetRedeemCodes(
       sources.push({
         kind: "digest",
         ref: `data/digests/${obs.digestDate}.md`,
-        observedAt: obs.timestamp,
+        observedAt: obs.sourceTimestamp,
       });
       if (obs.jumpLink) urls.add(obs.jumpLink);
     }
@@ -649,6 +665,7 @@ export async function runGetRedeemCodes(
       validationStatus: CodeValidationStatus;
       isConfirmedDead: boolean;
       isRedeemed: boolean;
+      evidenceOrderAt: string | null;
       /** Higher tie-break priority when timestamps are identical (dead-code cache > per-account > digest > cooldown). */
       specificity: number;
     }
@@ -663,6 +680,7 @@ export async function runGetRedeemCodes(
         validationStatus: "verified_invalid_or_expired",
         isConfirmedDead: true,
         isRedeemed: false,
+        evidenceOrderAt: dead.markedDeadAt,
         specificity: 4,
       });
     }
@@ -682,6 +700,7 @@ export async function runGetRedeemCodes(
               validationStatus: "verified_redeemed",
               isConfirmedDead: false,
               isRedeemed: true,
+              evidenceOrderAt: attemptedAt,
               specificity: 3,
             });
           } else if (normalized === "CODE_INVALID_OR_EXPIRED") {
@@ -692,6 +711,7 @@ export async function runGetRedeemCodes(
               validationStatus: "verified_invalid_or_expired",
               isConfirmedDead: true,
               isRedeemed: false,
+              evidenceOrderAt: attemptedAt,
               specificity: 3,
             });
           } else if (normalized === "CODE_ALREADY_USED") {
@@ -702,6 +722,7 @@ export async function runGetRedeemCodes(
               validationStatus: "verified_already_used",
               isConfirmedDead: false,
               isRedeemed: false,
+              evidenceOrderAt: attemptedAt,
               specificity: 3,
             });
           } else if (normalized === "TRANSIENT" || normalized === "TOKEN_EXPIRED" || normalized === "ERROR") {
@@ -712,6 +733,7 @@ export async function runGetRedeemCodes(
               validationStatus: "attempt_failed_transient",
               isConfirmedDead: false,
               isRedeemed: false,
+              evidenceOrderAt: attemptedAt,
               specificity: 3,
             });
           } else {
@@ -724,6 +746,7 @@ export async function runGetRedeemCodes(
               validationStatus: "unknown",
               isConfirmedDead: false,
               isRedeemed: false,
+              evidenceOrderAt: attemptedAt,
               specificity: 3,
             });
           }
@@ -741,6 +764,7 @@ export async function runGetRedeemCodes(
             validationStatus: "verified_redeemed",
             isConfirmedDead: false,
             isRedeemed: true,
+            evidenceOrderAt: attemptedCandidate.lastAttempted,
             specificity: 2,
           });
         } else if (attemptedCandidate.status === "code-already-used") {
@@ -751,6 +775,7 @@ export async function runGetRedeemCodes(
             validationStatus: "verified_already_used",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: attemptedCandidate.lastAttempted,
             specificity: 2,
           });
         } else if (attemptedCandidate.status === "transient-failure") {
@@ -761,6 +786,7 @@ export async function runGetRedeemCodes(
             validationStatus: "attempt_failed_transient",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: attemptedCandidate.lastAttempted,
             specificity: 2,
           });
         } else {
@@ -771,6 +797,7 @@ export async function runGetRedeemCodes(
             validationStatus: "unknown",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: attemptedCandidate.lastAttempted,
             specificity: 1,
           });
         }
@@ -781,11 +808,12 @@ export async function runGetRedeemCodes(
       if (obs.bucket === "redeemed") {
         attempts.push({
           outcome: "CODE_REDEEMED",
-          attemptedAt: obs.timestamp,
+          attemptedAt: null,
           accountCount: obs.accountCount,
           validationStatus: "verified_redeemed",
           isConfirmedDead: false,
           isRedeemed: true,
+          evidenceOrderAt: obs.digestGeneratedAt,
           specificity: 2,
         });
       } else if (obs.bucket === "failed") {
@@ -793,31 +821,34 @@ export async function runGetRedeemCodes(
         if (lower === "code-already-used" || lower === "code_already_used") {
           attempts.push({
             outcome: "CODE_ALREADY_USED",
-            attemptedAt: obs.timestamp,
+            attemptedAt: null,
             accountCount: null,
             validationStatus: "verified_already_used",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: obs.digestGeneratedAt,
             specificity: 2,
           });
         } else if (lower === "transient-failure" || lower === "transient") {
           attempts.push({
             outcome: "TRANSIENT",
-            attemptedAt: obs.timestamp,
+            attemptedAt: null,
             accountCount: null,
             validationStatus: "attempt_failed_transient",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: obs.digestGeneratedAt,
             specificity: 2,
           });
         } else if (lower === "code_invalid_or_expired") {
           attempts.push({
             outcome: "CODE_INVALID_OR_EXPIRED",
-            attemptedAt: obs.timestamp,
+            attemptedAt: null,
             accountCount: null,
             validationStatus: "verified_invalid_or_expired",
             isConfirmedDead: true,
             isRedeemed: false,
+            evidenceOrderAt: obs.digestGeneratedAt,
             specificity: 2,
           });
         } else {
@@ -825,11 +856,12 @@ export async function runGetRedeemCodes(
           // and may represent LEVEL_TOO_LOW / TOKEN_EXPIRED / UNKNOWN_RESULT).
           attempts.push({
             outcome: obs.outcome ?? "UNKNOWN_RESULT",
-            attemptedAt: obs.timestamp,
+            attemptedAt: null,
             accountCount: null,
             validationStatus: "unknown",
             isConfirmedDead: false,
             isRedeemed: false,
+            evidenceOrderAt: obs.digestGeneratedAt,
             specificity: 1,
           });
         }
@@ -854,6 +886,7 @@ export async function runGetRedeemCodes(
                 : "unknown",
         isConfirmedDead: upper === "CODE_INVALID_OR_EXPIRED",
         isRedeemed: false,
+        evidenceOrderAt: cooldown.lastFailedAt,
         specificity: 1,
       });
     }
@@ -869,7 +902,21 @@ export async function runGetRedeemCodes(
       }
       const prevMs = latestAttempt.attemptedAt ? Date.parse(latestAttempt.attemptedAt) : -Infinity;
       const nextMs = obs.attemptedAt ? Date.parse(obs.attemptedAt) : -Infinity;
-      if (nextMs > prevMs || (nextMs === prevMs && obs.specificity > latestAttempt.specificity)) {
+      const prevEvidenceMs = latestAttempt.evidenceOrderAt
+        ? Date.parse(latestAttempt.evidenceOrderAt)
+        : -Infinity;
+      const nextEvidenceMs = obs.evidenceOrderAt ? Date.parse(obs.evidenceOrderAt) : -Infinity;
+      const newerUnknownDigest =
+        prevMs === -Infinity &&
+        nextMs === -Infinity &&
+        nextEvidenceMs > prevEvidenceMs;
+      if (
+        nextMs > prevMs ||
+        newerUnknownDigest ||
+        (nextMs === prevMs &&
+          (!newerUnknownDigest && nextEvidenceMs === prevEvidenceMs) &&
+          obs.specificity > latestAttempt.specificity)
+      ) {
         latestAttempt = obs;
       }
     }
@@ -924,7 +971,7 @@ export async function runGetRedeemCodes(
       candidateData.firstSeenByCode.get(code),
       candidate?.firstSeen,
       candidate?.source.timestamp,
-      ...digestObs.map((o) => o.timestamp),
+      ...digestObs.map((o) => o.sourceTimestamp),
       cooldown?.firstFailedAt,
       dead?.markedDeadAt,
       suppression?.addedAt,
@@ -932,7 +979,7 @@ export async function runGetRedeemCodes(
     const lastSeenAt = maxIso([
       candidate?.source.timestamp,
       candidate?.lastAttempted,
-      ...digestObs.map((o) => o.timestamp),
+      ...digestObs.map((o) => o.sourceTimestamp),
       cooldown?.lastFailedAt,
       dead?.markedDeadAt,
       suppression?.addedAt,

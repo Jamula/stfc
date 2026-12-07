@@ -341,11 +341,12 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     // Construct synthetic secret shapes dynamically so artifact-hygiene scanners are not triggered.
     const fakeJwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxMjM0NTY3ODkwIn0", "signaturePart12345"].join(".");
     const fakeGhToken = ["ghp", "ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890"].join("_");
+    const fakeFineGhToken = ["github", "pat", "11", "ABCDEFGHIJKLMNOPQRSTUVWXYZ_1234567890"].join("_");
     const fakeAws = ["AKIA", "1234567890ABCDEF"].join("");
     const authHeader = ["Authoriz", "ation: Bear", "er ", "superSecretTokenValue987654321"].join("");
 
     const sample = {
-      note: `leak ${fakeJwt} ${fakeGhToken} ${fakeAws} ${authHeader} player_id=987654321 account_id=123456789012345678 https://acct.r2.cloudflarestorage.com/stfc-game-state/a.png https://stfc.blob.core.windows.net/private/accounts.json data/discord/game-state/shot.png`,
+      note: `leak ${fakeJwt} ${fakeGhToken} ${fakeFineGhToken} ${fakeAws} ${authHeader} player_id=987654321 account_id=123456789012345678 https://acct.r2.cloudflarestorage.com/stfc-game-state/a.png https://stfc.blob.core.windows.net/private/accounts.json data/discord/game-state/shot.png`,
       access_token: "should-be-redacted",
       receipt: "confidential-receipt",
       price_cents: 9999,
@@ -362,7 +363,7 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.equal(redacted.price_cents, "[REDACTED]");
     assert.equal(
       redacted.note,
-      "leak [REDACTED-JWT] [REDACTED-GH-TOKEN] [REDACTED-AWS-KEY] Authorization: [REDACTED] player_id=[REDACTED-ID] account_id=[REDACTED-ID] [REDACTED-PRIVATE-R2-URL] [REDACTED-PRIVATE-BLOB-URL] [REDACTED-GAME-STATE-PATH]",
+      "leak [REDACTED-JWT] [REDACTED-GH-TOKEN] [REDACTED-GH-TOKEN] [REDACTED-AWS-KEY] Authorization: [REDACTED] player_id=[REDACTED-ID] account_id=[REDACTED-ID] [REDACTED-PRIVATE-R2-URL] [REDACTED-PRIVATE-BLOB-URL] [REDACTED-GAME-STATE-PATH]",
     );
 
     // Public provenance URL preserved with query stripped; private R2 URL stripped.
@@ -375,6 +376,16 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       "[REDACTED-URL]",
     ]);
     assert.equal(sanitizeProvenanceUrl("http://insecure.example.com/x"), null);
+    assert.equal(
+      sanitizeProvenanceUrl(`https://github.com/Jamula/stfc/blob/main/${fakeGhToken}`),
+      null,
+    );
+    assert.equal(
+      sanitizeProvenanceUrl(
+        "https://github.com/Jamula/stfc/blob/main/%67%68%70_%41%42%43%44%45%46%47%48%49%4A%4B%4C%4D%4E%4F%50%51%52%53%54%55",
+      ),
+      null,
+    );
     assert.equal(redactMcpString("cookie: session=xyz"), "cookie: [REDACTED]");
   });
 

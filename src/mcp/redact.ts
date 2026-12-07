@@ -16,7 +16,7 @@ export const DEFAULT_MAX_PAYLOAD_BYTES = 64 * 1024; // 64 KiB
 export const MAX_TEXT_FIELD_LEN = 300;
 export const MAX_GIFT_TITLE_LEN = 120;
 
-const GITHUB_TOKEN_RE = /\bgh[pousr]_[A-Za-z0-9]{20,}\b/g;
+const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AWS_KEY_RE = /\bAKIA[0-9A-Z]{16}\b/g;
 const API_KEY_ASSIGN_RE = /\b(api[_-]?key|secret|password)\s*[:=]\s*["']?[^\s"',}]+["']?/gi;
 const COOKIE_HEADER_RE = /\b(cookie|set-cookie)\s*[:=]\s*[^\r\n]+/gi;
@@ -39,6 +39,25 @@ const ALLOWED_URL_HOSTS_PREFIXES = [
   "https://reddit.com/",
   "https://old.reddit.com/",
 ];
+
+const SENSITIVE_URL_PATH_RE =
+  /(?:\bgh[pousr]_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b|\bAKIA[0-9A-Z]{16}\b|\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b|\b(?:api[_-]?key|secret|password|token|cookie|authorization)\s*[:=]\s*[A-Za-z0-9._~!$&'()*+,;=-]+)/i;
+
+function containsSensitiveUrlPath(pathname: string): boolean {
+  let candidate = pathname;
+  for (let i = 0; i < 4; i += 1) {
+    if (SENSITIVE_URL_PATH_RE.test(candidate)) return true;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(candidate);
+    } catch {
+      return true;
+    }
+    if (decoded === candidate) return false;
+    candidate = decoded;
+  }
+  return SENSITIVE_URL_PATH_RE.test(candidate);
+}
 
 /**
  * Scrub secrets, identifying IDs, private blob/R2 URLs, and confidential
@@ -85,6 +104,7 @@ export function sanitizeProvenanceUrl(raw: string | undefined | null): string | 
   if (!ALLOWED_URL_HOSTS_PREFIXES.some((prefix) => normalized.startsWith(prefix))) {
     return null;
   }
+  if (containsSensitiveUrlPath(parsed.pathname)) return null;
   // Drop query/fragment that could accidentally carry tokens.
   parsed.search = "";
   parsed.hash = "";

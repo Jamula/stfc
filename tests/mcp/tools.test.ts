@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
@@ -100,7 +100,7 @@ function makeUnavailableDataSource(): McpDataSource {
 }
 
 describe("MCP tool: get_system_health", () => {
-  it("reports healthy when all subsystems have fresh passing signals and clean state", async () => {
+  it("requires explicit account-health telemetry before reporting a successful redeem run healthy", async () => {
     const fx = makeTempFixture();
     try {
       writeFileSync(
@@ -214,7 +214,8 @@ describe("MCP tool: get_system_health", () => {
       });
 
       const res = await runGetSystemHealth({}, { dataSource: ds, now: () => new Date("2026-12-06T23:00:00.000Z") });
-      assert.equal(res.subsystems.redeem.status, "healthy");
+      assert.equal(res.subsystems.redeem.status, "unknown");
+      assert.equal(res.subsystems.redeem.signals.hasExplicitCleanOutcome, false);
       assert.equal(res.subsystems.discord.status, "healthy");
       assert.equal(res.subsystems.dashboard.status, "healthy");
       // One-time refresh-token migration runs never establish live token-source health.
@@ -224,6 +225,122 @@ describe("MCP tool: get_system_health", () => {
       assert.equal(res.subsystems.tokenSource.signals.recurringHealthSignalConfigured, false);
       assert.equal(res.overallStatus, "unknown");
       assert.ok(res.provenance.length > 0);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("counts legacy v1 degraded streaks and rejects malformed account or gift state", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "data", "redeem-degraded-state.json"),
+        JSON.stringify({ version: 1, accounts: { account_1: { gift_1: 2 } } }),
+      );
+      let result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.subsystems.redeem.status, "degraded");
+      assert.equal(result.subsystems.redeem.signals.degradedGiftCount, 1);
+
+      writeFileSync(
+        path.join(fx.dir, "data", "redeem-degraded-state.json"),
+        JSON.stringify({
+          version: 3,
+          accounts: { account_1: { gift_1: { streak: 0, title: "Daily" } } },
+        }),
+      );
+      result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.subsystems.redeem.status, "degraded");
+      assert.match(result.subsystems.redeem.summary, /malformed/);
+
+      writeFileSync(
+        path.join(fx.dir, "data", "redeem-degraded-state.json"),
+        JSON.stringify({ version: 3, accounts: { account_1: [] } }),
+      );
+      result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.subsystems.redeem.status, "degraded");
+      assert.match(result.subsystems.redeem.summary, /malformed/);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("degrades on malformed digests and explicit digest processing errors", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "config", "discord-allowlist.json"),
+        JSON.stringify({
+          version: 1,
+          entries: [
+            {
+              serverId: "123456789012345678",
+              serverLabel: "STFC",
+              channelId: "234567890123456789",
+              channelLabel: "promo-codes",
+              addedAt: "2026-12-01T00:00:00.000Z",
+              addedBy: "cyrusjamula",
+              enabled: true,
+            },
+          ],
+        }),
+      );
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-06.md"),
+        "# Digest\n<!--\nDIGEST_STATE_V1\n{}\n-->\n",
+      );
+      let result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.subsystems.discord.status, "degraded");
+      assert.match(result.subsystems.discord.summary, /schema validation/);
+
+      const digest = {
+        date: "2026-12-06",
+        generatedAt: "2026-12-06T22:00:00.000Z",
+        codes: { redeemed: [], failed: [], alreadyKnown: [], deferredCap: [] },
+        health: {
+          finishedAt: "2026-12-06T22:00:00.000Z",
+          promoChannelsConfigured: 1,
+          promoChannelsRead: 1,
+          channelsErrored: [],
+          errorsByClass: { StateWriteError: 1 },
+        },
+      };
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-06.md"),
+        `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(digest)}\n-->\n`,
+      );
+      result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.subsystems.discord.status, "degraded");
+      assert.equal(result.subsystems.discord.signals.digestErrorCount, 1);
     } finally {
       fx.cleanup();
     }
@@ -807,6 +924,131 @@ describe("MCP tool: get_redeem_codes", () => {
     );
     assert.equal(res.availability, "unavailable");
     assert.deepEqual(res.codes, []);
+  });
+
+  it("marks partial data for malformed candidates/digests while preserving usable promo codes", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(path.join(fx.dir, "promo-codes.txt"), "VALIDCODE\n");
+      writeFileSync(path.join(fx.dir, "data", "discord", "candidates.jsonl"), "{}\n");
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-06.md"),
+        "# Digest\n<!--\nDIGEST_STATE_V1\n{}\n-->\n",
+      );
+
+      const result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "partial");
+      assert.deepEqual(result.codes.map((record) => record.code), ["VALIDCODE"]);
+      assert.ok(result.notes.some((note) => /malformed line/.test(note)));
+      assert.ok(result.notes.some((note) => /malformed digest/.test(note)));
+
+      unlinkSync(path.join(fx.dir, "promo-codes.txt"));
+      const noUsableSources = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(noUsableSources.availability, "unavailable");
+      assert.deepEqual(noUsableSources.codes, []);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("does not misreport a digest source timestamp as an attempt timestamp", async () => {
+    const fx = makeTempFixture();
+    try {
+      const olderDigest = {
+        date: "2026-12-05",
+        generatedAt: "2026-12-05T22:00:00.000Z",
+        codes: {
+          redeemed: [],
+          failed: [
+            {
+              code: "DIGESTONLY",
+              outcome: "transient-failure",
+              source: {
+                channelLabel: "promo-codes",
+                timestamp: "2026-12-05T20:00:00.000Z",
+                jumpLink:
+                  "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111110",
+              },
+            },
+          ],
+          alreadyKnown: [],
+          deferredCap: [],
+        },
+        health: {
+          finishedAt: "2026-12-05T22:00:00.000Z",
+          channelsErrored: [],
+          errorsByClass: {},
+        },
+      };
+      const newerDigest = {
+        date: "2026-12-06",
+        generatedAt: "2026-12-06T22:00:00.000Z",
+        codes: {
+          redeemed: [
+            {
+              code: "DIGESTONLY",
+              accounts: ["account-a"],
+              source: {
+                channelLabel: "promo-codes",
+                timestamp: "2026-12-04T08:00:00.000Z",
+                jumpLink:
+                  "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111111",
+              },
+            },
+          ],
+          failed: [],
+          alreadyKnown: [],
+          deferredCap: [],
+        },
+        health: {
+          finishedAt: "2026-12-06T22:00:00.000Z",
+          channelsErrored: [],
+          errorsByClass: {},
+        },
+      };
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-05.md"),
+        `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(olderDigest)}\n-->\n`,
+      );
+      writeFileSync(
+        path.join(fx.dir, "data", "digests", "2026-12-06.md"),
+        `# Digest\n<!--\nDIGEST_STATE_V1\n${JSON.stringify(newerDigest)}\n-->\n`,
+      );
+
+      const result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.codes.length, 1);
+      assert.equal(result.codes[0]!.lastKnownAttempt.attemptedAt, null);
+      assert.equal(result.codes[0]!.lastKnownAttempt.outcome, "CODE_REDEEMED");
+      assert.equal(result.codes[0]!.lifecycleState, "successfully_redeemed");
+      assert.equal(result.codes[0]!.lastKnownAttempt.validationStatus, "verified_redeemed");
+      assert.ok(
+        result.codes[0]!.sources.some(
+          (source) =>
+            source.kind === "digest" &&
+            source.observedAt === "2026-12-04T08:00:00.000Z",
+        ),
+      );
+    } finally {
+      fx.cleanup();
+    }
   });
 
   it("preserves prior redemption across trailing duplicate mentions and maps digest alreadyKnown / failed statuses accurately", async () => {

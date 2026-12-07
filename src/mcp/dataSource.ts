@@ -440,6 +440,31 @@ interface CacheSlot {
   body: string;
   fetchedAt: number;
   observedAt: string | null;
+  commitSha?: string;
+}
+
+interface GitTreeEntry {
+  path: string;
+  mode: string;
+  type: string;
+}
+
+interface GitBranchSnapshot {
+  commitSha: string;
+  entries: Map<string, GitTreeEntry>;
+  truncated: boolean;
+  fetchedAt: number;
+}
+
+class GitHubSnapshotError extends Error {
+  constructor(
+    readonly status: 404 | number,
+    readonly errorCode: string,
+    readonly detail: string,
+  ) {
+    super(detail);
+    this.name = "GitHubSnapshotError";
+  }
 }
 
 export class GitHubReadOnlyDataSource implements McpDataSource {
@@ -451,6 +476,8 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly cache = new Map<string, CacheSlot>();
+  private readonly branchSnapshots = new Map<RepoBranchHint, GitBranchSnapshot>();
+  private readonly branchSnapshotRequests = new Map<RepoBranchHint, Promise<GitBranchSnapshot>>();
 
   constructor(opts: GitHubDataSourceOptions = {}) {
     this.owner = opts.owner ?? "Jamula";
@@ -472,11 +499,110 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
     return out;
   }
 
+  private async loadBranchSnapshot(branchHint: RepoBranchHint): Promise<GitBranchSnapshot> {
+    const cached = this.branchSnapshots.get(branchHint);
+    if (cached && this.ttlMs > 0 && Date.now() - cached.fetchedAt < this.ttlMs) return cached;
+
+    const pending = this.branchSnapshotRequests.get(branchHint);
+    if (pending) return pending;
+
+    const request = this.fetchBranchSnapshot(branchHint);
+    this.branchSnapshotRequests.set(branchHint, request);
+    try {
+      const snapshot = await request;
+      this.branchSnapshots.set(branchHint, snapshot);
+      return snapshot;
+    } finally {
+      this.branchSnapshotRequests.delete(branchHint);
+    }
+  }
+
+  private async fetchBranchSnapshot(branchHint: RepoBranchHint): Promise<GitBranchSnapshot> {
+    const refUrl = `https://api.github.com/repos/${this.owner}/${this.repo}/git/ref/heads/${encodeURIComponent(branchHint)}`;
+    const refResponse = await this.fetchImpl(refUrl, {
+      method: "GET",
+      headers: this.headers(),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!refResponse.ok) {
+      throw new GitHubSnapshotError(
+        refResponse.status,
+        refResponse.status === 429 || refResponse.status === 403
+          ? "UPSTREAM_RATE_LIMITED"
+          : refResponse.status === 404
+            ? "UPSTREAM_NOT_FOUND"
+            : "UPSTREAM_HTTP_ERROR",
+        `GitHub ref API returned HTTP ${refResponse.status}.`,
+      );
+    }
+    const refPayload = (await refResponse.json()) as {
+      object?: { sha?: unknown };
+    };
+    const commitSha =
+      typeof refPayload.object?.sha === "string" ? refPayload.object.sha : "";
+    if (!/^[0-9a-f]{40}$/i.test(commitSha)) {
+      throw new GitHubSnapshotError(
+        502,
+        "UPSTREAM_SCHEMA_ERROR",
+        "GitHub ref API returned an invalid commit SHA.",
+      );
+    }
+
+    const treeUrl = `https://api.github.com/repos/${this.owner}/${this.repo}/git/trees/${commitSha}?recursive=1`;
+    const treeResponse = await this.fetchImpl(treeUrl, {
+      method: "GET",
+      headers: this.headers(),
+      signal: AbortSignal.timeout(this.timeoutMs),
+    });
+    if (!treeResponse.ok) {
+      throw new GitHubSnapshotError(
+        treeResponse.status,
+        treeResponse.status === 429 || treeResponse.status === 403
+          ? "UPSTREAM_RATE_LIMITED"
+          : "UPSTREAM_HTTP_ERROR",
+        `GitHub tree API returned HTTP ${treeResponse.status}.`,
+      );
+    }
+    const treePayload = (await treeResponse.json()) as {
+      truncated?: unknown;
+      tree?: unknown;
+    };
+    if (!Array.isArray(treePayload.tree)) {
+      throw new GitHubSnapshotError(
+        502,
+        "UPSTREAM_SCHEMA_ERROR",
+        "GitHub tree API response lacked a tree array.",
+      );
+    }
+
+    const entries = new Map<string, GitTreeEntry>();
+    for (const value of treePayload.tree) {
+      if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+      const entry = value as Record<string, unknown>;
+      if (
+        typeof entry.path === "string" &&
+        typeof entry.mode === "string" &&
+        typeof entry.type === "string"
+      ) {
+        entries.set(entry.path, {
+          path: entry.path,
+          mode: entry.mode,
+          type: entry.type,
+        });
+      }
+    }
+    return {
+      commitSha,
+      entries,
+      truncated: treePayload.truncated === true,
+      fetchedAt: Date.now(),
+    };
+  }
+
   async readTextFile(relativePath: string, branchHint: RepoBranchHint): Promise<ReadFileOutcome> {
     const safePath = normalizeAndAssertAllowedPath(relativePath);
     const cacheKey = `file:${branchHint}:${safePath}`;
     const webUrl = `https://github.com/${this.owner}/${this.repo}/blob/${encodeURIComponent(branchHint)}/${safePath}`;
-    const apiUrl = `https://api.github.com/repos/${this.owner}/${this.repo}/contents/${safePath}?ref=${encodeURIComponent(branchHint)}`;
 
     const cached = this.cache.get(cacheKey);
     const now = Date.now();
@@ -497,9 +623,62 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
     }
 
     try {
+      const snapshot = await this.loadBranchSnapshot(branchHint);
+      const treeEntry = snapshot.entries.get(safePath);
+      if (!treeEntry) {
+        if (snapshot.truncated) {
+          return {
+            status: "unavailable",
+            observedAt: null,
+            errorCode: "UPSTREAM_TREE_TRUNCATED",
+            provenance: {
+              source: safePath,
+              origin: "github_api",
+              ref: branchHint,
+              url: webUrl,
+              status: "unavailable",
+              observedAt: null,
+              detail: "GitHub tree response was truncated before the allowlisted path could be verified.",
+            },
+          };
+        }
+        return {
+          status: "missing",
+          observedAt: null,
+          provenance: {
+            source: safePath,
+            origin: "github_api",
+            ref: branchHint,
+            url: webUrl,
+            status: "missing",
+            observedAt: null,
+          },
+        };
+      }
+      if (treeEntry.type !== "blob" || treeEntry.mode === "120000") {
+        return {
+          status: "unavailable",
+          observedAt: null,
+          errorCode: "UPSTREAM_PATH_UNSAFE",
+          provenance: {
+            source: safePath,
+            origin: "github_api",
+            ref: branchHint,
+            url: webUrl,
+            status: "unavailable",
+            observedAt: null,
+            detail: "Allowlisted path is not a regular Git blob.",
+          },
+        };
+      }
+
+      const reusableEtag = cached?.commitSha === snapshot.commitSha ? cached.etag : undefined;
+      const apiUrl =
+        `https://api.github.com/repos/${this.owner}/${this.repo}/contents/${safePath}` +
+        `?ref=${encodeURIComponent(snapshot.commitSha)}`;
       const res = await this.fetchImpl(apiUrl, {
         method: "GET",
-        headers: this.headers(cached?.etag),
+        headers: this.headers(reusableEtag),
         signal: AbortSignal.timeout(this.timeoutMs),
       });
 
@@ -584,6 +763,7 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
         body: content,
         fetchedAt: now,
         observedAt,
+        commitSha: snapshot.commitSha,
       });
 
       return {
@@ -599,7 +779,23 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
           observedAt,
         },
       };
-    } catch {
+    } catch (err) {
+      if (err instanceof GitHubSnapshotError) {
+        return {
+          status: err.status === 404 ? "missing" : "unavailable",
+          observedAt: null,
+          ...(err.status === 404 ? {} : { errorCode: err.errorCode }),
+          provenance: {
+            source: safePath,
+            origin: "github_api",
+            ref: branchHint,
+            url: webUrl,
+            status: err.status === 404 ? "missing" : "unavailable",
+            observedAt: null,
+            detail: err.detail,
+          },
+        };
+      }
       return {
         status: "unavailable",
         observedAt: null,
