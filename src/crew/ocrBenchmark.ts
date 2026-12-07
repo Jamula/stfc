@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -88,6 +88,26 @@ export const OcrBenchmarkSampleSchema = z
         message: `unsafe screenshotFile '${sample.screenshotFile}': must be a relative path without '..' or Windows-illegal characters`,
       });
     }
+    for (let i = 0; i < sample.groundTruth.length; i++) {
+      const record = sample.groundTruth[i]!;
+      if (record.owned === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["groundTruth", i, "owned"],
+          message: "ground-truth officer records must explicitly set 'owned'",
+        });
+      } else if (record.owned) {
+        for (const field of ["level", "rank", "promotions"] as const) {
+          if (record[field] === undefined) {
+            ctx.addIssue({
+              code: z.ZodIssueCode.custom,
+              path: ["groundTruth", i, field],
+              message: `ground-truth owned officer records must explicitly set '${field}'`,
+            });
+          }
+        }
+      }
+    }
   });
 export type OcrBenchmarkSample = z.infer<typeof OcrBenchmarkSampleSchema>;
 
@@ -102,27 +122,28 @@ export const OcrBenchmarkManifestSchema = z
   })
   .strict()
   .superRefine((manifest, ctx) => {
-    const seen = new Set<string>();
-    const seenFiles = new Set<string>();
+    const seenIds = new Set<string>();
+    const seenScreenshotFiles = new Set<string>();
     for (let i = 0; i < manifest.samples.length; i++) {
       const sample = manifest.samples[i]!;
-      if (seen.has(sample.id)) {
+      if (seenIds.has(sample.id)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["samples", i, "id"],
           message: `duplicate sample id '${sample.id}'`,
         });
       }
-      seen.add(sample.id);
-      const normalizedFile = sample.screenshotFile.replace(/\\/g, "/");
-      if (seenFiles.has(normalizedFile)) {
+      seenIds.add(sample.id);
+
+      const screenshotIdentity = normalizeScreenshotIdentity(sample.screenshotFile);
+      if (seenScreenshotFiles.has(screenshotIdentity)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ["samples", i, "screenshotFile"],
           message: `duplicate screenshotFile '${sample.screenshotFile}'`,
         });
       }
-      seenFiles.add(normalizedFile);
+      seenScreenshotFiles.add(screenshotIdentity);
     }
   });
 export type OcrBenchmarkManifest = z.infer<typeof OcrBenchmarkManifestSchema>;
@@ -321,37 +342,17 @@ export function isPathInside(parentDir: string, candidatePath: string): boolean 
   const rel = path.relative(path.resolve(parentDir), path.resolve(candidatePath));
   return (
     rel === "" ||
-    (!path.isAbsolute(rel) &&
-      rel !== ".." &&
-      !rel.startsWith(`..${path.sep}`))
+    (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
   );
+}
+
+function normalizeScreenshotIdentity(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").normalize("NFC");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
 }
 
 function toPosixRelative(fromDir: string, targetPath: string): string {
   return path.relative(path.resolve(fromDir), path.resolve(targetPath)).split(path.sep).join("/");
-}
-
-async function resolveCanonicalPathAllowingMissing(candidatePath: string): Promise<string> {
-  const resolved = path.resolve(candidatePath);
-  const missingSegments: string[] = [];
-  let current = resolved;
-  while (true) {
-    try {
-      const realParent = await fs.realpath(current);
-      return missingSegments.length === 0
-        ? realParent
-        : path.join(realParent, ...missingSegments.reverse());
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) {
-        return missingSegments.length === 0
-          ? resolved
-          : path.join(resolved, ...missingSegments.reverse());
-      }
-      missingSegments.push(path.basename(current));
-      current = parent;
-    }
-  }
 }
 
 function emptyFieldBreakdown(): FieldAccuracyBreakdown {
@@ -424,6 +425,7 @@ function normalizeOfficerCard(
     record.owned !== undefined
       ? record.owned
       : (record.level ?? 0) >= 1 || (record.rank ?? 0) >= 1 || (record.promotions ?? 0) >= 1;
+
   if (!owned) {
     return {
       card: {
@@ -434,32 +436,32 @@ function normalizeOfficerCard(
     };
   }
 
-  const level = record.level ?? 1;
-  const rank = record.rank ?? 1;
-  const promotions = record.promotions ?? Math.max(0, rank - 1);
-
   return {
     card: {
       officerId: matched.id,
       owned: true,
-      level,
-      rank,
-      promotions,
+      level: record.level,
+      rank: record.rank,
+      promotions: record.promotions,
       confidence: record.confidence,
     },
   };
 }
 
-function toRosterEntry(card: NormalizedOfficerCard): RosterEntry {
-  if (card.owned === false) {
+function toRosterEntry(card: NormalizedOfficerCard): RosterEntry | undefined {
+  if (card.owned === undefined) return undefined;
+  if (!card.owned) {
     return { id: card.officerId, owned: false };
+  }
+  if (card.level === undefined || card.rank === undefined || card.promotions === undefined) {
+    return undefined;
   }
   return {
     id: card.officerId,
     owned: true,
-    level: Math.max(1, Math.min(100, card.level ?? 1)),
-    rank: Math.max(1, Math.min(5, card.rank ?? 1)),
-    promotions: Math.max(0, card.promotions ?? Math.max(0, (card.rank ?? 1) - 1)),
+    level: Math.max(1, Math.min(100, card.level)),
+    rank: Math.max(1, Math.min(5, card.rank)),
+    promotions: Math.max(0, card.promotions),
   };
 }
 
@@ -470,6 +472,32 @@ function computePercentile(sortedValues: readonly number[], percentile: number):
     Math.max(0, Math.ceil((percentile / 100) * sortedValues.length) - 1),
   );
   return sortedValues[idx] ?? 0;
+}
+
+async function canonicalizePath(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const suffix: string[] = [];
+  let cursor = resolved;
+
+  while (true) {
+    try {
+      const existing = await fs.realpath(cursor);
+      return path.resolve(existing, ...suffix.reverse());
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new ScreenshotGuardrailError(
+          `Unable to resolve screenshot path '${resolved}': ${(err as Error).message}`,
+        );
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        throw new ScreenshotGuardrailError(`Unable to resolve screenshot path '${resolved}'.`);
+      }
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
 }
 
 // ── Guardrails against committing raw screenshots ────────────────────
@@ -548,14 +576,38 @@ export interface ScreenshotSafetyCheckOptions {
 export async function assertScreenshotDirectorySafe(
   opts: ScreenshotSafetyCheckOptions,
 ): Promise<void> {
-  const resolvedDir = await resolveCanonicalPathAllowingMissing(opts.screenshotDir);
+  const resolvedDir = path.resolve(opts.screenshotDir);
+  const canonicalDir = await canonicalizePath(resolvedDir);
   const sampleFiles = opts.sampleFiles ?? [];
   const git = opts.git ?? createDefaultGitGuardrailRunner();
+  const samplePaths: Array<{ file: string; canonicalPath: string }> = [];
+  const seenScreenshotTargets = new Set<string>();
 
-  if (opts.repoRoot) {
-    const resolvedRepo = await resolveCanonicalPathAllowingMissing(opts.repoRoot);
-    if (isPathInside(resolvedRepo, resolvedDir)) {
-      const relDir = toPosixRelative(resolvedRepo, resolvedDir);
+  for (const file of sampleFiles) {
+    if (!isSafeRelativeFilename(file)) {
+      throw new ScreenshotGuardrailError(`Unsafe screenshot filename '${file}'.`);
+    }
+    const lexicalSamplePath = path.resolve(resolvedDir, file);
+    const canonicalSamplePath = await canonicalizePath(lexicalSamplePath);
+    if (!isPathInside(canonicalDir, canonicalSamplePath)) {
+      throw new ScreenshotGuardrailError(
+        `Screenshot path '${file}' resolves outside directory '${canonicalDir}'.`,
+      );
+    }
+    const identity = normalizeScreenshotIdentity(canonicalSamplePath);
+    if (seenScreenshotTargets.has(identity)) {
+      throw new ScreenshotGuardrailError(
+        `Screenshot file '${file}' resolves to the same file as another manifest sample; each sample must use a distinct screenshot.`,
+      );
+    }
+    seenScreenshotTargets.add(identity);
+    samplePaths.push({ file, canonicalPath: canonicalSamplePath });
+  }
+
+  const canonicalRepo = opts.repoRoot ? await canonicalizePath(opts.repoRoot) : undefined;
+  if (canonicalRepo) {
+    if (isPathInside(canonicalRepo, canonicalDir)) {
+      const relDir = toPosixRelative(canonicalRepo, canonicalDir);
       if (
         relDir === "" ||
         relDir === "tests" ||
@@ -569,7 +621,7 @@ export async function assertScreenshotDirectorySafe(
         );
       }
 
-      const trackedInDir = git.listTrackedFiles(resolvedRepo, relDir);
+      const trackedInDir = git.listTrackedFiles(canonicalRepo, relDir);
       if (trackedInDir.length > 0) {
         throw new ScreenshotGuardrailError(
           `Refusing to run on '${relDir}': found tracked files in Git (${trackedInDir.slice(0, 5).join(", ")}). ` +
@@ -578,26 +630,43 @@ export async function assertScreenshotDirectorySafe(
       }
 
       const probePath = `${relDir.replace(/\/+$/, "")}/probe-screenshot.png`;
-      if (!git.checkIgnored(resolvedRepo, probePath)) {
+      if (!git.checkIgnored(canonicalRepo, probePath)) {
         throw new ScreenshotGuardrailError(
           `Refusing to run on '${relDir}': directory is inside the repository but NOT gitignored. ` +
             "Move screenshots to data/crew/poc-screenshots/ (or data/crew/ocr-poc/), which are gitignored, or outside the repo.",
         );
       }
 
-      for (const file of sampleFiles) {
-        if (!isSafeRelativeFilename(file)) {
-          throw new ScreenshotGuardrailError(`Unsafe screenshot filename '${file}'.`);
-        }
-        const lexicalSamplePath = path.resolve(resolvedDir, file);
-        const fullSamplePath = await resolveCanonicalPathAllowingMissing(lexicalSamplePath);
-        if (!isPathInside(resolvedDir, fullSamplePath)) {
+      for (const sample of samplePaths) {
+        const relSample = toPosixRelative(canonicalRepo, sample.canonicalPath);
+        if (!git.checkIgnored(canonicalRepo, relSample)) {
           throw new ScreenshotGuardrailError(
-            `Screenshot path '${file}' escapes directory '${resolvedDir}'.`,
+            `Screenshot file '${relSample}' is not gitignored; refusing to process non-ignored in-repo screenshot.`,
           );
         }
-        const relSample = toPosixRelative(resolvedRepo, fullSamplePath);
-        if (!git.checkIgnored(resolvedRepo, relSample)) {
+      }
+    } else {
+      for (const sample of samplePaths) {
+        if (!isPathInside(canonicalRepo, sample.canonicalPath)) continue;
+        const relSample = toPosixRelative(canonicalRepo, sample.canonicalPath);
+        if (
+          relSample === "" ||
+          relSample === "tests" ||
+          relSample.startsWith("tests/") ||
+          relSample === "data/crew/roster" ||
+          relSample.startsWith("data/crew/roster/")
+        ) {
+          throw new ScreenshotGuardrailError(
+            `Refusing to read raw OCR screenshot in protected repository path '${relSample || "."}'.`,
+          );
+        }
+        const trackedSample = git.listTrackedFiles(canonicalRepo, relSample);
+        if (trackedSample.length > 0) {
+          throw new ScreenshotGuardrailError(
+            `Refusing to process tracked repository screenshot '${relSample}'. Raw screenshots must remain untracked.`,
+          );
+        }
+        if (!git.checkIgnored(canonicalRepo, relSample)) {
           throw new ScreenshotGuardrailError(
             `Screenshot file '${relSample}' is not gitignored; refusing to process non-ignored in-repo screenshot.`,
           );
@@ -606,29 +675,19 @@ export async function assertScreenshotDirectorySafe(
     }
   }
 
-  for (const file of sampleFiles) {
-    if (!isSafeRelativeFilename(file)) {
-      throw new ScreenshotGuardrailError(`Unsafe screenshot filename '${file}'.`);
-    }
-    const lexicalSamplePath = path.resolve(resolvedDir, file);
-    const fullSamplePath = await resolveCanonicalPathAllowingMissing(lexicalSamplePath);
-    if (!isPathInside(resolvedDir, fullSamplePath)) {
-      throw new ScreenshotGuardrailError(
-        `Screenshot path '${file}' escapes directory '${resolvedDir}'.`,
-      );
-    }
+  for (const sample of samplePaths) {
     if (opts.requireFilesOnDisk) {
       let stat: Awaited<ReturnType<typeof fs.stat>>;
       try {
-        stat = await fs.stat(fullSamplePath);
+        stat = await fs.stat(sample.canonicalPath);
       } catch {
         throw new ScreenshotGuardrailError(
-          `Missing screenshot file '${file}' in '${resolvedDir}'. Real #85 evaluation requires all referenced iPhone screenshots on disk.`,
+          `Missing screenshot file '${sample.file}' in '${canonicalDir}'. Real #85 evaluation requires all referenced iPhone screenshots on disk.`,
         );
       }
       if (!stat.isFile() || stat.size === 0) {
         throw new ScreenshotGuardrailError(
-          `Screenshot file '${file}' in '${resolvedDir}' is empty or not a regular file.`,
+          `Screenshot file '${sample.file}' in '${canonicalDir}' is empty or not a regular file.`,
         );
       }
     }
@@ -649,7 +708,21 @@ export function scoreScreenshotSample(args: {
     args.confidenceThreshold ?? OCR_POC_ACCEPTANCE_BAR.defaultConfidenceThreshold;
 
   const expectedById = new Map<string, NormalizedOfficerCard>();
-  for (const record of args.sample.groundTruth) {
+  for (const [index, record] of args.sample.groundTruth.entries()) {
+    if (record.owned === undefined) {
+      throw new OcrBenchmarkError(
+        `Ground-truth sample '${args.sample.id}' officer ${index + 1} must explicitly set 'owned'.`,
+      );
+    }
+    if (record.owned) {
+      for (const field of ["level", "rank", "promotions"] as const) {
+        if (record[field] === undefined) {
+          throw new OcrBenchmarkError(
+            `Ground-truth sample '${args.sample.id}' owned officer ${index + 1} must explicitly set '${field}'.`,
+          );
+        }
+      }
+    }
     const normalized = normalizeOfficerCard(record, lookup);
     if (!normalized.card) {
       throw new OcrBenchmarkError(
@@ -670,6 +743,7 @@ export function scoreScreenshotSample(args: {
   const unmatchedOfficers: string[] = [];
   const seenUnmatched = new Set<string>();
   let lowConfidenceCount = 0;
+
   for (const record of args.output.officers) {
     if (record.confidence) {
       for (const score of Object.values(record.confidence)) {
@@ -898,15 +972,21 @@ export function scoreScreenshotSample(args: {
   const fieldAccuracyPct = totalFields === 0 ? 0 : round2((correctFields / totalFields) * 100);
 
   const syntheticTimestamp = "1970-01-01T00:00:00.000Z";
+  const expectedEntries = [...expectedById.values()]
+    .map(toRosterEntry)
+    .filter((entry): entry is RosterEntry => entry !== undefined);
+  const predictedEntries = [...predictedById.values()]
+    .map(toRosterEntry)
+    .filter((entry): entry is RosterEntry => entry !== undefined);
   const expectedRoster: Roster = {
     account: "benchmark",
     last_updated: syntheticTimestamp,
-    officers: [...expectedById.values()].map(toRosterEntry).sort((a, b) => a.id.localeCompare(b.id)),
+    officers: expectedEntries.sort((a, b) => a.id.localeCompare(b.id)),
   };
   const predictedRoster: Roster = {
     account: "benchmark",
     last_updated: syntheticTimestamp,
-    officers: [...predictedById.values()].map(toRosterEntry).sort((a, b) => a.id.localeCompare(b.id)),
+    officers: predictedEntries.sort((a, b) => a.id.localeCompare(b.id)),
   };
 
   return {
@@ -975,7 +1055,7 @@ export async function evaluateOcrAdapter(args: {
 
   const sampleCount = sampleResults.length;
   const distinctScreenshotCount = new Set(
-    args.manifest.samples.map((sample) => sample.screenshotFile.replace(/\\/g, "/")),
+    args.manifest.samples.map((sample) => normalizeScreenshotIdentity(sample.screenshotFile)),
   ).size;
   const totalCpuMs = sampleResults.reduce((sum, item) => sum + item.elapsedMs, 0);
   const sortedCpuMs = sampleResults.map((item) => item.elapsedMs).sort((a, b) => a - b);
@@ -1043,7 +1123,7 @@ export async function evaluateOcrAdapter(args: {
   }
   if (!criteria.minSamples) {
     unmetCriteria.push(
-      `Sample count ${sampleCount} is below required minimum of ${OCR_POC_ACCEPTANCE_BAR.minSampleCount} screenshots.`,
+      `Distinct screenshot count ${distinctScreenshotCount} is below required minimum of ${OCR_POC_ACCEPTANCE_BAR.minSampleCount}.`,
     );
   }
   if (!criteria.fieldAccuracy) {
@@ -1137,8 +1217,7 @@ export async function runOcrBenchmarkSuite(args: {
     repoRoot: args.repoRoot,
     sampleFiles: parsedManifest.samples.map((s) => s.screenshotFile),
     requireFilesOnDisk:
-      parsedManifest.datasetKind === "real-screenshots" &&
-      (args.requireFilesOnDisk ?? true),
+      parsedManifest.datasetKind === "real-screenshots" && (args.requireFilesOnDisk ?? true),
     git: args.git,
   });
 
@@ -1293,6 +1372,34 @@ export interface CommandExtractorConfig {
   batchReviewSeconds?: number;
 }
 
+function terminateExtractorProcess(
+  child: ChildProcess,
+  signal: NodeJS.Signals,
+): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+
+  if (process.platform === "win32") {
+    const args = ["/PID", String(pid), "/T"];
+    if (signal === "SIGKILL") args.push("/F");
+    const result = spawnSync("taskkill", args, {
+      encoding: "utf8",
+      stdio: "ignore",
+      timeout: 1_000,
+      windowsHide: true,
+    });
+    if (!result.error && result.status === 0) return;
+    child.kill(signal);
+    return;
+  }
+
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    child.kill(signal);
+  }
+}
+
 /**
  * Spawns a local CPU-only extractor command for each screenshot.
  * Passes the screenshot path via the `STFC_OCR_SCREENSHOT_PATH` env var and
@@ -1321,6 +1428,7 @@ export function createCommandExtractorAdapter(
       }>((resolve, reject) => {
         const child = spawn(config.command, childArgs, {
           stdio: ["ignore", "pipe", "pipe"],
+          detached: process.platform !== "win32",
           env: {
             ...process.env,
             STFC_OCR_SCREENSHOT_PATH: screenshotPath,
@@ -1334,35 +1442,38 @@ export function createCommandExtractorAdapter(
         let err = "";
         let didTimeout = false;
         let settled = false;
-        let graceTimer: ReturnType<typeof setTimeout> | undefined;
-        let finalExitCode: number | null = null;
+        let forceTimer: NodeJS.Timeout | undefined;
 
-        const timer = setTimeout(() => {
-          didTimeout = true;
-          child.kill("SIGTERM");
-          graceTimer = setTimeout(() => {
-            if (process.platform === "win32" && child.pid !== undefined) {
-              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
-                stdio: "ignore",
-                windowsHide: true,
-              }).unref();
-            } else {
-              child.kill("SIGKILL");
-            }
-            finishResolve();
-          }, 1000);
-        }, timeoutMs);
-
-        const finishResolve = (exitCodeOverride?: number | null): void => {
+        const settle = (
+          result:
+            | {
+                stdout: string;
+                stderr: string;
+                exitCode: number | null;
+                timedOut: boolean;
+              }
+            | OcrBenchmarkError,
+        ): void => {
           if (settled) return;
           settled = true;
           clearTimeout(timer);
-          if (graceTimer) clearTimeout(graceTimer);
-          if (exitCodeOverride !== undefined) finalExitCode = exitCodeOverride;
-          child.stdout.destroy();
-          child.stderr.destroy();
-          resolve({ stdout: out, stderr: err, exitCode: finalExitCode, timedOut: didTimeout });
+          if (forceTimer) clearTimeout(forceTimer);
+          if (result instanceof OcrBenchmarkError) {
+            reject(result);
+          } else {
+            resolve(result);
+          }
         };
+
+        const timer = setTimeout(() => {
+          didTimeout = true;
+          terminateExtractorProcess(child, "SIGKILL");
+          forceTimer = setTimeout(() => {
+            child.stdout.destroy();
+            child.stderr.destroy();
+            settle({ stdout: out, stderr: err, exitCode: null, timedOut: true });
+          }, 500);
+        }, timeoutMs);
 
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
@@ -1373,18 +1484,14 @@ export function createCommandExtractorAdapter(
           err += chunk;
         });
         child.on("error", (spawnErr) => {
-          if (settled) return;
-          settled = true;
-          clearTimeout(timer);
-          if (graceTimer) clearTimeout(graceTimer);
-          reject(
+          settle(
             new OcrBenchmarkError(
               `Adapter '${config.id}' failed to spawn '${config.command}': ${spawnErr.message}`,
             ),
           );
         });
         child.on("close", (code) => {
-          finishResolve(code);
+          settle({ stdout: out, stderr: err, exitCode: code, timedOut: didTimeout });
         });
       });
 

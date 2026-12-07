@@ -12,7 +12,6 @@ import {
   createSyntheticDryRunBundle,
   findTrackedScreenshotViolations,
   formatIssue85MarkdownReport,
-  isPathInside,
   OCR_POC_ACCEPTANCE_BAR,
   OcrBenchmarkError,
   OcrBenchmarkManifestSchema,
@@ -113,7 +112,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       screenType: "officers-grid",
       groundTruth: [
         { id: "kirk", owned: true, level: 45, rank: 4, promotions: 3 },
-        { id: "t-pring", owned: true, level: 30, rank: 5 }, // promotions defaults to rank - 1 = 4
+        { id: "t-pring", owned: true, level: 30, rank: 5, promotions: 4 },
         { id: "byr-chkelrer", owned: true, level: 10, rank: 2, promotions: 1 },
         { id: "gorkon", owned: false },
       ],
@@ -179,32 +178,6 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "chen" && c.change === "added"));
   });
 
-  it("scores omitted prediction fields as missing instead of defaulting them", async () => {
-    const db = await getDb();
-    const sample: OcrBenchmarkSample = {
-      id: "shot-incomplete",
-      screenshotFile: "shot-incomplete.png",
-      screenType: "officers-grid",
-      groundTruth: [{ id: "kirk", owned: true, level: 1, rank: 1, promotions: 0 }],
-    };
-
-    const incomplete = scoreScreenshotSample({
-      sample,
-      database: db,
-      output: {
-        elapsedMs: 100,
-        officers: [{ id: "kirk", owned: true }],
-      },
-    });
-
-    assert.equal(incomplete.correctFields, 1);
-    assert.equal(incomplete.totalFields, 4);
-    assert.equal(incomplete.fieldAccuracyPct, 25);
-    assert.ok(incomplete.mismatches.some((m) => m.field === "level" && m.actual === null));
-    assert.ok(incomplete.mismatches.some((m) => m.field === "rank" && m.actual === null));
-    assert.ok(incomplete.mismatches.some((m) => m.field === "promotions" && m.actual === null));
-  });
-
   it("rejects unknown ground-truth officer IDs loudly", async () => {
     const db = await getDb();
     assert.throws(
@@ -214,13 +187,86 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
             id: "shot-bad",
             screenshotFile: "shot-bad.png",
             screenType: "officers-grid",
-            groundTruth: [{ id: "not-a-real-officer", owned: true, level: 10, rank: 1 }],
+            groundTruth: [
+              {
+                id: "not-a-real-officer",
+                owned: true,
+                level: 10,
+                rank: 1,
+                promotions: 0,
+              },
+            ],
           },
           database: db,
           output: { elapsedMs: 100, officers: [] },
         }),
       OcrBenchmarkError,
     );
+  });
+
+  it("scores omitted prediction fields as missing instead of defaulting them", async () => {
+    const db = await getDb();
+    const sample: OcrBenchmarkSample = {
+      id: "shot-missing-fields",
+      screenshotFile: "shot-missing-fields.png",
+      screenType: "officers-grid",
+      groundTruth: [
+        { id: "kirk", owned: true, level: 1, rank: 1, promotions: 0 },
+      ],
+    };
+
+    const score = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk", owned: true }],
+      },
+    });
+
+    assert.equal(score.correctFields, 1);
+    assert.equal(score.totalFields, 4);
+    assert.equal(score.fieldAccuracyPct, 25);
+    assert.deepEqual(
+      score.mismatches.map((mismatch) => mismatch.field),
+      ["level", "rank", "promotions"],
+    );
+    assert.ok(
+      score.rosterDiff.changes.some(
+        (change) => change.officer_id === "kirk" && change.change === "removed",
+      ),
+    );
+
+    assert.throws(
+      () =>
+        scoreScreenshotSample({
+          sample: {
+            ...sample,
+            groundTruth: [{ id: "kirk", owned: true, level: 1, rank: 1 }],
+          },
+          database: db,
+          output: { elapsedMs: 100, officers: [] },
+        }),
+      /must explicitly set 'promotions'/,
+    );
+
+    const ownershipUnknown = scoreScreenshotSample({
+      sample: {
+        id: "shot-missing-owned",
+        screenshotFile: "shot-missing-owned.png",
+        screenType: "officers-grid",
+        groundTruth: [{ id: "gorkon", owned: false }],
+      },
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "gorkon" }],
+      },
+    });
+    assert.equal(ownershipUnknown.correctFields, 1);
+    assert.equal(ownershipUnknown.totalFields, 2);
+    assert.equal(ownershipUnknown.mismatches[0]?.field, "owned");
+    assert.equal(ownershipUnknown.mismatches[0]?.actual, null);
   });
 
   it("never marks synthetic-dry-run fixtures as PASS even when 20 samples clear every numeric bar", async () => {
@@ -384,9 +430,6 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       listTrackedFiles: () => ["data/crew/poc-screenshots/leaked.png"],
     };
 
-    assert.equal(isPathInside(REPO_ROOT, path.join(REPO_ROOT, "..screenshots")), true);
-    assert.equal(isPathInside(REPO_ROOT, path.join(path.dirname(REPO_ROOT), "..outside")), false);
-
     // Protected repo paths must always be blocked.
     await assert.rejects(
       assertScreenshotDirectorySafe({
@@ -403,6 +446,33 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         git: { checkIgnored: () => true, listTrackedFiles: () => [] },
       }),
       ScreenshotGuardrailError,
+    );
+
+    // A child directory whose name begins with ".." is still inside the repo and
+    // must not bypass the gitignored-path checks.
+    await assert.rejects(
+      assertScreenshotDirectorySafe({
+        screenshotDir: path.join(REPO_ROOT, "..screenshots"),
+        repoRoot: REPO_ROOT,
+        git: mockGitUnignored,
+      }),
+      ScreenshotGuardrailError,
+    );
+
+    await assert.rejects(
+      assertScreenshotDirectorySafe({
+        screenshotDir: path.dirname(REPO_ROOT),
+        repoRoot: REPO_ROOT,
+        sampleFiles: [
+          path.relative(
+            path.dirname(REPO_ROOT),
+            path.join(REPO_ROOT, "tests", "crew", "outside-root-reference.png"),
+          ),
+        ],
+        requireFilesOnDisk: false,
+        git: { checkIgnored: () => true, listTrackedFiles: () => [] },
+      }),
+      /protected repository path/,
     );
 
     // Non-gitignored directory inside repo must be blocked.
@@ -435,31 +505,19 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
             {
               id: "bad-path",
               screenshotFile: "../secret.png",
-              groundTruth: [{ id: "kirk", owned: true, level: 1, rank: 1 }],
+              groundTruth: [
+                {
+                  id: "kirk",
+                  owned: true,
+                  level: 1,
+                  rank: 1,
+                  promotions: 0,
+                },
+              ],
             },
           ],
         }),
       /unsafe screenshotFile/,
-    );
-    assert.throws(
-      () =>
-        OcrBenchmarkManifestSchema.parse({
-          schemaVersion: 1,
-          datasetKind: "real-screenshots",
-          samples: [
-            {
-              id: "shot-one",
-              screenshotFile: "same.png",
-              groundTruth: [{ id: "kirk", owned: true, level: 1, rank: 1 }],
-            },
-            {
-              id: "shot-two",
-              screenshotFile: "same.png",
-              groundTruth: [{ id: "kirk", owned: true, level: 1, rank: 1 }],
-            },
-          ],
-        }),
-      /duplicate screenshotFile/,
     );
     await assert.rejects(
       assertScreenshotDirectorySafe({
@@ -469,39 +527,116 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       ScreenshotGuardrailError,
     );
 
-    const db = await getDb();
-    const synthetic = createSyntheticDryRunBundle();
-    await assert.rejects(
-      runOcrBenchmarkSuite({
-        manifest: synthetic.manifest,
-        screenshotDir: path.join(REPO_ROOT, "tests", "crew"),
-        adapters: synthetic.adapters,
-        database: db,
-        repoRoot: REPO_ROOT,
-      }),
-      ScreenshotGuardrailError,
+    assert.throws(
+      () =>
+        OcrBenchmarkManifestSchema.parse({
+          schemaVersion: 1,
+          datasetKind: "real-screenshots",
+          samples: [
+            {
+              id: "shot-01",
+              screenshotFile: "same.png",
+              groundTruth: [
+                {
+                  id: "kirk",
+                  owned: true,
+                  level: 1,
+                  rank: 1,
+                  promotions: 0,
+                },
+              ],
+            },
+            {
+              id: "shot-02",
+              screenshotFile: "same.png",
+              groundTruth: [
+                {
+                  id: "spock",
+                  owned: true,
+                  level: 1,
+                  rank: 1,
+                  promotions: 0,
+                },
+              ],
+            },
+          ],
+        }),
+      /duplicate screenshotFile/,
     );
 
-    const symlinkRoot = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-symlink-"));
+    const tempRoot = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-symlink-"));
     try {
-      const alias = path.join(symlinkRoot, "protected-alias");
+      const outsideDir = path.join(tempRoot, "outside");
+      const screenshotDir = path.join(tempRoot, "screenshots");
+      const protectedRepoAlias = path.join(tempRoot, "protected-repo-alias");
+      await fs.mkdir(outsideDir);
+      await fs.mkdir(screenshotDir);
+      const escapeAlias = path.join(screenshotDir, "escape");
       await fs.symlink(
-        path.join(REPO_ROOT, "tests", "crew"),
-        alias,
+        outsideDir,
+        escapeAlias,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir,
+          sampleFiles: ["escape"],
+          requireFilesOnDisk: false,
+        }),
+        /resolves outside directory/,
+      );
+
+      const sharedTarget = path.join(screenshotDir, "target");
+      const sharedAlias = path.join(screenshotDir, "alias");
+      await fs.mkdir(sharedTarget);
+      await fs.writeFile(path.join(sharedTarget, "shared.png"), "image");
+      await fs.symlink(
+        sharedTarget,
+        sharedAlias,
         process.platform === "win32" ? "junction" : "dir",
       );
       await assert.rejects(
         assertScreenshotDirectorySafe({
-          screenshotDir: alias,
+          screenshotDir,
+          sampleFiles: ["target/shared.png", "alias/shared.png"],
+          requireFilesOnDisk: true,
+        }),
+        /same file as another manifest sample/,
+      );
+
+      await fs.symlink(
+        path.join(REPO_ROOT, "tests"),
+        protectedRepoAlias,
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir: protectedRepoAlias,
           repoRoot: REPO_ROOT,
-          requireFilesOnDisk: false,
           git: { checkIgnored: () => true, listTrackedFiles: () => [] },
         }),
-        ScreenshotGuardrailError,
+        /protected repository path/,
       );
     } finally {
-      await fs.rm(symlinkRoot, { recursive: true, force: true });
+      await fs.rm(tempRoot, { recursive: true, force: true });
     }
+
+    await assert.rejects(
+      runOcrBenchmarkSuite({
+        manifest: buildSampleBatch(1, "synthetic-dry-run"),
+        screenshotDir: path.join(REPO_ROOT, "tests", "crew"),
+        adapters: [
+          createJsonPredictionsAdapter(
+            buildPerfectPredictions(buildSampleBatch(1, "synthetic-dry-run")),
+          ),
+        ],
+        database: await getDb(),
+        repoRoot: REPO_ROOT,
+        requireFilesOnDisk: false,
+      }),
+      /protected repository path/,
+    );
 
     // Real-checkout invariant: data/crew/poc-screenshots/ is gitignored and no media binaries are tracked.
     assert.deepEqual(findTrackedScreenshotViolations(REPO_ROOT), []);
@@ -745,24 +880,88 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         /exited with code 3/,
       );
 
-      const timeoutCmd = createCommandExtractorAdapter({
+      const hungScript = path.join(dir, "hung-extractor.mjs");
+      await fs.writeFile(
+        hungScript,
+        [
+          'import { spawn } from "node:child_process";',
+          'process.on("SIGTERM", () => {});',
+          'spawn(process.execPath, ["-e", "process.on(\\\"SIGTERM\\\",()=>{}); setInterval(()=>{}, 1000);"], { stdio: ["ignore", "inherit", "inherit"] });',
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const hungCmd = createCommandExtractorAdapter({
         id: "cmd-timeout",
         label: "Cmd Timeout",
         strategy: "crop-ocr",
         command: process.execPath,
-        args: ["-e", "setInterval(() => {}, 1000);"],
+        args: [hungScript],
         compressedModelWeightMb: 50,
         runtimeDescription: "hung extractor",
-        timeoutMs: 50,
+        timeoutMs: 100,
       });
+      const timeoutStart = Date.now();
       await assert.rejects(
-        timeoutCmd.extract({
+        hungCmd.extract({
           sample: manifest.samples[0]!,
           screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
           database: db,
         }),
-        /timed out after 50ms/,
+        /timed out after 100ms/,
       );
+      assert.ok(Date.now() - timeoutStart < 3_000, "timeout should settle independently of close");
+
+      const descendantPidFile = path.join(dir, "hung-descendant.pid");
+      const earlyExitScript = path.join(dir, "hung-extractor-early-close.mjs");
+      const descendantProgram = [
+        'require("node:fs").writeFileSync(' +
+          `${JSON.stringify(descendantPidFile)}, String(process.pid));`,
+        'process.on("SIGTERM", () => {});',
+        "setInterval(() => {}, 1000);",
+      ].join(" ");
+      await fs.writeFile(
+        earlyExitScript,
+        [
+          'import { spawn } from "node:child_process";',
+          `const descendantProgram = ${JSON.stringify(descendantProgram)};`,
+          'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const earlyCloseCmd = createCommandExtractorAdapter({
+        id: "cmd-timeout-tree",
+        label: "Cmd Timeout Tree",
+        strategy: "crop-ocr",
+        command: process.execPath,
+        args: [earlyExitScript],
+        compressedModelWeightMb: 50,
+        runtimeDescription: "extractor with detached-output descendant",
+        timeoutMs: 500,
+      });
+      await assert.rejects(
+        earlyCloseCmd.extract({
+          sample: manifest.samples[0]!,
+          screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+          database: db,
+        }),
+        /timed out after 500ms/,
+      );
+      const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
+      let descendantAlive = false;
+      try {
+        process.kill(descendantPid, 0);
+        descendantAlive = true;
+      } catch {
+        descendantAlive = false;
+      }
+      if (descendantAlive) {
+        process.kill(descendantPid, "SIGKILL");
+      }
+      assert.equal(descendantAlive, false, "timeout should terminate extractor descendants");
 
       // 5) Direct Node 26 invocation of scripts/ocr-benchmark.ts works without tsx.
       const direct = spawnSync(

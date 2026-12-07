@@ -144,7 +144,10 @@ npm run crew:ocr-benchmark -- \
 
 Raw screenshots must stay in gitignored local folders
 (`data/crew/poc-screenshots/`, `data/crew/ocr-poc/`, or outside the checkout)
-and are never committed.
+and are never committed. Each manifest sample must reference a distinct
+screenshot. Ground-truth owned officers must explicitly provide `owned`,
+`level`, `rank`, and `promotions`; omitted prediction fields are scored as
+missing rather than replaced with roster defaults.
 
 ### Independent v1.5 review gate
 
