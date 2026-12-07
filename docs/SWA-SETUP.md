@@ -119,8 +119,11 @@ print or share secret values. Azure app registrations, federated credentials,
 for this workflow.
 
 The deployment workflow skips deployment and preview teardown when the
-repository secret is unavailable. Check the latest workflow summary before
-assuming that a deployment or teardown completed.
+repository secret is unavailable. A push to `main` adds a failed
+`deployment-blocked` job so a missing-secret run cannot appear as a successful
+production deployment. PR preview events may skip without a repository secret,
+but their workflow summary must also be checked before assuming a preview or
+teardown completed.
 
 ---
 

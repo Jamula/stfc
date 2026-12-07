@@ -67,6 +67,9 @@ export interface DailyManifestEntry extends PersistedDailyManifestEntry {
   note?: string;
   access?: string;
   retention?: string;
+  verification?: string;
+  verified_sha256?: string;
+  verified_size_bytes?: number;
 }
 
 export interface DailyManifest {
@@ -192,6 +195,14 @@ const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
 
 class R2UploadFailureError extends Error {}
+class R2VerificationFailureError extends Error {
+  readonly preserveObject: boolean;
+
+  constructor(message: string, options?: { preserveObject?: boolean; cause?: unknown }) {
+    super(message, options?.cause ? { cause: options.cause } : undefined);
+    this.preserveObject = options?.preserveObject ?? false;
+  }
+}
 
 function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
   if (!payload || typeof payload !== "object") {
@@ -723,7 +734,7 @@ async function signedR2Request({
   fetchImpl = fetch as unknown as SignedR2FetchImpl,
   now = new Date(),
   timeoutMs = R2_REQUEST_TIMEOUT_MS,
-}: SignedR2RequestOptions & { method: "PUT" | "DELETE" }): Promise<{
+}: SignedR2RequestOptions & { method: "PUT" | "DELETE" | "GET" }): Promise<{
   bucket: string;
   key: string;
   sha256: string;
@@ -786,13 +797,20 @@ async function signedR2Request({
         signal: controller.signal,
       });
     } catch (error: unknown) {
-      const action = method === "PUT" ? "upload" : "cleanup";
+      const action =
+        method === "PUT" ? "upload" : method === "GET" ? "verification" : "cleanup";
       if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
         const failure = `R2 ${action} failed: request timed out`;
         if (method === "PUT") {
           throw new R2UploadFailureError(
             `${failure}; outcome uncertain; possible object at ${config.bucket}/${key}`,
             { cause: error },
+          );
+        }
+        if (method === "GET") {
+          throw new R2VerificationFailureError(
+            `R2 verification failed: request timed out; object at ${config.bucket}/${key} was not retried`,
+            { preserveObject: true, cause: error },
           );
         }
         throw new Error(failure, { cause: error });
@@ -804,6 +822,13 @@ async function signedR2Request({
           { cause: error },
         );
       }
+      if (method === "GET") {
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new R2VerificationFailureError(
+          `R2 verification failed: ${reason}; object location: ${config.bucket}/${key}`,
+          { preserveObject: true, cause: error },
+        );
+      }
       throw error;
     }
 
@@ -811,8 +836,27 @@ async function signedR2Request({
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
     }
     if (!response.ok) {
-      const body: string = typeof response.text === "function" ? await response.text() : "";
-      const action = method === "PUT" ? "upload" : "cleanup";
+      let body = "";
+      if (typeof response.text === "function") {
+        try {
+          body = await response.text();
+        } catch (error: unknown) {
+          if (method === "GET") {
+            throw new R2VerificationFailureError(
+              `R2 verification failed: error response body could not be read; object location: ${config.bucket}/${key}`,
+              { preserveObject: response.status !== 404, cause: error },
+            );
+          }
+          if (method === "PUT") {
+            throw new R2UploadFailureError(
+              `R2 upload failed: status ${String(response.status)}; upload error response body could not be read; outcome uncertain; possible object at ${config.bucket}/${key}`,
+              { cause: error },
+            );
+          }
+        }
+      }
+      const action =
+        method === "PUT" ? "upload" : method === "GET" ? "verification" : "cleanup";
       const failure = `R2 ${action} failed: status ${String(response.status)}${body ? ` ${body.slice(0, 200)}` : ""}`;
       if (method === "PUT") {
         const location =
@@ -821,7 +865,37 @@ async function signedR2Request({
             : `object location: ${config.bucket}/${key}`;
         throw new R2UploadFailureError(`${failure}; ${location}`);
       }
+      if (method === "GET") {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: status ${String(response.status)}${body ? ` ${body.slice(0, 200)}` : ""}; object location: ${config.bucket}/${key}`,
+          { preserveObject: response.status !== 404, },
+        );
+      }
       throw new Error(failure);
+    }
+
+    if (method === "GET") {
+      if (typeof response.arrayBuffer !== "function") {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: retrieved object has no byte body; object location: ${config.bucket}/${key}`,
+          { preserveObject: true },
+        );
+      }
+      let retrievedBuffer: Buffer;
+      try {
+        retrievedBuffer = Buffer.from(await response.arrayBuffer());
+      } catch (error: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: retrieved object body could not be read; object location: ${config.bucket}/${key}`,
+          { preserveObject: true, cause: error },
+        );
+      }
+      return {
+        bucket: config.bucket,
+        key,
+        sha256: sha256Hex(retrievedBuffer),
+        size: retrievedBuffer.byteLength,
+      };
     }
 
     return { bucket: config.bucket, key, sha256: payloadHash, size: buffer.byteLength };
@@ -837,6 +911,23 @@ export async function uploadR2Object(options: SignedR2RequestOptions): Promise<{
   size: number;
 }> {
   return signedR2Request({ ...options, method: "PUT" });
+}
+
+export async function verifyR2Object(
+  options: SignedR2RequestOptions & { expectedSha256: string; expectedSize: number },
+): Promise<{ bucket: string; key: string; sha256: string; size: number }> {
+  const retrieved = await signedR2Request({ ...options, method: "GET" });
+  if (retrieved.size !== options.expectedSize) {
+    throw new R2VerificationFailureError(
+      `R2 verification failed: retrieved object size mismatch (expected ${options.expectedSize}, got ${retrieved.size}); object location: ${retrieved.bucket}/${retrieved.key}`,
+    );
+  }
+  if (retrieved.sha256 !== options.expectedSha256) {
+    throw new R2VerificationFailureError(
+      `R2 verification failed: retrieved object SHA-256 mismatch (expected ${options.expectedSha256}, got ${retrieved.sha256}); object location: ${retrieved.bucket}/${retrieved.key}`,
+    );
+  }
+  return retrieved;
 }
 
 async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
@@ -938,6 +1029,39 @@ async function handleGameStateCommand({
     fetchImpl: fetchImpl as SignedR2FetchImpl,
     now,
   });
+  let verified: { bucket: string; key: string; sha256: string; size: number };
+  try {
+    verified = await verifyR2Object({
+      config: r2Config,
+      key: r2Key,
+      expectedSha256: upload.sha256,
+      expectedSize: upload.size,
+      fetchImpl: fetchImpl as SignedR2FetchImpl,
+      now,
+    });
+  } catch (error: unknown) {
+    if (error instanceof R2VerificationFailureError && error.preserveObject) {
+      throw error;
+    }
+    try {
+      await deleteR2Object({
+        config: r2Config,
+        key: r2Key,
+        fetchImpl: fetchImpl as SignedR2FetchImpl,
+        now: nowFn(),
+      });
+    } catch (cleanupError: unknown) {
+      const verificationFailure =
+        error instanceof Error ? error.message : String(error);
+      const cleanupFailure =
+        cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+      throw new Error(
+        `R2 verification failed (${verificationFailure}); R2 cleanup also failed (${cleanupFailure})`,
+        { cause: new AggregateError([error, cleanupError]) },
+      );
+    }
+    throw error;
+  }
 
   const sourceUrl =
     typeof payload.jumplink === "string" && payload.jumplink.length > 0
@@ -960,6 +1084,9 @@ async function handleGameStateCommand({
     r2_key: upload.key,
     filename_original: String(attachment.filename),
     filename_stored: cleanName,
+    verification: "retrieved-byte-match",
+    verified_sha256: verified.sha256,
+    verified_size_bytes: verified.size,
   };
 
   let commitPushed = false;
@@ -978,7 +1105,10 @@ async function handleGameStateCommand({
       uploader: safeUploaderHandle,
       note: safeNote,
       access: "signed-url-required",
-      retention: "forever",
+      retention: "owner-decision-pending",
+      verification: "retrieved-byte-match",
+      verified_sha256: verified.sha256,
+      verified_size_bytes: verified.size,
     });
     await writeDailyJsonAtomic(manifestPath, manifestDoc, writeFileImpl, renameImpl);
 
@@ -1040,6 +1170,9 @@ async function handleGameStateCommand({
     }
     commitPushed = true;
   } catch (error: unknown) {
+    if (error instanceof R2VerificationFailureError && error.preserveObject) {
+      throw error;
+    }
     if (!commitPushed && !publicationUncertain) {
       try {
         await deleteR2Object({

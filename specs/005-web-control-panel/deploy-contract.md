@@ -172,3 +172,8 @@ These are infrastructure prerequisites; the workflow YAML and this contract are
 complete and can be merged before provisioning.
 Issue #127 retains `status:blocked` until owner provisioning and deployment
 verification are complete.
+
+If `AZURE_STATIC_WEB_APPS_API_TOKEN` is absent, deploy and teardown skip. A
+push to `main` is additionally blocked by a failing `deployment-blocked` job;
+the run summary identifies the missing secret without exposing any credential
+value. A skipped preview or teardown is not deployment evidence.

@@ -178,6 +178,11 @@ async function document(path: string, ref: string): Promise<DashboardDocument> {
   return { path, ref, content: result.content };
 }
 
+async function optionalDocument(path: string, ref: string): Promise<DashboardDocument | null> {
+  const result = await fetchContent(path, { ref });
+  return result ? { path, ref, content: result.content } : null;
+}
+
 async function runArtifacts(): Promise<RunResult[]> {
   const directory = await listDirectory("data/runs", { ref: "main" });
   if (!directory) return [];
@@ -196,14 +201,28 @@ async function runArtifacts(): Promise<RunResult[]> {
 export async function loadDashboard(tab: DashboardTab, query: RunQuery): Promise<DashboardData> {
   const data: DashboardData = { available: true, message: null, documents: [], runs: [] };
   switch (tab) {
-    case "redeems":
-      data.documents = [await document("docs/redeem-history.md", "automation-state")];
+    case "redeems": {
+      const redemptionHistory = await optionalDocument("docs/redeem-history.md", "automation-state");
+      if (!redemptionHistory) {
+        data.available = false;
+        data.message = "No committed redemption history is available on automation-state.";
+        break;
+      }
+      data.documents = [redemptionHistory];
       break;
-    case "crew":
-      data.documents = [await document("data/crew/officers.json", "main")];
+    }
+    case "crew": {
+      const crewSource = await optionalDocument("data/crew/officers.json", "main");
+      if (!crewSource) {
+        data.available = false;
+        data.message = "No committed crew officer source is available on main.";
+        break;
+      }
+      data.documents = [crewSource];
       // Bad JSON must not look like successfully loaded crew data.
       if (!Array.isArray(JSON.parse(data.documents[0]!.content))) throw new Error("Invalid crew data");
       break;
+    }
     case "digests": {
       const directory = await listDirectory("data/digests", { ref: "automation-state" });
       if (!directory) {

@@ -751,7 +751,7 @@ endpoint. The handler commits only small, diff-friendly metadata for new uploads
 daily `data/discord/game-state/YYYY-MM-DD/` folder:
 
 - `manifest.json` — R2 bucket/key, SHA-256, size, content type, signed-access
-  requirement, and retention (`forever` for the current implementation).
+  requirement, and retention (`owner-decision-pending` until #164 is approved).
 - `<filename>.lineage.json` — Discord source, uploader, note, capture time, and
   the same R2 integrity fields.
 - `_index.json` — the daily query index used for lightweight browsing.

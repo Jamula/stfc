@@ -1059,6 +1059,19 @@ describe("workflow consolidation", () => {
       dependencies.includes("preflight"),
       "SWA deployment must also wait for the deployment-token presence probe",
     );
+
+    const blocked = swa.workflow.jobs?.["deployment-blocked"];
+    assert.ok(blocked, "a push to main must have an explicit missing-token block");
+    assert.match(
+      String(blocked.if),
+      /github\.event_name\s*==\s*'push'.*has-token\s*!=\s*'true'/,
+      "the block job must fail only the unprovisioned main-push path",
+    );
+    assert.match(
+      (blocked.steps ?? []).map((step) => step.run ?? "").join("\n"),
+      /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
+      "the block job must publish a redacted visible failure",
+    );
     const deploySteps = deploy.steps ?? [];
     const webBuild = deploySteps.findIndex((step) =>
       step.run?.trim() === "npm run build" && step["working-directory"] === "web",
