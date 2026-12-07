@@ -94,13 +94,15 @@ describe("crew OCR extraction", () => {
           { id: "spock", owned: true, level: 25, rank: 2, promotions: 1 },
         ],
       };
-      const after = mergeRosterWithOcr({
-        before,
-        observations: extraction.observations,
-        mode: "overwrite",
-        now: new Date("2026-12-06T20:00:00Z"),
-      });
-      assert.deepEqual(after.officers, []);
+      assert.throws(
+        () => mergeRosterWithOcr({
+          before,
+          observations: extraction.observations,
+          mode: "overwrite",
+          now: new Date("2026-12-06T20:00:00Z"),
+        }),
+        /no OCR observations meet the field confidence floors/,
+      );
       assert.equal(OCR_FIELD_CONFIDENCE_FLOOR, 0.55);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

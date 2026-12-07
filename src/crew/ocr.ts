@@ -461,6 +461,21 @@ function deduplicateObservations(
       continue;
     }
     const merged: OcrOfficerObservation = { ...existing };
+    if (observation.confidence.name > existing.confidence.name) {
+      merged.name = observation.name;
+      merged.confidence = {
+        ...merged.confidence,
+        name: observation.confidence.name,
+      };
+      if (observation.owned) {
+        merged.owned = true;
+      } else {
+        merged.owned = false;
+        delete merged.level;
+        delete merged.rank;
+        delete merged.promotions;
+      }
+    }
     for (const field of ["level", "rank", "promotions"] as const) {
       const candidateConfidence = observation.confidence[field];
       const existingConfidence = existing.confidence[field];
@@ -473,7 +488,11 @@ function deduplicateObservations(
         merged.confidence = { ...merged.confidence, [field]: candidateConfidence };
       }
     }
-    if (observation.owned === false && existing.owned === true) {
+    if (
+      observation.owned === false &&
+      existing.owned === true &&
+      observation.confidence.name >= existing.confidence.name
+    ) {
       merged.owned = false;
       delete merged.level;
       delete merged.rank;
@@ -515,6 +534,11 @@ export function mergeRosterWithOcr(args: {
         promotions: observation.promotions ?? observation.rank! - 1,
       }))
       .sort((a, b) => a.id.localeCompare(b.id));
+    if (officers.length === 0) {
+      throw new OcrError(
+        "Refusing overwrite: no OCR observations meet the field confidence floors.",
+      );
+    }
 
     return {
       account: args.before.account,
