@@ -1,0 +1,193 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  evaluatePullRequestReviewGate,
+  evaluateReviewGate,
+  evaluateLocalV15Acceptance,
+  formatReviewGateReport,
+  formatLocalAcceptanceReport,
+  parsePullRequestNumbers,
+} from "../../scripts/crew-review-gate.ts";
+
+function approvedPullRequest(number = 90) {
+  return {
+    number,
+    title: "v1.5 roster sync",
+    state: "MERGED",
+    isDraft: false,
+    mergedAt: "2026-12-06T12:00:00Z",
+    comments: [
+      { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR." },
+      { author: { login: "kirk" }, body: "**APPROVE**\nKirk independently reviewed this PR." },
+      { author: { login: "picard" }, body: "**APPROVE**\nPicard independently reviewed this PR." },
+    ],
+  };
+}
+
+describe("crew review gate", () => {
+  it("passes only a merged PR with all required approval headers", () => {
+    const verdict = evaluatePullRequestReviewGate(approvedPullRequest());
+    assert.equal(verdict.ready, true);
+    assert.deepEqual(verdict.reviewerVerdicts.map((item) => item.reviewer), [
+      "Garak",
+      "Kirk",
+      "Picard",
+    ]);
+  });
+
+  it("fails a draft PR even when approval comments exist", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      isDraft: true,
+    });
+    assert.equal(verdict.ready, false);
+    assert.ok(verdict.reasons.includes("pull request is still a draft"));
+  });
+
+  it("fails an open PR without inventing approval evidence", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      state: "OPEN",
+      mergedAt: null,
+    });
+    assert.equal(verdict.ready, false);
+    assert.ok(verdict.reasons.some((reason) => reason.includes("not merged metadata")));
+  });
+
+  it("rejects inconsistent merged state and mergedAt metadata", () => {
+    const inconsistentState = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      state: "OPEN",
+      mergedAt: "2026-12-06T12:00:00Z",
+    });
+    assert.equal(inconsistentState.ready, false);
+
+    const missingTimestamp = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      state: "MERGED",
+      mergedAt: null,
+    });
+    assert.equal(missingTimestamp.ready, false);
+  });
+
+  it("rejects APPROVE headers from a wrong reviewer identity", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        { author: { login: "attacker" }, body: "**APPROVE**\nGarak Kirk Picard." },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts.every((item) => item.approved === false), true);
+  });
+
+  it("rejects APPROVE text attached to a non-approved review state", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [],
+      reviews: [
+        { author: { login: "garak" }, state: "CHANGES_REQUESTED", body: "**APPROVE**" },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+  });
+
+  it("rejects impossible or malformed merged timestamps", () => {
+    for (const mergedAt of ["2026-02-30T12:00:00Z", "2026-12-06", "0"]) {
+      const verdict = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        mergedAt,
+      });
+      assert.equal(verdict.ready, false);
+    }
+  });
+
+  it("requires exact APPROVE header text", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        { author: { login: "garak" }, body: "**APPROVE** — Garak" },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+  });
+
+  it("rejects any malformed PR number in a supplied list", () => {
+    assert.throws(() => parsePullRequestNumbers("88,invalid,89"), /invalid PR number list/);
+    assert.throws(() => parsePullRequestNumbers("999999999999999999999999999"), /invalid PR number list/);
+  });
+
+  it("requires an exact APPROVE header named for each reviewer", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR." },
+        { author: { login: "picard" }, body: "Picard reviewed this PR, but there is no header." },
+        { author: { login: "kirk" }, body: "**CHANGES_REQUESTED**\nKirk found a blocker." },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, true);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Kirk")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Picard")?.approved, false);
+  });
+
+  it("fails closed when no linked PRs are supplied", () => {
+    const result = evaluateReviewGate([]);
+    assert.equal(result.ready, false);
+    assert.equal(formatReviewGateReport(result).includes("No linked pull requests"), true);
+  });
+
+  it("treats every supplied PR as required", () => {
+    const result = evaluateReviewGate([
+      approvedPullRequest(88),
+      {
+        ...approvedPullRequest(89),
+        isDraft: true,
+      },
+    ]);
+    assert.equal(result.ready, false);
+  });
+
+  it("returns a fail-closed local acceptance matrix", () => {
+    const result = evaluateLocalV15Acceptance({
+      pocEvidenceAvailable: false,
+      hasR2SourceContract: true,
+      hasNoCdnBinarySourceContract: true,
+      hasHumanReviewContract: true,
+      hasRosterDiffImplementation: true,
+      hasLocalRosterImportImplementation: true,
+      hasScreenshotPrivacyGuard: true,
+      hasOcrPipeline: false,
+      hasR2AccessImplementation: false,
+      hasRosterSyncWorkflow: false,
+      hasPrAutomation: false,
+      hasReviewGate: true,
+    });
+    assert.equal(result.ready, false);
+    assert.equal(
+      result.items.find((item) => item.gate === "OCR POC real-data evidence")?.status,
+      "BLOCKED",
+    );
+    assert.match(formatLocalAcceptanceReport(result), /does not claim live R2 access/);
+  });
+
+  it("passes the local matrix only when implementation evidence is complete", () => {
+    const result = evaluateLocalV15Acceptance({
+      pocEvidenceAvailable: true,
+      hasR2SourceContract: true,
+      hasNoCdnBinarySourceContract: true,
+      hasHumanReviewContract: true,
+      hasRosterDiffImplementation: true,
+      hasLocalRosterImportImplementation: true,
+      hasScreenshotPrivacyGuard: true,
+      hasOcrPipeline: true,
+      hasR2AccessImplementation: true,
+      hasRosterSyncWorkflow: true,
+      hasPrAutomation: true,
+      hasReviewGate: true,
+    });
+    assert.equal(result.ready, true);
+  });
+});
