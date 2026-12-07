@@ -12,7 +12,8 @@ import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 
-import { mergeIntoEnv, mergeAfterIdentityConfirmation, captureToken, verifyAccountId, validateRecoveryBaseline, readAccountName, readExpectedAccountId, main } from "../../scripts/capture-token.mjs";
+import { mergeIntoEnv, mergeAfterIdentityConfirmation, captureToken, verifyAccountId, validateRecoveryBaseline, readAccountName, readExpectedAccountId, main } from "../../scripts/capture-token.ts";
+import { readMaskedLine, runRecoverAuth, validateSingleLineBackup } from "../../scripts/recover-auth.ts";
 
 // ---------------------------------------------------------------------------
 // Fake fixture values — clearly not real credentials.
@@ -34,6 +35,14 @@ function makeTmpEnv(content: string): string {
   const envFile = join(dir, ".env");
   writeFileSync(envFile, content, "utf8");
   return envFile;
+}
+
+function makeLoginRequest() {
+  return {
+    url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/auth/login",
+    method: () => "POST",
+    headers: () => ({}),
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -312,14 +321,16 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     assert.deepEqual(await promise, { token: "fake.token.value", source: "request header" });
     assert.equal(context.listenerCount("request"), 0);
     assert.equal(context.listenerCount("response"), 0);
+    assert.equal(context.listenerCount("requestfinished"), 0);
+    assert.equal(context.listenerCount("requestfailed"), 0);
     const child = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { EventEmitter } from 'node:events';
-      import { captureToken } from './scripts/capture-token.mjs';
+      import { captureToken } from './scripts/capture-token.ts';
       const context = new EventEmitter();
       const result = captureToken({ context, timeoutMs: 30000 });
       context.emit('request', { url: () => 'https://cdn-nv3-webstore-api.startrek.digitgaming.com/x', headers: () => ({ authorization: 'Bearer a.b.c' }) });
       await result;
-    `], { cwd: process.cwd(), timeout: 5000, encoding: "utf8" });
+    `], { cwd: process.cwd(), timeout: 15000, encoding: "utf8" });
     assert.equal(child.status, 0, child.stderr || String(child.error));
   });
 
@@ -334,14 +345,177 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     for (const event of ["changed", "ambiguous"]) {
       const context = new EventEmitter();
       const request = (token: string) => ({ url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test", headers: () => ({ authorization: `Bearer ${token}` }) });
-      const capture = captureToken({ context, timeoutMs: 30000, closeAfterCapture: async () => {
-        if (event === "changed") context.emit("request", request("different.token.value"));
-        else context.emit("response", { url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/auth/login", request: () => ({ method: () => "POST" }), status: () => 200, json: async () => { throw new Error("unreadable"); } });
-      } });
+      const capture = captureToken({ context, timeoutMs: 30000, closeAfterCapture: async () => {} });
       context.emit("request", request("first.token.value"));
+      if (event === "changed") context.emit("request", request("different.token.value"));
+      else {
+        const login = makeLoginRequest();
+        context.emit("request", login);
+        context.emit("response", {
+          url: () => login.url(), request: () => login, status: () => 200,
+          json: async () => { throw new Error("unreadable"); },
+        });
+        context.emit("requestfinished", login);
+      }
       await assert.rejects(capture, /ambiguous or the browser token changed/);
       assert.equal(context.listenerCount("request"), 0);
       assert.equal(context.listenerCount("response"), 0);
+      assert.equal(context.listenerCount("requestfinished"), 0);
+      assert.equal(context.listenerCount("requestfailed"), 0);
+    }
+  });
+
+  it("drains login response reads before closing and fails closed on a drain timeout", async () => {
+    const context = new EventEmitter();
+    let resolveBody!: (body: { accessToken: string }) => void;
+    let closed = false;
+    const capture = captureToken({
+      context, timeoutMs: 30_000, responseDrainTimeoutMs: 1000,
+      closeAfterCapture: async () => { closed = true; },
+    });
+    const token = "first.token.value";
+    const login = makeLoginRequest();
+    context.emit("request", {
+      url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+      headers: () => ({ authorization: `Bearer ${token}` }),
+    });
+    context.emit("request", login);
+    context.emit("response", {
+      url: () => login.url(), request: () => login, status: () => 200,
+      json: () => new Promise<{ accessToken: string }>((resolve) => { resolveBody = resolve; }),
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(closed, false, "browser must remain open while the login response is unread");
+    resolveBody({ accessToken: token });
+    context.emit("requestfinished", login);
+    assert.deepEqual(await capture, { token, source: "request header" });
+    assert.equal(closed, true);
+
+    const timedOutContext = new EventEmitter();
+    let timeoutClosed = false;
+    const timedOut = captureToken({
+      context: timedOutContext, timeoutMs: 30_000, responseDrainTimeoutMs: 10,
+      closeAfterCapture: async () => { timeoutClosed = true; },
+    });
+    const timedOutLogin = makeLoginRequest();
+    timedOutContext.emit("request", {
+      url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+      headers: () => ({ authorization: `Bearer ${token}` }),
+    });
+    timedOutContext.emit("request", timedOutLogin);
+    timedOutContext.emit("response", {
+      url: () => timedOutLogin.url(), request: () => timedOutLogin, status: () => 200,
+      json: () => new Promise(() => {}),
+    });
+    await assert.rejects(timedOut, /ambiguous or the browser token changed/);
+    assert.equal(timeoutClosed, true);
+  });
+
+  it("fails closed when closing would cancel a login request still in flight after token capture", async () => {
+    const context = new EventEmitter();
+    const token = "first.token.value";
+    const login = makeLoginRequest();
+    let closed = false;
+    const capture = captureToken({
+      context, timeoutMs: 30_000, responseDrainTimeoutMs: 20,
+      closeAfterCapture: async () => {
+        closed = true;
+        context.emit("requestfailed", login);
+      },
+    });
+    context.emit("request", {
+      url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+      headers: () => ({ authorization: `Bearer ${token}` }),
+    });
+    context.emit("request", login);
+
+    await assert.rejects(capture, /ambiguous or the browser token changed/);
+    assert.equal(closed, true, "the browser may close only after the bounded request drain");
+    assert.equal(context.listenerCount("request"), 0);
+    assert.equal(context.listenerCount("requestfinished"), 0);
+    assert.equal(context.listenerCount("requestfailed"), 0);
+  });
+
+  it("yields for an in-flight login without a response reader and fails closed at its deadline", async () => {
+    const token = "first.token.value";
+    const context = new EventEmitter();
+    const login = makeLoginRequest();
+    let closed = false;
+    const capture = captureToken({
+      context, timeoutMs: 30_000, responseDrainTimeoutMs: 1000,
+      closeAfterCapture: async () => { closed = true; },
+    });
+    context.emit("request", {
+      url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+      headers: () => ({ authorization: `Bearer ${token}` }),
+    });
+    context.emit("request", login);
+    setTimeout(() => {
+      context.emit("response", {
+        url: () => login.url(), request: () => login, status: () => 200,
+        json: async () => ({ accessToken: token }),
+      });
+      context.emit("requestfinished", login);
+    }, 10);
+
+    assert.deepEqual(await capture, { token, source: "request header" });
+    assert.equal(closed, true, "the capture should wait for the pending login lifecycle to complete");
+    assert.equal(context.listenerCount("request"), 0);
+    assert.equal(context.listenerCount("response"), 0);
+    assert.equal(context.listenerCount("requestfinished"), 0);
+    assert.equal(context.listenerCount("requestfailed"), 0);
+
+    const unresolvedContext = new EventEmitter();
+    const unresolved = captureToken({
+      context: unresolvedContext, timeoutMs: 30_000, responseDrainTimeoutMs: 10,
+      closeAfterCapture: async () => {},
+    });
+    unresolvedContext.emit("request", {
+      url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+      headers: () => ({ authorization: `Bearer ${token}` }),
+    });
+    unresolvedContext.emit("request", makeLoginRequest());
+    await assert.rejects(unresolved, /ambiguous or the browser token changed/);
+    assert.equal(unresolvedContext.listenerCount("request"), 0);
+    assert.equal(unresolvedContext.listenerCount("response"), 0);
+    assert.equal(unresolvedContext.listenerCount("requestfinished"), 0);
+    assert.equal(unresolvedContext.listenerCount("requestfailed"), 0);
+  });
+
+  it("drains ambiguous login responses that begin during closure without unhandled rejections", async () => {
+    for (const responseKind of ["different-token", "unreadable"] as const) {
+      const context = new EventEmitter();
+      const token = "first.token.value";
+      let unhandled: unknown;
+      const onUnhandled = (reason: unknown) => { unhandled = reason; };
+      process.on("unhandledRejection", onUnhandled);
+      try {
+        const capture = captureToken({
+          context, timeoutMs: 30_000, responseDrainTimeoutMs: 1000,
+          closeAfterCapture: async () => {
+            const login = makeLoginRequest();
+            context.emit("request", login);
+            context.emit("response", {
+              url: () => login.url(), request: () => login, status: () => 200,
+              json: async () => {
+                await new Promise((resolve) => setImmediate(resolve));
+                if (responseKind === "unreadable") throw new Error("synthetic response read failure");
+                return { accessToken: "second.token.value" };
+              },
+            });
+            context.emit("requestfinished", login);
+          },
+        });
+        context.emit("request", {
+          url: () => "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/test",
+          headers: () => ({ authorization: `Bearer ${token}` }),
+        });
+        await assert.rejects(capture, /ambiguous or the browser token changed/);
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(unhandled, undefined);
+      } finally {
+        process.off("unhandledRejection", onUnhandled);
+      }
     }
   });
 
@@ -349,13 +523,13 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     const dir = dirname(makeTmpEnv(""));
     tmpDirs.push(dir);
     mkdirSync(join(dir, "scripts"));
-    const script = join(dir, "scripts", "capture-token.mjs");
-    const source = readFileSync(join(process.cwd(), "scripts", "capture-token.mjs"), "utf8");
+    const script = join(dir, "scripts", "capture-token.ts");
+    const source = readFileSync(join(process.cwd(), "scripts", "capture-token.ts"), "utf8");
     const identityMutant = source.replace("actual !== null && actual === expectedId", "actual !== null");
     assert.notEqual(identityMutant, source, "identity gate must be present in the real source");
     writeFileSync(script, identityMutant);
     const identity = spawnSync(process.execPath, ["--input-type=module", "-e", `
-      import { verifyAccountId } from './scripts/capture-token.mjs';
+      import { verifyAccountId } from './scripts/capture-token.ts';
       if (await verifyAccountId('one.two.three', 'expected', async () => new Response('{"payload":{"accountId":"other"}}'))) process.exit(17);
     `], { cwd: dir, encoding: "utf8", timeout: 15000 });
     assert.equal(identity.status, 17, "mismatched-identity regression must be detected");
@@ -364,7 +538,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     writeFileSync(script, tokenMutant);
     const token = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { EventEmitter } from 'node:events';
-      import { captureToken } from './scripts/capture-token.mjs';
+      import { captureToken } from './scripts/capture-token.ts';
       const ctx = new EventEmitter();
       const req = token => ({ url: () => 'https://cdn-nv3-webstore-api.startrek.digitgaming.com/x', headers: () => ({ authorization: 'Bearer ' + token }) });
       const result = captureToken({ context: ctx, timeoutMs: 1000, closeAfterCapture: async () => ctx.emit('request', req('two.two.two')) });
@@ -450,8 +624,8 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     const dir = dirname(envFile);
     tmpDirs.push(dir);
     mkdirSync(join(dir, "scripts"));
-    const script = join(dir, "scripts", "capture-token.mjs");
-    copyFileSync(join(process.cwd(), "scripts", "capture-token.mjs"), script);
+    const script = join(dir, "scripts", "capture-token.ts");
+    copyFileSync(join(process.cwd(), "scripts", "capture-token.ts"), script);
     for (const [args, message] of [
       [[], /private identifier input is invalid/],
       [["--headless"], /requires a visible browser/],
@@ -459,7 +633,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       [["--name", "main"], /private account selection/],
     ] as const) {
       const result = spawnSync(process.execPath, [script, "--timeout", "1", ...args], {
-        cwd: dir, input: "yes\n", encoding: "utf8", timeout: 5000,
+        cwd: dir, input: "yes\n", encoding: "utf8", timeout: 15000,
         env: { ...process.env, STFC_EMAIL: "", STFC_PASSWORD: "", STFC_OTP: "" },
       });
       assert.equal(result.status, 1, result.stderr || String(result.error));
@@ -469,7 +643,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       assert.equal(readFileSync(envFile, "utf8"), original);
     }
     const ci = spawnSync(process.execPath, [script, "--ci", "--headless"], {
-      cwd: dir, encoding: "utf8", timeout: 5000,
+      cwd: dir, encoding: "utf8", timeout: 15000,
       env: { ...process.env, STFC_EMAIL: "", STFC_PASSWORD: "", STFC_OTP: "" },
     });
     assert.equal(ci.status, 2);
@@ -477,96 +651,212 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     assert.equal(readFileSync(envFile, "utf8"), original);
   });
 
-  it("rejects Windows PowerShell 5 before requesting or writing the backup", (t) => {
+  it("rejects older Node versions before requesting or writing the backup", async () => {
     const dir = dirname(makeTmpEnv(""));
     tmpDirs.push(dir);
     rmSync(join(dir, ".env"));
-    const script = join(dir, "recover-auth.ps1");
-    copyFileSync(join(process.cwd(), "recover-auth.ps1"), script);
-    let available = 0;
-    for (const [command, message] of [["powershell", /PowerShell 7 or later is required.*pwsh/]] as const) {
-      const probe = spawnSync(command, ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" });
-      if (probe.error || probe.status !== 0 || (command === "powershell" && Number(probe.stdout.trim()) >= 7)) continue;
-      available++;
-      const shellArgs = command === "powershell" ? ["-NoProfile", "-ExecutionPolicy", "Bypass"] : ["-NoProfile"];
-      const result = spawnSync(command, [...shellArgs, "-File", script], {
-        cwd: dir, input: "\n", encoding: "utf8", timeout: 30000,
-      });
-      assert.equal(result.status, 1, result.stderr || String(result.error));
-      assert.match(result.stdout + result.stderr, message);
-      assert.doesNotMatch(result.stdout + result.stderr, /Complete backup|Paste the complete/);
-      assert.throws(() => readFileSync(join(dir, ".env")), /ENOENT/);
-    }
-    if (available === 0) t.skip("PowerShell not installed");
+    const logs: string[] = [];
+    let backupRequested = false;
+    const status = await runRecoverAuth({
+      rootDir: dir,
+      nodeVersion: "24.11.0",
+      log: (line) => logs.push(line),
+      readBackup: async () => {
+        backupRequested = true;
+        return "";
+      },
+    });
+    assert.equal(status, 1);
+    assert.equal(backupRequested, false);
+    assert.match(logs.join("\n"), /Node\.js 26 or later is required/);
+    assert.doesNotMatch(logs.join("\n"), /Complete backup|Paste the complete/);
+    assert.throws(() => readFileSync(join(dir, ".env")), /ENOENT/);
   });
 
-  it("checks prerequisites before requesting or writing a backup", (t) => {
-    const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" });
-    if (pwsh.error) return t.skip("PowerShell not installed");
+  it("checks prerequisites and backup integrity before writing .env", async () => {
     const envFile = makeTmpEnv("");
     const dir = dirname(envFile);
     tmpDirs.push(dir);
     rmSync(envFile);
-    copyFileSync(join(process.cwd(), "recover-auth.ps1"), join(dir, "recover-auth.ps1"));
-    const wrapper = join(dir, "preflight.ps1");
-    writeFileSync(wrapper, `
-function node { $global:LASTEXITCODE = 1 }
-function gh { }
-function Read-Host { throw 'backup must not be requested' }
-& "$PSScriptRoot\\recover-auth.ps1"
-exit $LASTEXITCODE
-`, "utf8");
-    const result = spawnSync("pwsh", ["-NoProfile", "-File", wrapper], { cwd: dir, encoding: "utf8", timeout: 30000 });
-    assert.equal(result.status, 1, result.stderr);
-    assert.match(result.stdout, /install the project dependencies and Playwright Chromium/);
-    assert.doesNotMatch(result.stdout + result.stderr, /backup must not be requested/);
+
+    const preflightLogs: string[] = [];
+    const preflightStatus = await runRecoverAuth({
+      rootDir: dir,
+      nodeVersion: "26.13.1",
+      preflight: () => false,
+      log: (line) => preflightLogs.push(line),
+      readBackup: async () => {
+        throw new Error("backup must not be requested");
+      },
+    });
+    assert.equal(preflightStatus, 1);
+    assert.match(preflightLogs.join("\n"), /install the project dependencies and Playwright Chromium/);
     assert.throws(() => readFileSync(envFile), /ENOENT/);
+
+    for (const bad of [
+      "",
+      "{}",
+      "[]",
+      '[{"name":"main","token":"not-jwt"}]',
+      '[{"name":"main","token":"a.b.c"},{"name":"main","token":"d.e.f"}]',
+      '[{"name":"main","name":"dup","token":"a.b.c"}]',
+      '[{"name":"a\'b","token":"a.b.c"}]',
+      '[{"name":"a\\\\b","token":"a.b.c"}]',
+      '[{"name":"   ","token":"a.b.c"}]',
+    ]) {
+      assert.throws(() => validateSingleLineBackup(bad));
+    }
+    assert.equal(validateSingleLineBackup('[{"name":"main#1","token":"aaa.bbb.ccc"}]'), 1);
+
+    let maskedOutput = "";
+    const stdin = Object.assign(new EventEmitter(), {
+      isTTY: true,
+      isRaw: false,
+      setRawMode(value: boolean) {
+        this.isRaw = value;
+      },
+      resume() {},
+      pause() {},
+    });
+    const stdout = {
+      isTTY: true,
+      write: (value: string) => {
+        maskedOutput += value;
+      },
+    };
+    const maskedPromise = readMaskedLine("Complete backup: ", { stdin, stdout });
+    stdin.emit("data", Buffer.from('[{"name":"main","token":"secret.jwt.val"}]\r'));
+    assert.equal(await maskedPromise, '[{"name":"main","token":"secret.jwt.val"}]');
+    assert.doesNotMatch(maskedOutput, /secret\.jwt\.val/);
   });
 
-  it("quotes hash values for Node and restores the caller's environment", (t) => {
-    const pwsh = spawnSync("pwsh", ["-NoProfile", "-Command", "$PSVersionTable.PSVersion.Major"], { encoding: "utf8" });
-    if (pwsh.error) return t.skip("PowerShell not installed");
+  it("quotes hash values for Node and restores the caller's environment", async () => {
     const envFile = makeTmpEnv("");
     const dir = dirname(envFile);
     tmpDirs.push(dir);
     rmSync(envFile);
-    copyFileSync(join(process.cwd(), "recover-auth.ps1"), join(dir, "recover-auth.ps1"));
-    const wrapper = join(dir, "check.ps1");
-    const executable = process.execPath.replace(/'/g, "''");
-    writeFileSync(wrapper, `
-$ErrorActionPreference = 'Stop'
-$global:step = 0
-function Read-Host {
-  param([string]$Prompt, [switch]$AsSecureString)
-  $global:step++
-  if ($global:step -eq 1) { return ConvertTo-SecureString $env:CAPTURE_TEST_BASELINE -AsPlainText -Force }
-  if ($global:step -eq 2) { return 'YES' }
-  return 'YES'
-}
-function gh { }
-function node {
-  if ($args -contains '--input-type=module') { $global:LASTEXITCODE = 0; return }
-  if ($env:GH_REPO -ne 'original/repo' -or $env:GH_HOST -ne 'original.host' -or $env:STFC_EMAIL -or $env:STFC_PASSWORD -or $env:STFC_OTP -or $env:STFC_DEBUG_DIR) { throw 'incorrect child environment' }
-  $envPath = Join-Path $PSScriptRoot '.env'
-  & '${executable}' "--env-file=$envPath" -e "if (process.env.STFC_ACCOUNTS !== process.env.CAPTURE_TEST_BASELINE) process.exit(3)"
-  if ($LASTEXITCODE -ne 0) { throw 'invalid env value' }
-  if ($env:CAPTURE_TEST_THROW -eq 'yes') { throw 'simulated capture error' }
-  $global:LASTEXITCODE = 0
-}
-$env:GH_REPO = 'original/repo'; $env:GH_HOST = 'original.host'; $env:STFC_EMAIL = 'original-email'
-$env:STFC_PASSWORD = 'original-password'; $env:STFC_OTP = 'original-otp'; $env:STFC_DEBUG_DIR = 'original-debug'
-$caught = $false
-try { & "$PSScriptRoot\\recover-auth.ps1" } catch { if ($env:CAPTURE_TEST_THROW -ne 'yes' -or $_.Exception.Message -ne 'simulated capture error') { throw }; $caught = $true }
-if ($env:CAPTURE_TEST_THROW -eq 'yes' -and -not $caught) { throw 'expected simulated error' }
-if ($env:GH_REPO -ne 'original/repo' -or $env:GH_HOST -ne 'original.host' -or $env:STFC_EMAIL -ne 'original-email' -or $env:STFC_PASSWORD -ne 'original-password' -or $env:STFC_OTP -ne 'original-otp' -or $env:STFC_DEBUG_DIR -ne 'original-debug') { throw 'environment not restored' }
-`, "utf8");
+    const baseline = '[{"name":"main#1","token":"aaa.bbb.ccc"}]';
+
     for (const shouldThrow of [false, true]) {
-      if (shouldThrow) rmSync(envFile);
-      const result = spawnSync("pwsh", ["-NoProfile", "-File", wrapper], {
-        encoding: "utf8",
-        env: { ...process.env, CAPTURE_TEST_BASELINE: `[{"name":"main#1","token":"aaa.bbb.ccc"}]`, CAPTURE_TEST_THROW: shouldThrow ? "yes" : "no" },
-      });
-      assert.equal(result.status, 0, result.stderr || result.stdout);
+      if (shouldThrow) rmSync(envFile, { force: true });
+      const callerEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        GH_REPO: "original/repo",
+        GH_HOST: "original.host",
+        STFC_EMAIL: "original-email",
+        STFC_PASSWORD: "original-password",
+        STFC_OTP: "original-otp",
+        STFC_DEBUG_DIR: "original-debug",
+      };
+
+      const run = () =>
+        runRecoverAuth({
+          rootDir: dir,
+          nodeVersion: "26.13.1",
+          env: callerEnv,
+          preflight: () => true,
+          log: () => {},
+          readBackup: async () => baseline,
+          confirmConditions: async () => "YES",
+          runCapture: ({ env: childEnv }) => {
+            assert.equal(childEnv["GH_REPO"], "original/repo");
+            assert.equal(childEnv["GH_HOST"], "original.host");
+            assert.equal(childEnv["STFC_EMAIL"], undefined);
+            assert.equal(childEnv["STFC_PASSWORD"], undefined);
+            assert.equal(childEnv["STFC_OTP"], undefined);
+            assert.equal(childEnv["STFC_DEBUG_DIR"], undefined);
+
+            const parsed = spawnSync(
+              process.execPath,
+              [`--env-file=${envFile}`, "-e", "process.stdout.write(process.env.STFC_ACCOUNTS ?? '')"],
+              { encoding: "utf8" },
+            );
+            assert.equal(parsed.status, 0);
+            assert.equal(parsed.stdout, baseline);
+            if (shouldThrow) throw new Error("simulated capture error");
+            return 0;
+          },
+        });
+
+      if (shouldThrow) {
+        await assert.rejects(run(), /simulated capture error/);
+      } else {
+        assert.equal(await run(), 0);
+      }
+
+      assert.equal(callerEnv["GH_REPO"], "original/repo");
+      assert.equal(callerEnv["GH_HOST"], "original.host");
+      assert.equal(callerEnv["STFC_EMAIL"], "original-email");
+      assert.equal(callerEnv["STFC_PASSWORD"], "original-password");
+      assert.equal(callerEnv["STFC_OTP"], "original-otp");
+      assert.equal(callerEnv["STFC_DEBUG_DIR"], "original-debug");
     }
+  });
+
+  it("fails fast before prompting on pre-existing .env and fails closed on concurrent .env creation", async () => {
+    const existingContent = "STFC_ACCOUNTS='[{\"name\":\"existing\",\"token\":\"a.b.c\"}]'\n";
+    const envFile = makeTmpEnv(existingContent);
+    const dir = dirname(envFile);
+    tmpDirs.push(dir);
+    const validBaseline = '[{"name":"main","token":"aaa.bbb.ccc"}]';
+
+    // 1. Pre-existing .env stops before requesting backup or confirmation.
+    let prompted = false;
+    const preExistingLogs: string[] = [];
+    const preExistingStatus = await runRecoverAuth({
+      rootDir: dir,
+      nodeVersion: "26.13.1",
+      preflight: () => true,
+      log: (line) => preExistingLogs.push(line),
+      readBackup: async () => {
+        prompted = true;
+        return validBaseline;
+      },
+      confirmConditions: async () => {
+        prompted = true;
+        return "YES";
+      },
+    });
+    assert.equal(preExistingStatus, 1);
+    assert.equal(prompted, false);
+    assert.match(preExistingLogs.join("\n"), /already has an \.env/);
+    assert.equal(readFileSync(envFile, "utf8"), existingContent);
+
+    // 2. Cancelled/declined recovery never leaves an empty .env behind.
+    rmSync(envFile);
+    const declinedStatus = await runRecoverAuth({
+      rootDir: dir,
+      nodeVersion: "26.13.1",
+      preflight: () => true,
+      log: () => {},
+      readBackup: async () => validBaseline,
+      confirmConditions: async () => "NO",
+    });
+    assert.equal(declinedStatus, 1);
+    assert.throws(() => readFileSync(envFile), /ENOENT/);
+
+    // 3. Concurrent .env creation before exclusive open fails closed without overwriting.
+    const concurrentContent = "STFC_ACCOUNTS='[{\"name\":\"concurrent\",\"token\":\"x.y.z\"}]'\n";
+    let captureRan = false;
+    const concurrentLogs: string[] = [];
+    const concurrentStatus = await runRecoverAuth({
+      rootDir: dir,
+      nodeVersion: "26.13.1",
+      preflight: () => true,
+      log: (line) => concurrentLogs.push(line),
+      readBackup: async () => validBaseline,
+      confirmConditions: async () => {
+        writeFileSync(envFile, concurrentContent, "utf8");
+        return "YES";
+      },
+      runCapture: () => {
+        captureRan = true;
+        return 0;
+      },
+    });
+    assert.equal(concurrentStatus, 1);
+    assert.equal(captureRan, false);
+    assert.match(concurrentLogs.join("\n"), /could not safely create \.env/);
+    assert.equal(readFileSync(envFile, "utf8"), concurrentContent);
   });
 });

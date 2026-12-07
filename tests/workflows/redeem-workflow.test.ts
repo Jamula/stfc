@@ -18,6 +18,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
+import { parse } from "yaml";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const WORKFLOW = path.join(REPO_ROOT, ".github", "workflows", "redeem.yml");
@@ -40,10 +43,130 @@ function getNamedStep(source: string, name: string): string {
   return source.slice(start, end === -1 ? source.length : end);
 }
 
-const ALERT_SCRIPT = path.join(REPO_ROOT, "scripts", "dead-token-alert.mjs");
+const ALERT_SCRIPT = path.join(REPO_ROOT, "scripts", "dead-token-alert.ts");
 const alertScript = readIfExists(ALERT_SCRIPT);
 
 describe(".github/workflows/redeem.yml", () => {
+  it("selects Azure only for complete configuration and refuses every partial combination", () => {
+    const workflow = parse(yaml!);
+    const step = workflow.jobs.redeem.steps.find(
+      (entry: { id?: string }) => entry.id === "token_source",
+    );
+    const script = step.run.split("<<'NODE'\n")[1].replace(/\nNODE\s*$/, "");
+    const keys = Object.keys(step.env);
+    const values: Record<string, string> = {
+      AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",
+      AZURE_TENANT_ID: "fixture.onmicrosoft.com",
+      AZURE_SUBSCRIPTION_ID: "33333333-3333-3333-3333-333333333333",
+      AZURE_TOKEN_STORAGE_ACCOUNT: "teststorage1",
+      AZURE_TOKEN_CONTAINER: "private-token-store",
+      AZURE_TOKEN_BLOB: "fixture/accounts.json",
+    };
+    assert.equal(keys.length, 6);
+    const directory = fs.mkdtempSync(path.join(tmpdir(), "stfc-source-"));
+    try {
+      for (let mask = 0; mask < 64; mask++) {
+        const output = path.join(directory, "output");
+        fs.writeFileSync(output, "");
+        const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_OUTPUT: output };
+        keys.forEach((key, index) => { env[key] = mask & (1 << index) ? values[key] : ""; });
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], { env, encoding: "utf8" });
+        const complete = mask === 0 || mask === 63;
+        assert.equal(result.status, complete ? 0 : 1, `configuration mask ${mask}`);
+        assert.equal(fs.readFileSync(output, "utf8"),
+          complete ? `source=${mask === 63 ? "azure" : "secret"}\n` : "",
+          `source output for mask ${mask}`);
+        if (!complete) assert.match(result.stderr, /incomplete; refusing secret fallback/);
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses secret fallback for each invalid complete Azure configuration without logging values", () => {
+    const workflow = parse(yaml!);
+    const step = workflow.jobs.redeem.steps.find(
+      (entry: { id?: string }) => entry.id === "token_source",
+    );
+    const script = step.run.split("<<'NODE'\n")[1].replace(/\nNODE\s*$/, "");
+    const values: Record<string, string> = {
+      AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",
+      AZURE_TENANT_ID: "fixture.onmicrosoft.com",
+      AZURE_SUBSCRIPTION_ID: "33333333-3333-3333-3333-333333333333",
+      AZURE_TOKEN_STORAGE_ACCOUNT: "teststorage1",
+      AZURE_TOKEN_CONTAINER: "private-token-store",
+      AZURE_TOKEN_BLOB: "fixture/accounts.json",
+    };
+    const invalidValues: Record<string, string> = {
+      AZURE_CLIENT_ID: "invalid-client-marker",
+      AZURE_TENANT_ID: "invalid tenant marker",
+      AZURE_SUBSCRIPTION_ID: "invalid-subscription-marker",
+      AZURE_TOKEN_STORAGE_ACCOUNT: "InvalidStorageMarker",
+      AZURE_TOKEN_CONTAINER: "invalid--container-marker",
+      AZURE_TOKEN_BLOB: "x".repeat(1025),
+    };
+    const directory = fs.mkdtempSync(path.join(tmpdir(), "stfc-source-invalid-"));
+    try {
+      const output = path.join(directory, "output");
+      for (const [key, value] of Object.entries(invalidValues)) {
+        fs.writeFileSync(output, "");
+        const result = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+          env: { ...process.env, ...values, [key]: value, GITHUB_OUTPUT: output },
+          encoding: "utf8",
+        });
+        assert.equal(result.status, 1, `${key} must fail closed`);
+        assert.match(result.stderr, /invalid; refusing secret fallback/);
+        assert.ok(result.stderr.includes(key));
+        assert.ok(!(result.stdout + result.stderr).includes(value));
+        for (const validValue of Object.values(values)) {
+          assert.ok(!(result.stdout + result.stderr).includes(validValue));
+        }
+        assert.equal(fs.readFileSync(output, "utf8"), "");
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves the entire legacy inventory without logging it and fails closed on invalid data", () => {
+    const workflow = parse(yaml!);
+    const step = workflow.jobs.redeem.steps.find(
+      (entry: { name?: string }) => entry.name === "Load legacy account tokens",
+    );
+    assert.equal(step.env.STFC_ACCOUNTS, "${{ secrets.STFC_ACCOUNTS }}");
+    assert.match(step.run, /refresh override\(s\) were rejected/);
+    assert.ok(step.run.indexOf("await mergeAvailableRefreshedAccounts(") < step.run.indexOf("writeFileSync(join("),
+      "only independently validated overrides may enter the temporary inventory");
+    const script = step.run.split("<<'NODE'\n")[1].replace(/\nNODE\s*$/, "");
+    const directory = fs.mkdtempSync(path.join(tmpdir(), "stfc-legacy-"));
+    const file = path.join(directory, "stfc-accounts.json");
+    const accounts = JSON.stringify([
+      { name: "main", token: "header.payload.signature" },
+      { name: "alt", token: "other.payload.signature" },
+    ]);
+    const run = (value: string) => spawnSync(process.execPath,
+      ["--input-type=module", "-e", script], {
+        cwd: REPO_ROOT, encoding: "utf8",
+        env: { ...process.env, RUNNER_TEMP: directory, STFC_ACCOUNTS: value, STFC_ACCOUNT_REFRESH: "" },
+      });
+    try {
+      const valid = run(accounts);
+      assert.equal(valid.status, 0, valid.stderr);
+      assert.equal(fs.readFileSync(file, "utf8"), accounts);
+      assert.equal(valid.stdout + valid.stderr, "");
+      fs.unlinkSync(file);
+      for (const value of ["", "private-invalid-value", "[]", '[{"name":"main","token":"not-a-jwt"}]']) {
+        const invalid = run(value);
+        assert.equal(invalid.status, 1);
+        assert.match(invalid.stderr, /::error::STFC_ACCOUNTS/);
+        assert.ok(!fs.existsSync(file));
+        if (value) assert.ok(!(invalid.stdout + invalid.stderr).includes(value));
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("workflow file exists", () => {
     assert.ok(yaml !== undefined, `expected ${WORKFLOW} to exist`);
   });
@@ -88,7 +211,7 @@ describe(".github/workflows/redeem.yml", () => {
       );
       assert.match(
         yaml!,
-        /node scripts\/merge-promo-codes\.mjs[\s\S]*promo-codes\.txt "\$RESTORE_DIR\/promo-codes\.txt" promo-codes\.txt "\$MAIN_SHA"/,
+        /node scripts\/merge-promo-codes\.ts[\s\S]*promo-codes\.txt "\$RESTORE_DIR\/promo-codes\.txt" promo-codes\.txt "\$MAIN_SHA"/,
         "must merge with automation-state as the canonical starting point (state path second, main-seed workspace copy first per mergePromoCodeFiles(mainPath, statePath, outputPath, mainRef)) and a deterministic $MAIN_SHA seed marker (ARCH-241-R D2)",
       );
     },
@@ -293,7 +416,7 @@ describe(".github/workflows/redeem.yml", () => {
       );
 
       assert.deepEqual(titles, [expectedTitle, expectedTitle]);
-      assert.deepEqual(requiredLabels, ["bug,priority:p1", "bug,priority:p1"]);
+      assert.deepEqual(requiredLabels, ["bug", "bug"]);
       assert.match(yaml!, /--label "bug,priority:p1"/);
     },
   );
@@ -306,7 +429,7 @@ describe(".github/workflows/redeem.yml", () => {
       assert.match(alertStep, /if: always\(\) && steps\.redeem\.outputs\.exit_code == '0'/);
       assert.match(alertStep, /continue-on-error:\s*true/);
       assert.match(alertStep, /STATE_FILE: data\/redeem-degraded-state\.json/);
-      assert.match(alertStep, /node scripts\/degraded-gift-alert\.mjs sync/);
+      assert.match(alertStep, /node scripts\/degraded-gift-alert\.ts sync/);
     },
   );
 
@@ -340,9 +463,9 @@ describe(".github/workflows/redeem.yml", () => {
       const createStep = getNamedStep(yaml!, "Alert on dead token");
       const resolveStep = getNamedStep(yaml!, "Auto-resolve dead-token alert");
 
-      assert.match(createStep, /existing=\$\(node scripts\/dead-token-alert\.mjs find\)/);
-      assert.match(resolveStep, /node scripts\/dead-token-alert\.mjs resolve/);
-      assert.ok(alertScript !== undefined, "scripts/dead-token-alert.mjs must exist");
+      assert.match(createStep, /existing=\$\(node scripts\/dead-token-alert\.ts find\)/);
+      assert.match(resolveStep, /node scripts\/dead-token-alert\.ts resolve/);
+      assert.ok(alertScript !== undefined, "scripts/dead-token-alert.ts must exist");
     },
   );
 
@@ -368,8 +491,8 @@ describe(".github/workflows/redeem.yml", () => {
       // loop it or swallow its contract.
       const resolveStep = getNamedStep(yaml!, "Auto-resolve dead-token alert");
       const run = resolveStep.slice(resolveStep.indexOf("run:")).replace(/\r/g, "").trim();
-      assert.equal(run, "run: node scripts/dead-token-alert.mjs resolve");
-      assert.ok(alertScript !== undefined, "scripts/dead-token-alert.mjs must exist");
+      assert.equal(run, "run: node scripts/dead-token-alert.ts resolve");
+      assert.ok(alertScript !== undefined, "scripts/dead-token-alert.ts must exist");
     },
   );
 

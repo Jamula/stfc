@@ -38,11 +38,14 @@ function isExecutable(rel: string): boolean {
 }
 
 describe("SWA project structure (T-SWA-002)", () => {
-  it("deploy workflow loads the root SWA security configuration", () => {
-    assert.match(
-      read(".github/workflows/swa-deploy.yml"),
-      /config_file_location:\s*\./,
-    );
+  it("deploys the prebuilt output containing the SWA security configuration", () => {
+    const workflow = parseYaml(read(".github/workflows/swa-deploy.yml")) as {
+      jobs: Record<string, { steps: Array<{ name?: string; with?: Record<string, unknown> }> }>;
+    };
+    const deploy = workflow.jobs.deploy?.steps.find((step) => step.name === "Deploy to SWA");
+    assert.equal(deploy?.with?.app_location, "web/dist");
+    assert.equal(deploy?.with?.skip_app_build, true);
+    assert.equal(deploy?.with?.output_location, "");
   });
 
   it("limits the Node 22 API validation job to contents: read", () => {
@@ -151,10 +154,17 @@ describe("SWA project structure (T-SWA-002)", () => {
       assert.ok(exists("shared/contracts"), "shared/contracts/ missing");
     });
 
-    it("shared/contracts/.gitkeep exists (ensures empty dir is tracked)", () => {
-      assert.ok(
+    it("shared/contracts/ tracks generated contract modules without a redundant .gitkeep", () => {
+      for (const file of ["run-result.ts", "audit-event.ts", "chat-tool-call.ts"]) {
+        assert.ok(
+          exists(`shared/contracts/${file}`),
+          `shared/contracts/${file} missing — generated contract module must stay tracked`,
+        );
+      }
+      assert.equal(
         exists("shared/contracts/.gitkeep"),
-        "shared/contracts/.gitkeep missing — git won't track the empty dir",
+        false,
+        "shared/contracts/.gitkeep is redundant once contracts are populated",
       );
     });
 

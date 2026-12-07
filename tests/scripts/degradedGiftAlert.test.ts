@@ -7,7 +7,7 @@ import {
   PERSISTENT_TRANSIENT_RUNS,
   parseDegradedState,
   syncDegradedGiftAlert,
-} from "../../scripts/degraded-gift-alert.mjs";
+} from "../../scripts/degraded-gift-alert.ts";
 
 const repeatedGift = {
   version: 2,
@@ -175,6 +175,34 @@ describe("degraded-gift-alert", () => {
     assert.match(updates[0]!.body, /actions\/runs\/12/);
   });
 
+  it("escapes backslashes alongside markdown metacharacters in gift titles", () => {
+    const calls: Array<{ title: string; labels: readonly string[]; body: string }> = [];
+    const result = syncDegradedGiftAlert({
+      state: {
+        version: 2,
+        accounts: {
+          accountHash: {
+            "773": {
+              streak: PERSISTENT_TRANSIENT_RUNS,
+              title: "Chest \\`Special\\` | Tier\\1",
+            },
+          },
+        },
+      },
+      runUrl: "https://github.com/Jamula/stfc/actions/runs/15",
+      listIssues: () => [],
+      createIssue: (title, labels, body) => calls.push({ title, labels, body }),
+      log: () => {},
+    });
+
+    assert.equal(result.status, "created");
+    assert.equal(calls.length, 1);
+    assert.ok(
+      calls[0]!.body.includes("- Chest \\\\\\`Special\\\\\\` \\| Tier\\\\1 (bundle 773) — 3 consecutive runs"),
+    );
+    assert.ok(calls[0]!.body.includes("Latest run: https://github.com/Jamula/stfc/actions/runs/15"));
+  });
+
   it("auto-resolves the alert when no gift remains persistently degraded", () => {
     const closeCalls: Array<{ number: number; comment: string }> = [];
     const result = syncDegradedGiftAlert({
@@ -183,6 +211,32 @@ describe("degraded-gift-alert", () => {
       listIssues: () => [{ number: 42, title: DEGRADED_ALERT_TITLE, labels: DEGRADED_ALERT_LABELS }],
       closeIssue: (number, comment) => closeCalls.push({ number, comment }),
       log: () => {},
+    });
+
+    it("updates and resolves an alert after its priority is downgraded or removed", () => {
+      for (const labels of [["bug", "priority:p3"], ["bug"]]) {
+        const listIssues = () => [{ number: 42, title: DEGRADED_ALERT_TITLE, labels }];
+        const updates: number[] = [];
+        const closes: number[] = [];
+        const open = syncDegradedGiftAlert({
+          state: repeatedGift,
+          listIssues,
+          createIssue: () => assert.fail("the existing alert must not be duplicated"),
+          updateIssue: (number) => updates.push(number),
+          log: () => {},
+        });
+        const recovered = syncDegradedGiftAlert({
+          state: { version: 1, accounts: {} },
+          listIssues,
+          closeIssue: (number) => closes.push(number),
+          log: () => {},
+        });
+
+        assert.equal(open.status, "already-open");
+        assert.equal(recovered.status, "resolved");
+        assert.deepEqual(updates, [42]);
+        assert.deepEqual(closes, [42]);
+      }
     });
 
     it("recognizes an existing alert with unrelated extra labels", () => {

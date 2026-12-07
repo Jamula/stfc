@@ -93,6 +93,12 @@ export const IngestionCursorMapSchema = z.record(
 export type IngestionCursor = z.infer<typeof IngestionCursorSchema>;
 export type IngestionCursorMap = z.infer<typeof IngestionCursorMapSchema>;
 
+export const CommandAcknowledgementsSchema = z.record(
+  SnowflakeSchema,
+  z.array(SnowflakeSchema),
+);
+export type CommandAcknowledgements = z.infer<typeof CommandAcknowledgementsSchema>;
+
 // ── Entity 2: candidates.jsonl line shape ───────────────────────────────────
 
 export const CandidateStatusSchema = z.enum([
@@ -106,6 +112,7 @@ export const CandidateStatusSchema = z.enum([
   "deferred-cap",
   "suppressed-cooldown",
   "suppressed-operator-deny",
+  "suppressed-dead-code",
 ]);
 export type CandidateStatus = z.infer<typeof CandidateStatusSchema>;
 
@@ -393,6 +400,8 @@ export interface RunHealth {
   candidatesSubmitted: number;
   candidatesSuppressedDedup: number;
   candidatesSuppressedCooldown: number;
+  candidatesSuppressedDead?: number;
+  deadCodeCacheUnavailable?: boolean;
   candidatesDeferredCap: number;
   tipsClassified: {
     tip: number;

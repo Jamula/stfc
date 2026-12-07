@@ -96,7 +96,7 @@ jobs:
             fi
             if [ -f "$RESTORE_DIR/promo-codes.txt" ]; then
               MAIN_SHA=$(git rev-parse HEAD)
-              node scripts/merge-promo-codes.mjs \
+              node scripts/merge-promo-codes.ts \
                 promo-codes.txt "$RESTORE_DIR/promo-codes.txt" promo-codes.txt "$MAIN_SHA"
             else
               echo "promo-codes.txt is not on automation-state yet; preserving the main seed."
@@ -115,7 +115,39 @@ jobs:
 
       - run: npm ci
 
+      - name: Select account-token source
+        id: token_source
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          AZURE_TOKEN_STORAGE_ACCOUNT: ${{ vars.AZURE_TOKEN_STORAGE_ACCOUNT }}
+          AZURE_TOKEN_CONTAINER: ${{ vars.AZURE_TOKEN_CONTAINER }}
+          AZURE_TOKEN_BLOB: ${{ vars.AZURE_TOKEN_BLOB }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync } from 'node:fs';
+          import { AZURE_TOKEN_CONFIG_KEYS, validateAzureTokenConfig } from './scripts/azure-token-preflight.ts';
+          const { missing, invalid } = validateAzureTokenConfig(process.env);
+          if (missing.length !== AZURE_TOKEN_CONFIG_KEYS.length && (missing.length > 0 || invalid.length > 0)) {
+            const problems = [
+              ...(missing.length ? [`Missing repository variable(s): ${missing.join(', ')}.`] : []),
+              ...(invalid.length ? [`Invalid repository variable(s): ${invalid.join(', ')}.`] : []),
+            ];
+            const message = `Azure token configuration is ${missing.length ? 'incomplete' : 'invalid'}; refusing secret fallback. ${problems.join(' ')}`;
+            console.error(`::error::${message}`);
+            if (process.env.GITHUB_STEP_SUMMARY) {
+              appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## ❌ Azure token configuration\n\n${message}\n`);
+            }
+            process.exit(1);
+          }
+          const source = missing.length === 0 ? 'azure' : 'secret';
+          appendFileSync(process.env.GITHUB_OUTPUT, `source=${source}\n`);
+          console.log(`Account-token source: ${source}`);
+          NODE
+
       - name: Sign in to Azure with GitHub OIDC
+        if: steps.token_source.outputs.source == 'azure'
         uses: azure/login@a457da9ea143d694b1b9c7c869ebb04ebe844ef5  # v2.3.0
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
@@ -123,6 +155,7 @@ jobs:
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
       - name: Download account tokens
+        if: steps.token_source.outputs.source == 'azure'
         env:
           AZURE_STORAGE_ACCOUNT: ${{ vars.AZURE_TOKEN_STORAGE_ACCOUNT }}
           AZURE_TOKEN_CONTAINER: ${{ vars.AZURE_TOKEN_CONTAINER }}
@@ -142,6 +175,52 @@ jobs:
             --only-show-errors
           chmod 600 "$RUNNER_TEMP/stfc-accounts.json"
           test -s "$RUNNER_TEMP/stfc-accounts.json"
+
+      - name: Load legacy account tokens
+        if: steps.token_source.outputs.source == 'secret'
+        env:
+          STFC_ACCOUNTS: ${{ secrets.STFC_ACCOUNTS }}
+          STFC_ACCOUNT_REFRESH: ${{ secrets.STFC_ACCOUNT_REFRESH }}
+          STFC_ACCOUNT_REFRESH_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854 }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, writeFileSync } from 'node:fs';
+          import { join } from 'node:path';
+          import { isTokenAccounts } from './shared/token-account-schema.ts';
+          import { mergeAvailableRefreshedAccounts } from './scripts/refresh-account.ts';
+          let accounts;
+          try {
+            accounts = JSON.parse(process.env.STFC_ACCOUNTS ?? '');
+          } catch {
+            console.error('::error::STFC_ACCOUNTS is missing or invalid; no redemption attempted.');
+            process.exit(1);
+          }
+          if (!isTokenAccounts(accounts)) {
+            console.error('::error::STFC_ACCOUNTS account schema is invalid; no redemption attempted.');
+            process.exit(1);
+          }
+          const overrides = [process.env.STFC_ACCOUNT_REFRESH, process.env.STFC_ACCOUNT_REFRESH_RECOVERY].filter(Boolean);
+          if (overrides.length) {
+            let result;
+            try {
+              // Validate each snapshot before applying it, keeping earlier verified overrides if a later one fails.
+              result = await mergeAvailableRefreshedAccounts(process.env.STFC_ACCOUNTS, overrides);
+            } catch {
+              console.error('::error::Account refresh inventory is invalid; no redemption attempted.');
+              process.exit(1);
+            }
+            accounts = result.accounts;
+            if (result.rejectedCount > 0) {
+              console.warn(`::warning::${result.rejectedCount} refresh override(s) were rejected; only verified overrides and preserved account tokens will be used.`);
+              if (process.env.GITHUB_STEP_SUMMARY) {
+                appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+                  `### Account refresh override(s) rejected\n${result.rejectedCount} override(s) failed identity, uniqueness, or gift-access verification. Verified overrides and the preserved \`STFC_ACCOUNTS\` inventory remain in use.\n`);
+              }
+            }
+          }
+          writeFileSync(join(process.env.RUNNER_TEMP, 'stfc-accounts.json'),
+            JSON.stringify(accounts), { mode: 0o600, flag: 'wx' });
+          NODE
 
       - name: Redeem
         id: redeem
@@ -168,11 +247,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
-          REQUIRED_LABELS: "bug,priority:p1"
+          REQUIRED_LABELS: "bug"
         run: |
           set -euo pipefail
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          existing=$(node scripts/dead-token-alert.mjs find)
+          existing=$(node scripts/dead-token-alert.ts find)
 
           if [ -n "$existing" ]; then
             echo "Alert already open as #$existing — not filing a duplicate."
@@ -212,7 +291,7 @@ jobs:
       # the first time a run is no longer in the all-tokens-rejected state.
       #
       # Both halves share one selection implementation
-      # (scripts/dead-token-alert.mjs), so the create-side and resolve-side
+      # (scripts/dead-token-alert.ts), so the create-side and resolve-side
       # notions of "which issue is the alert" cannot drift apart.
       - name: Auto-resolve dead-token alert
         if: always() && steps.redeem.outputs.exit_code == '0'
@@ -220,9 +299,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
-          REQUIRED_LABELS: "bug,priority:p1"
+          REQUIRED_LABELS: "bug"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/dead-token-alert.mjs resolve
+        run: node scripts/dead-token-alert.ts resolve
 
       - name: Sync persistent degraded-gift alert
         if: always() && steps.redeem.outputs.exit_code == '0'
@@ -231,7 +310,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           STATE_FILE: data/redeem-degraded-state.json
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: node scripts/degraded-gift-alert.mjs sync
+        run: node scripts/degraded-gift-alert.ts sync
 
       - name: Commit redeem state to automation-state (if changed)
         if: always() && steps.restore_state.outputs.complete == 'true'
@@ -309,7 +388,7 @@ jobs:
             if [ "$attempt" -lt 3 ]; then
               echo "Push attempt $attempt failed; pulling with rebase before retry…"
               if git ls-remote --exit-code --heads origin automation-state >/dev/null; then
-                node scripts/automation-state-retry.mjs \
+                node scripts/automation-state-retry.ts \
                   "$STATE_DIR" automation-state \
                   docs/redeem-history.md data/promo-code-dead.json \
                   data/redeem-degraded-state.json promo-codes.txt

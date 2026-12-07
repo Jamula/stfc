@@ -1,8 +1,11 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
+import { validateAzureTokenConfig } from "../../scripts/azure-token-preflight.ts";
 
 type Step = {
   name?: string;
@@ -120,7 +123,7 @@ describe("legacy account-store migration workflow", () => {
     assert.match(refreshTokenSource, /actions\/checkout@[0-9a-f]{40}/);
     assert.match(refreshTokenSource, /azure\/login@[0-9a-f]{40}/);
     assert.match(refreshTokenSource, /secrets\.STFC_ACCOUNTS/);
-    assert.match(refreshTokenSource, /node scripts\/validate-token-accounts\.mjs "\$account_file"/);
+    assert.match(refreshTokenSource, /node scripts\/validate-token-accounts\.ts "\$account_file"/);
     assert.doesNotMatch(refreshTokenSource, /jq -e/);
     assert.match(refreshTokenSource, /az storage blob upload[\s\S]*--overwrite false/);
     assert.match(refreshTokenSource, /unset STFC_ACCOUNTS/);
@@ -168,6 +171,7 @@ const scheduled = [
     persistStep: "Commit state + digest + promo-codes to automation-state (if changed)",
     paths: [
       "data/discord/cursors.json",
+      "data/discord/command-acks.json",
       "data/discord/candidates.jsonl",
       "data/discord/tips-seen.jsonl",
       "data/discord/cooldowns.json",
@@ -178,7 +182,29 @@ const scheduled = [
 ] as const;
 
 describe("automation-state scheduled workflow contract", () => {
-  it("reads account tokens from private Blob Storage through OIDC without mapping token secrets", () => {
+  it("accepts supported Azure tenant and blob name forms without normalizing them", () => {
+    const result = validateAzureTokenConfig({
+      AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",
+      AZURE_TENANT_ID: "22222222-2222-2222-2222-222222222222",
+      AZURE_SUBSCRIPTION_ID: "33333333-3333-3333-3333-333333333333",
+      AZURE_TOKEN_STORAGE_ACCOUNT: "teststorage1",
+      AZURE_TOKEN_CONTAINER: "$root",
+      AZURE_TOKEN_BLOB: "private/folder with spaces/accounts.json",
+    });
+    assert.deepEqual(result, { missing: [], invalid: [] });
+  });
+
+  it("requires the fresh secret for recovery checks and validates it on the shared queue", () => {
+    const recoverySource = readFileSync(path.join(WORKFLOW_DIR, "check-recovery-auth.yml"), "utf8");
+    const recovery = parse(recoverySource) as Workflow & { concurrency: Concurrency };
+    const check = namedStep(recovery, "Verify legacy inventory and refresh without redemption");
+    assert.equal(recovery.concurrency.group, SHARED_WRITER_GROUP);
+    assert.match(check.run ?? "", /Required fresh recovery override is missing/);
+    assert.match(check.run ?? "", /mergeAvailableRefreshedAccounts/);
+    assert.match(check.run ?? "", /acceptedOverrides\[freshOverrideIndex\]/);
+  });
+
+  it("reads account tokens from private Blob Storage through OIDC with a bounded redeem-only legacy fallback", () => {
     for (const [label, workflow] of [
       ["redeem.yml", redeem],
       ["discord-monitor.yml", monitor],
@@ -189,7 +215,110 @@ describe("automation-state scheduled workflow contract", () => {
       assert.match(source, /chmod 600 "\$RUNNER_TEMP\/stfc-accounts\.json"/);
       assert.match(source, /STFC_ACCOUNTS_FILE:\s*\$\{\{\s*runner\.temp\s*\}\}\/stfc-accounts\.json/);
       assert.match(source, /Remove account-token file/);
-      assert.doesNotMatch(source, /STFC_ACCOUNTS:\s*\$\{\{\s*secrets\.STFC_ACCOUNTS/);
+      if (label === "discord-monitor.yml") {
+        assert.doesNotMatch(source, /STFC_ACCOUNTS:\s*\$\{\{\s*secrets\.STFC_ACCOUNTS/);
+        const preflight = namedStep(workflow, "Validate Azure OIDC configuration");
+        const preflightScript = (preflight.run ?? "").split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "") ?? "";
+        assert.ok(preflightScript.length > 0, "discord-monitor.yml must define an executable OIDC preflight script");
+        const expectedKeys = [
+          "AZURE_CLIENT_ID",
+          "AZURE_TENANT_ID",
+          "AZURE_SUBSCRIPTION_ID",
+          "AZURE_TOKEN_STORAGE_ACCOUNT",
+          "AZURE_TOKEN_CONTAINER",
+          "AZURE_TOKEN_BLOB",
+        ];
+        const validValues: Record<string, string> = {
+          AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",
+          AZURE_TENANT_ID: "fixture.onmicrosoft.com",
+          AZURE_SUBSCRIPTION_ID: "33333333-3333-3333-3333-333333333333",
+          AZURE_TOKEN_STORAGE_ACCOUNT: "teststorage1",
+          AZURE_TOKEN_CONTAINER: "private-token-store",
+          AZURE_TOKEN_BLOB: "fixture/folder with spaces/accounts.json",
+        };
+        const invalidValues: Record<string, string> = {
+          AZURE_CLIENT_ID: "invalid-client-marker",
+          AZURE_TENANT_ID: "invalid tenant marker",
+          AZURE_SUBSCRIPTION_ID: "invalid-subscription-marker",
+          AZURE_TOKEN_STORAGE_ACCOUNT: "InvalidStorageMarker",
+          AZURE_TOKEN_CONTAINER: "invalid--container-marker",
+          AZURE_TOKEN_BLOB: "x".repeat(1025),
+        };
+        assert.deepEqual(Object.keys(preflight.env ?? {}), expectedKeys);
+
+        const tempDir = mkdtempSync(path.join(tmpdir(), "stfc-dm-oidc-"));
+        try {
+          const summaryFile = path.join(tempDir, "summary.md");
+          const masks = new Set([0, 1, 42, 63, ...expectedKeys.map((_, idx) => 63 ^ (1 << idx))]);
+          for (const mask of masks) {
+            writeFileSync(summaryFile, "");
+            const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: summaryFile };
+            expectedKeys.forEach((key, idx) => {
+              env[key] = mask & (1 << idx) ? validValues[key] : "   ";
+            });
+            const res = spawnSync(process.execPath, ["--input-type=module", "-e", preflightScript], {
+              env,
+              encoding: "utf8",
+            });
+            const summaryText = readFileSync(summaryFile, "utf8");
+            const combinedOut = `${res.stdout}${res.stderr}${summaryText}`;
+            for (const value of Object.values(validValues)) {
+              assert.equal(
+                combinedOut.includes(value),
+                false,
+                "preflight must never echo configured variable values",
+              );
+            }
+            if (mask === 63) {
+              assert.equal(res.status, 0, res.stderr);
+              assert.equal(summaryText, "");
+            } else {
+              assert.equal(res.status, 1, `mask ${mask} must fail closed`);
+              assert.match(res.stderr, /::error::Discord monitor requires Azure OIDC/);
+              assert.match(summaryText, /Missing Azure OIDC Configuration/);
+            }
+          }
+          for (const [key, value] of Object.entries(invalidValues)) {
+            writeFileSync(summaryFile, "");
+            const env = { ...process.env, ...validValues, [key]: value, GITHUB_STEP_SUMMARY: summaryFile };
+            const res = spawnSync(process.execPath, ["--input-type=module", "-e", preflightScript], {
+              env,
+              encoding: "utf8",
+            });
+            const summaryText = readFileSync(summaryFile, "utf8");
+            const combinedOut = `${res.stdout}${res.stderr}${summaryText}`;
+            assert.equal(res.status, 1, `${key} must fail closed when invalid`);
+            assert.match(res.stderr, /invalid repository variable\(s\)/);
+            assert.match(summaryText, /Invalid Azure OIDC Configuration/);
+            assert.ok(combinedOut.includes(key));
+            assert.ok(!combinedOut.includes(value), `${key}'s value must not be logged`);
+            for (const validValue of Object.values(validValues)) {
+              assert.ok(!combinedOut.includes(validValue), "configured values must not be logged");
+            }
+          }
+          const rootContainer = spawnSync(process.execPath, ["--input-type=module", "-e", preflightScript], {
+            env: { ...process.env, ...validValues, AZURE_TOKEN_CONTAINER: "$root", GITHUB_STEP_SUMMARY: summaryFile },
+            encoding: "utf8",
+          });
+          assert.equal(rootContainer.status, 0, rootContainer.stderr);
+        } finally {
+          rmSync(tempDir, { recursive: true, force: true });
+        }
+      } else {
+        const loadLegacyTokens = namedStep(workflow, "Load legacy account tokens");
+        assert.equal(loadLegacyTokens.if,
+          "steps.token_source.outputs.source == 'secret'");
+        assert.match(loadLegacyTokens.run ?? "", /mergeAvailableRefreshedAccounts/);
+        assert.match(loadLegacyTokens.run ?? "", /refresh override\(s\) were rejected/);
+        assert.ok((loadLegacyTokens.run ?? "").indexOf("mergeAvailableRefreshedAccounts")
+          < (loadLegacyTokens.run ?? "").indexOf("writeFileSync(join("),
+        "validate refresh candidates before writing the temporary inventory");
+        for (const name of ["Sign in to Azure with GitHub OIDC", "Download account tokens"]) {
+          assert.equal(namedStep(workflow, name).if,
+            "steps.token_source.outputs.source == 'azure'");
+        }
+        assert.equal(namedStep(workflow, "Redeem").env?.STFC_ACCOUNTS, undefined);
+      }
       assert.ok(workflow.jobs, `${label} must parse as a workflow`);
 
       const workflowSteps = steps(workflow);
@@ -269,11 +398,24 @@ describe("automation-state scheduled workflow contract", () => {
       for (const [index, statePath] of config.paths.entries()) {
         assert.equal(
           addLines[index]?.trim(),
-          `git -C "$STATE_DIR" add -A -- ${statePath}`,
+          `git -C "$STATE_DIR" add ${statePath === "data/discord/command-acks.json" ? "-f " : ""}-A -- ${statePath}`,
         );
       }
       assert.doesNotMatch(persist, /\badd -A --? \.\s*$/m);
       assert.doesNotMatch(persist, /\badd\b[^\n]*\|\| true/);
+    });
+
+    it(`${config.name} keeps command acknowledgements out of the source tree`, () => {
+      if (config.name !== "discord monitor") return;
+      const statePath = "data/discord/command-acks.json";
+      const ignored = spawnSync("git", ["check-ignore", "-q", "--", statePath]);
+      assert.equal(ignored.status, 0, "runtime command acknowledgements must be ignored on main");
+      const tracked = spawnSync("git", ["ls-files", "--", statePath], { encoding: "utf8" });
+      assert.equal(tracked.status, 0);
+      assert.equal(tracked.stdout.trim(), "");
+      const attributes = spawnSync("git", ["check-attr", "merge", "--", statePath], { encoding: "utf8" });
+      assert.equal(attributes.status, 0);
+      assert.match(attributes.stdout, /: merge: unspecified\s*$/);
     });
 
     it(`${config.name} performs exactly three visible push attempts`, () => {
@@ -285,7 +427,7 @@ describe("automation-state scheduled workflow contract", () => {
       assert.match(loop, /push --no-verify origin "HEAD:automation-state"/);
       assert.doesNotMatch(loop, /push origin "HEAD:automation-state"/);
       assert.match(loop, /if git ls-remote --exit-code --heads origin automation-state/);
-      assert.match(loop, /node scripts\/automation-state-retry\.mjs/);
+      assert.match(loop, /node scripts\/automation-state-retry\.ts/);
       assert.match(persist.slice(finalError), /exit 1/);
       assert.doesNotMatch(persist, /HEAD:\$GITHUB_REF_NAME/);
     });
@@ -295,7 +437,7 @@ describe("automation-state scheduled workflow contract", () => {
     const persist = namedStep(redeem, "Commit redeem state to automation-state (if changed)").run ?? "";
     assert.match(
       persist,
-      /node scripts\/automation-state-retry\.mjs \\\n\s+"\$STATE_DIR" automation-state \\\n\s+docs\/redeem-history\.md data\/promo-code-dead\.json \\\n\s+data\/redeem-degraded-state\.json promo-codes\.txt/,
+      /node scripts\/automation-state-retry\.ts \\\n\s+"\$STATE_DIR" automation-state \\\n\s+docs\/redeem-history\.md data\/promo-code-dead\.json \\\n\s+data\/redeem-degraded-state\.json promo-codes\.txt/,
     );
   });
 
@@ -309,12 +451,12 @@ describe("automation-state scheduled workflow contract", () => {
       if (workflow === redeem) {
       assert.match(
         restore,
-        /node scripts\/merge-promo-codes\.mjs[\s\S]*promo-codes\.txt "\$RESTORE_DIR\/promo-codes\.txt" promo-codes\.txt "\$MAIN_SHA"/,
+        /node scripts\/merge-promo-codes\.ts[\s\S]*promo-codes\.txt "\$RESTORE_DIR\/promo-codes\.txt" promo-codes\.txt "\$MAIN_SHA"/,
       );
       } else {
       assert.match(
         restore,
-        /node scripts\/discord-monitor-state\.mjs restore[\s\S]*"\$RESTORE_DIR" "\$GITHUB_WORKSPACE" "\$MAIN_SHA"/,
+        /node scripts\/discord-monitor-state\.ts restore[\s\S]*"\$RESTORE_DIR" "\$GITHUB_WORKSPACE" "\$MAIN_SHA"/,
       );
       }
     }
@@ -431,7 +573,7 @@ describe("automation-state Discord handler contract", () => {
     assert.equal(route.env?.CLOUDFLARE_ACCOUNT_ID, "${{ secrets.CLOUDFLARE_ACCOUNT_ID }}");
     assert.equal(route.env?.CLOUDFLARE_R2_ACCESS_KEY_ID, "${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}");
     assert.equal(route.env?.CLOUDFLARE_R2_SECRET_ACCESS_KEY, "${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}");
-    assert.equal(route.run, 'node "$GITHUB_WORKSPACE/scripts/discord-handler.mjs"');
+    assert.equal(route.run, 'node "$GITHUB_WORKSPACE/scripts/discord-handler.ts"');
     assert.equal(
       cleanup.if,
       "always() && steps.state_worktree.outputs.complete == 'true'",
@@ -458,6 +600,7 @@ describe("shared stfc-gift-redeemer writer queue contract", () => {
     assert.deepEqual(
       [...new Set(sharedWriters.map((decl) => decl.file))].sort(),
       [
+        "check-recovery-auth.yml",
         "discord-command-handler.yml",
         "discord-monitor.yml",
         "redeem.yml",

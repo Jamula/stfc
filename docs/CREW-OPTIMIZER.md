@@ -53,6 +53,10 @@ npm run skill:roster -- add --account main --officer kirk --level 60 --rank 4 --
 npm run skill:roster -- add --account main --officer chen --level 35 --rank 2 --promotions 1
 npm run skill:roster -- validate --account main
 npm run skill:optimize-crew -- --account main --task mining-g3
+
+# Or import/export a spocks.club-compatible JSON roster directly (pass --force to replace an existing account YAML):
+npm run skill:roster -- import-json --account main --file ./spocks-club-officers.json --force
+npm run skill:roster -- export-json --account main --out ./spocks-club-export.json
 ```
 
 ---
@@ -61,33 +65,43 @@ npm run skill:optimize-crew -- --account main --task mining-g3
 
 **Location:** `data/crew/officers.json`
 
-A JSON array of 37 `Officer` objects. Each officer has:
+A JSON array of 322 `Officer` objects spanning major Star Trek Fleet Command arcs (TOS, Kelvin, TNG/Enterprise-E, DS9, Voyager, Enterprise NX-01, Discovery, Strange New Worlds, Lower Decks, Wrath of Khan/Augments, Mirror Universe, Borg/Ex-Borg, Picard, and Syndicate/Mining/Faction specialists). Each officer has:
 
 | Field | Type | Description |
 |---|---|---|
-| `id` | `string` | Stable kebab-case id (e.g. `"kirk"`, `"chen"`) |
+| `id` | `string` | Stable kebab-case id (e.g. `"kirk"`, `"chen"`, `"snw-pike"`) |
 | `name` | `string` | Display name (e.g. `"James T. Kirk"`) |
 | `faction` | enum | `federation`, `klingon`, `romulan`, `independent`, `rogue`, `non_aligned` |
 | `synergy_groups` | `string[]` | Group names used for synergy-bonus computation |
-| `captain_maneuver` | `{ text, tags[] }` | Maneuver description + closed `TagId` tags |
-| `officer_ability` | `{ text, tags[] }` | Ability description + closed `TagId` tags |
+| `captain_maneuver` | `{ text, tags[] }` | Original tag-oriented maneuver summary + closed `TagId` tags |
+| `officer_ability` | `{ text, tags[] }` | Original tag-oriented bridge ability summary + closed `TagId` tags |
+| `below_deck_ability` | `{ text, tags[] }` *(optional)* | Original tag-oriented below-deck summary + closed `TagId` tags |
 | `bda_role` | enum | `captain`, `officer`, or `either` |
 | `rank_curve` | enum | `linear`, `back_loaded`, or `front_loaded` |
-| `added_in_patch` | `string` | Patch reference (e.g. `"M91"`) |
-| `source` | `string` | Provenance (e.g. `"docs/stfc-game-knowledge.md#section-6"`) |
+| `arc` | `string` *(optional)* | Story/release arc slug (snake_case, e.g. `"tng"`, `"ds9"`, `"snw"`) |
+| `rarity` | enum *(optional)* | `common`, `uncommon`, `rare`, or `epic` |
+| `max_rank` | `integer` *(optional)* | Maximum officer rank (`1..5`) |
+| `max_tier` | `integer` *(optional)* | Maximum officer tier (`1..5`) |
+| `aliases` | `string[]` *(optional)* | Alternate shorthand/card labels for `spocks.club` JSON matching |
+| `added_in_patch` | `string` | Patch/milestone reference (e.g. `"M91"`) |
+| `source` | `string` | Provenance reference |
 
-**Seeding:** The 37 v1 officers were hand-curated from
-`docs/stfc-game-knowledge.md` Section 6 and community knowledge. Coverage
-varies by faction and BDA role; the current distribution is:
+### Provenance
+
+`data/crew/officers.json` is an original factual taxonomy curated directly for `Jamula/stfc` (compliant with `#402`). Officer ability texts are concise, original tag-oriented summaries authored for this repository's deterministic scorer—no verbatim in-game tooltips, community spreadsheet mirrors, or third-party datasets are copied or redistributed. Star Trek and Star Trek Fleet Command are trademarks of their respective owners; this project is independent and unaffiliated.
+
+`src/crew/spocksClub.ts` is an original clean-room JSON format adapter for `spocks.club`-compatible roster import/export and vendors zero upstream code or datasets.
+
+Coverage across factions and BDA roles:
 
 | Faction | Captains | Officers | Either |
 |---|---:|---:|---:|
-| `federation` | 3 | 9 | 2 |
-| `independent` | 1 | 0 | 1 |
-| `klingon` | 3 | 4 | 1 |
-| `non_aligned` | 1 | 3 | 1 |
-| `rogue` | 1 | 0 | 0 |
-| `romulan` | 2 | 5 | 0 |
+| `federation` | 31 | 98 | 13 |
+| `independent` | 15 | 31 | 4 |
+| `klingon` | 13 | 17 | 5 |
+| `non_aligned` | 12 | 15 | 3 |
+| `rogue` | 15 | 20 | 1 |
+| `romulan` | 8 | 21 | 0 |
 
 See `data/crew/officers.json` for the current records; PRs are welcome to
 broaden coverage.
@@ -101,59 +115,19 @@ new officer entry is needed.
 
 ---
 
-## OCR proof of concept (crop-level only)
+## OCR roster import (planned)
 
-`src/crew/ocrPoc.ts` contains a local, CPU-only text-crop experiment. It
-generates a 5×7 bitmap font for `A`–`Z` and `0`–`9`, derives a small template
-bank from those synthetic glyphs, and recognizes a supplied grayscale text
-crop using thresholding, column segmentation, and nearest-template matching.
-It does not load external weights, contact a service, locate text in a full
-screenshot, infer roster fields, or update a roster.
-
-The input contract is intentionally narrow: one horizontal line of dark,
-separated glyphs on a light background, supplied as an 8-bit binary PGM (`P5`)
-crop with max value 255. Supported output is uppercase ASCII letters, digits,
-and inferred spaces; punctuation, accents, touching glyphs, sprites, and other
-characters are unsupported. Crop preparation and field labeling are explicit
-operator inputs; this POC guesses no screenshot coordinates or field
-semantics. Its synthetic font is a feasibility baseline, not a model trained
-on game UI or evidence of real-screenshot accuracy.
-
-To evaluate locally supplied text-crop labels, place the manifest and PGM
-crops under the ignored `data/crew/ocr-poc/` directory and run:
-
-```bash
-npx tsx src/crew/ocrPoc.ts evaluate data/crew/ocr-poc/annotations.jsonl
-```
-
-The JSONL manifest has one row per supplied crop, with a unique sample/field
-pair and paths relative to the manifest directory:
-
-```json
-{"sample":"<opaque-local-sample-id>","field":"name","crop":"crops/<local-crop>.pgm","expected":"<locally supplied label>"}
-{"sample":"<same-opaque-id>","field":"level","crop":"crops/<local-crop>.pgm","expected":"<locally supplied label>"}
-```
-
-Only `name` and `level` text crops are accepted. Evaluation is exact after
-Unicode normalization, uppercasing, and whitespace collapse. The command
-prints aggregate counts and accuracy only; it does not print crop paths,
-sample IDs, expected text, or predictions. The manifest and crops are local
-holdout material: never use them to train the synthetic templates or commit
-them. The evaluator's results cover only annotated text crops; rank/promotion
-sprite matching and the full roster field-accuracy gate remain unimplemented.
-
-`npx tsx src/crew/ocrPoc.ts benchmark` reports synthetic-model construction
-time, gzip size of the serialized template bank, and synthetic crop throughput
-for this host. These are engineering measurements on generated text only—not
-the Ubuntu per-screenshot or cold-start acceptance measurements. Human review
-time, real holdout field accuracy, and the complete #85 acceptance gate remain
-pending the operator's labels and timing.
+Automated screenshot-to-roster OCR is planned for `v0.3.0` and tracked under
+[#85](https://github.com/Jamula/stfc/issues/85) (the earlier crop-only
+synthetic bitmap experiment was removed during `0.1.0` cleanup). Until `#85`
+lands, maintain rosters via `npm run skill:roster` or direct edits to
+`data/crew/roster/{account}.yaml`.
 
 ---
 
 ## Tasks
 
-**Location:** `data/crew/tasks/*.yaml` (4 definitions at v1 launch)
+**Location:** `data/crew/tasks/*.yaml` (4 built-in definitions)
 
 | File | id | Name |
 |---|---|---|
@@ -199,24 +173,32 @@ staleness_overrides:
 
 ### Opting out of committing a roster
 
-Rosters are tracked by default so CI can regenerate `docs/crew/` reports.
-To keep an account private, add to `.gitignore` (or `.git/info/exclude`
-for a local-only override):
+Rosters are tracked by default so `discord-monitor.yml` can answer read-only
+`!crew` commands in Discord and operators can generate `docs/crew/` reports
+locally. To keep a new account roster private, add it to `.gitignore` (or
+`.git/info/exclude` for a local-only override):
 
 ```
 # private roster — not committed
 data/crew/roster/main.yaml
 ```
 
-The optimizer skips accounts whose file is absent and continues processing
-other accounts. CI will not generate a `docs/crew/main-optimize.md` report
-for the missing file.
+If a roster was already committed, untrack it (`git rm --cached
+data/crew/roster/<account>.yaml`) and commit that removal so future hosted
+checkouts omit it.
+
+Local CLI runs read on-disk YAML files in `data/crew/roster/` without consulting
+Git ignore rules, so local runs still process an ignored roster and can still
+write `docs/crew/<account>-optimize.md` while the file exists on disk. When the
+untracked file is absent (such as in a clean `discord-monitor.yml` checkout),
+the optimizer and Discord `!crew` handlers skip the missing account and continue
+processing remaining rosters.
 
 ---
 
 ## `skill:roster` family
 
-Five subcommands for maintaining your roster. All verbs write keys in
+Seven subcommands for maintaining your roster (five YAML maintenance verbs plus `spocks.club`-compatible JSON import/export). All mutating verbs write keys in
 stable order (`account`, `last_updated`, `staleness_overrides`,
 `officers`) and sort `officers[]` by `id` before serializing (YAML
 round-trip is idempotent modulo `last_updated`).
@@ -270,8 +252,32 @@ npm run skill:roster -- validate                  # all accounts
 
 Validates the roster YAML against the zod schema in `src/crew/schemas.ts`
 and cross-checks every officer id against `data/crew/officers.json`. Exit
-0 = clean; exit 1 = schema or unknown-officer error (message names the
-offending field). Read-only; no file mutations.
+0 = clean; exit 1 = unknown-officer warning; exit 2 = schema or YAML error
+(message names the offending field). Read-only; no file mutations.
+
+### `import-json`
+
+```bash
+npm run skill:roster -- import-json --account main --file ./spocks-club-officers.json [--force]
+```
+
+Imports a `spocks.club`-compatible JSON roster (`[...]`, `{ "officers": [...] }`,
+`{ "officers": { "<id>": { ... } } }`, `{ "roster": [...] }`, or
+`{ "data": { "officers": ... } }`) into `data/crew/roster/{account}.yaml`.
+Resolves officers by canonical id, display name, or configured alias (normalizing
+case, punctuation, apostrophes, and diacritics), derives `rank` and `promotions`
+from `tier` when omitted, preserves `staleness_overrides` when overwriting with
+`--force`, and reports any unknown officers as warnings without crashing.
+
+### `export-json`
+
+```bash
+npm run skill:roster -- export-json --account main [--out ./spocks-club-export.json]
+```
+
+Exports `data/crew/roster/{account}.yaml` as a deterministic
+`spocks.club-compatible/v1` JSON payload enriched with canonical officer display
+names and `tier = promotions + 1`. Prints to stdout when `--out` is omitted.
 
 ---
 
@@ -534,7 +540,7 @@ Lists available task definitions.
 **Output:**
 - Per-task line: \`{task-id}\` — {task-name}: {short description}
 
-Available task ids at v1 launch: `mining-g3`, `hostile-grind`, `armada-25`,
+Built-in task ids: `mining-g3`, `hostile-grind`, `armada-25`,
 `station-defense`. New tasks can be added to `data/crew/tasks/` — see
 [Tasks](#tasks) section above.
 

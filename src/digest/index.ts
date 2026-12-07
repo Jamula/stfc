@@ -28,6 +28,7 @@ import type {
   TipCategory,
 } from "../discord/schemas.ts";
 import { formatPromoScanStatus } from "../discord/scanStatus.ts";
+import { writeFileAtomic } from "../lib/atomicFile.ts";
 
 // ── Public surface ─────────────────────────────────────────────────────────
 
@@ -53,7 +54,6 @@ export class DigestForbiddenContentError extends Error {
 
 export const MAX_EXCERPT_LEN = 600;
 const STATE_BLOCK_OPEN = "<!--\nDIGEST_STATE_V1 (do not edit by hand; re-rendered by the digest writer)";
-const STATE_BLOCK_CLOSE = "\n-->";
 
 const TIP_DISPLAY_ORDER: TipCategory[] = [
   "tip", "trick", "hack", "event-info", "patch-note",
@@ -97,14 +97,18 @@ export async function writeDigest(
 
   // Byte-compare; skip write if identical.
   let existing: Buffer | null = null;
-  try { existing = await fs.readFile(filePath); } catch { /* fresh */ }
+  try {
+    existing = await fs.readFile(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
 
   const buf = Buffer.from(rendered, "utf8");
   if (existing && existing.equals(buf)) {
     return { filePath, bytesWritten: 0, mode };
   }
 
-  await fs.writeFile(filePath, buf);
+  await writeFileAtomic(filePath, buf);
   return { filePath, bytesWritten: buf.byteLength, mode };
 }
 
@@ -231,7 +235,13 @@ function mergeCodes(
   for (const r of prior.deferredCap) byCode.set(r.code, { kind: "deferredCap", row: r });
   for (const r of next.redeemed) byCode.set(r.code, { kind: "redeemed", row: r });
   for (const r of next.failed) byCode.set(r.code, { kind: "failed", row: r });
-  for (const r of next.alreadyKnown) byCode.set(r.code, { kind: "alreadyKnown", row: r });
+  for (const r of next.alreadyKnown) {
+    const previous = byCode.get(r.code);
+    if (previous && previous.kind !== "alreadyKnown" && previous.row.source.jumpLink === r.source.jumpLink) {
+      continue;
+    }
+    byCode.set(r.code, { kind: "alreadyKnown", row: r });
+  }
   for (const r of next.deferredCap) byCode.set(r.code, { kind: "deferredCap", row: r });
 
   const out: DailyDigest["codes"] = {
@@ -269,6 +279,8 @@ function mergeHealth(prior: RunHealth, next: RunHealth, runIds: string[]): RunHe
     candidatesSubmitted: prior.candidatesSubmitted + next.candidatesSubmitted,
     candidatesSuppressedDedup: prior.candidatesSuppressedDedup + next.candidatesSuppressedDedup,
     candidatesSuppressedCooldown: prior.candidatesSuppressedCooldown + next.candidatesSuppressedCooldown,
+    candidatesSuppressedDead: (prior.candidatesSuppressedDead ?? 0) + (next.candidatesSuppressedDead ?? 0),
+    deadCodeCacheUnavailable: next.deadCodeCacheUnavailable ?? false,
     candidatesDeferredCap: prior.candidatesDeferredCap + next.candidatesDeferredCap,
     tipsClassified: {
       tip: prior.tipsClassified.tip + next.tipsClassified.tip,
@@ -419,7 +431,7 @@ function render(d: DailyDigest): string {
   lines.push(`- Candidates extracted: ${h.candidatesExtracted}`);
   lines.push(
     `- Candidates submitted to redeemer: ${h.candidatesSubmitted}` +
-    ` (${h.candidatesSuppressedDedup} deduped, ${h.candidatesSuppressedCooldown} suppressed by cool-down, ${h.candidatesDeferredCap} deferred by cap)`,
+    ` (${h.candidatesSuppressedDedup} deduped, ${h.candidatesSuppressedCooldown} suppressed by cool-down, ${h.candidatesSuppressedDead ?? 0} suppressed by dead-code cache, ${h.candidatesDeferredCap} deferred by cap)`,
   );
   lines.push(
     `- Tips classified: tip=${h.tipsClassified.tip}, trick=${h.tipsClassified.trick}, hack=${h.tipsClassified.hack}, event-info=${h.tipsClassified["event-info"]}, patch-note=${h.tipsClassified["patch-note"]}`,

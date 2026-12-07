@@ -142,6 +142,31 @@ describe("crew schemas", () => {
     );
   });
 
+  it("accepts optional structured metadata fields (arc, rarity, max_rank, max_tier, below_deck_ability, aliases)", () => {
+    assert.equal(
+      OfficerSchema.safeParse(
+        validOfficer({
+          arc: "lower_decks",
+          rarity: "epic",
+          max_rank: 5,
+          max_tier: 5,
+          below_deck_ability: { text: "Below-deck mitigation boost.", tags: ["hostile_mitigation"] },
+          aliases: ["JLP", "Captain Kirk"],
+        }),
+      ).success,
+      true,
+    );
+    assert.equal(OfficerSchema.safeParse(validOfficer({ rarity: "mythic" })).success, false);
+    assert.equal(OfficerSchema.safeParse(validOfficer({ max_rank: 6 })).success, false);
+    assert.equal(OfficerSchema.safeParse(validOfficer({ arc: "Lower Decks" })).success, false);
+    assert.equal(
+      OfficerSchema.safeParse(
+        validOfficer({ below_deck_ability: { text: "Bad tag", tags: ["not_a_tag"] } }),
+      ).success,
+      false,
+    );
+  });
+
   it("rejects duplicate officer ids in officer database", () => {
     assert.equal(
       OfficerDatabaseSchema.safeParse([validOfficer(), validOfficer({ name: "Alt Kirk" })]).success,

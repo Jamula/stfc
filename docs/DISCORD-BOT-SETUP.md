@@ -11,7 +11,7 @@ Discord Developer Portal account that will own the bot.
 
 All placeholder values in this document use angle-bracket form (e.g.
 `<APPLICATION_ID>`, `<CHANNEL_ID>`). Never commit real client IDs, bot
-tokens, snowflakes, or anything resembling a JWT (Principle VII).
+tokens, snowflakes, or anything resembling a JWT.
 
 ---
 
@@ -122,7 +122,7 @@ them, and broader permissions make the bot harder to approve.
    ```
 
 The next scheduled `discord-monitor.yml` run will pick up the new token
-automatically. The startup `getMe()` call (US3) will fail fast with a
+automatically. The startup `getMe()` call will fail fast with a
 single `DiscordAuthError` if the token is invalid, so you'll see the
 problem in the run log immediately rather than as a cascade of 401s.
 
@@ -168,10 +168,72 @@ No code change or redeploy is required.
 | Health section shows `forbidden_guild` (Discord code `50001`)     | Bot is not a member of the target server                           | Send the server admin the URL from §3.                                                |
 | Health section shows `forbidden_channel` (Discord code `50013`)   | Bot is in the server but lacks per-channel View / Read History     | §3 — admin grants permissions via role or channel override.                           |
 | Health section shows `not_found` (Discord code `10003` / HTTP 404)| Channel ID is wrong, channel was deleted, or bot was never invited | Verify `channelId` in `config/discord-allowlist.json`; re-check the install in §3.    |
+| Health section shows `rate_limited` | Discord returned 429 after the channel's three-retry budget | Honor the reported retry delay; reduce monitored channels or increase the interval. |
+| `StateWriteError` or `DigestWriteError` | Durable state or digest could not be written | Inspect the run error and state-branch persistence; after repair, rerun with authorization so messages are replayed. |
+
+Channel read failures leave the affected channel's cursor unchanged while
+healthy channels continue. A channel, state, digest, or configured job-summary
+write failure returns exit code 1; Discord authentication failures return 2.
+Cursors are saved only after candidate/cooldown state and the digest are written,
+so a failed handoff can be retried without skipping the affected messages.
 
 For the channel-onboarding walkthrough (allowlist edit, smoke test, and
 expected digest output), see
 [`specs/003-discord-oauth/quickstart.md`](../specs/003-discord-oauth/quickstart.md).
+
+---
+
+## 7. Receiving official STFC announcements via Discord "Follow"
+
+Discord only permits installing a private bot (`DISCORD_BOT_TOKEN`) into servers
+where you hold **Manage Server** permission, so you cannot install your own bot
+directly into Scopely's official *Star Trek Fleet Command* Discord server.
+
+To ingest official promo-code announcements without admin access on third-party
+servers, use Discord's built-in **Announcement Channel Follow** feature:
+
+1. Create a private Discord server you own (or reuse your personal operator
+   server) and create a dedicated text channel such as `#stfc-promo-feed`.
+2. Install your bot into **your** private server using the least-privilege URL
+   in §3 (`permissions=66560`: `VIEW_CHANNEL` + `READ_MESSAGE_HISTORY`).
+3. Open Scopely's official STFC Discord server (or any community server that
+   publishes announcements via a Discord Announcement channel), click **Follow**
+   in the channel header, and select your private server's `#stfc-promo-feed`
+   channel as the destination.
+4. Add an entry for your private `#stfc-promo-feed` channel in
+   `config/discord-allowlist.json` matching `DiscordAllowlistEntrySchema`
+   (include `"promo"` or `"code"` in `channelLabel` so the extractor applies the
+   promo-channel confidence bonus):
+
+   ```json
+   {
+     "version": 1,
+     "entries": [
+       {
+         "serverId": "<YOUR_PRIVATE_SERVER_ID>",
+         "serverLabel": "stfc-operator-relay",
+         "channelId": "<YOUR_PRIVATE_CHANNEL_ID>",
+         "channelLabel": "official-promo-codes",
+         "addedAt": "2026-11-26T00:00:00Z",
+         "addedBy": "<GITHUB_HANDLE>",
+         "enabled": true
+       }
+     ]
+   }
+   ```
+
+Published announcements automatically syndicate into `#stfc-promo-feed`, where
+`discord-monitor` reads them with standard REST permissions.
+
+The monitor restores the shared `data/promo-code-dead.json` cache from
+`automation-state` for read-only filtering. Codes already marked invalid or
+expired are not submitted again, and repeated reports in one run are submitted
+at most once. The digest and job summary count cache-suppressed candidates;
+suppression is not a new redemption attempt. When a promo scan is enabled, a
+malformed or unreadable cache fails the run before ingest or command replies
+and leaves Discord cursors unchanged so messages can be retried after the
+cache is repaired. An absent cache is valid on the first run; command-only
+monitoring does not use it.
 
 ---
 
@@ -198,7 +260,7 @@ invoke `/trigger-redeem` and `/game-state`. See [Discord permission docs](https:
 ### Validator
 
 ```bash
-node scripts/validate-discord-commands.mjs
+node scripts/validate-discord-commands.ts
 ```
 
 Exits 0 if every command satisfies Discord's CHAT_INPUT schema constraints
@@ -228,7 +290,7 @@ PUT endpoint.
 
 #### What to expect
 
-- The **Validate** step runs `scripts/validate-discord-commands.mjs` first. If validation
+- The **Validate** step runs `scripts/validate-discord-commands.ts` first. If validation
   fails, the workflow aborts before touching Discord.
 - The **Register** step does a `PUT` bulk-overwrite — this **replaces all existing
   commands** of the chosen scope (guild or global) with the contents of
@@ -267,7 +329,7 @@ To add a new slash command end-to-end:
 
 1. Add the command to `discord/commands.json`
 2. Re-register commands (`discord-register-commands.yml`)
-3. Add a new command case in `scripts/discord-handler.mjs` and, if needed,
+3. Add a new command case in `scripts/discord-handler.ts` and, if needed,
    configure the Worker dispatch and handler workflow.
 4. Add/update tests (`tests/discord/commandsJson.test.ts`,
    `tests/scripts/discordHandler.test.ts`)

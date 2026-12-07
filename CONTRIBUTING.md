@@ -1,16 +1,80 @@
-# Contributing to STFC Gift Redeemer
+# Contributing to `Jamula/stfc`
 
-This document covers the practices that keep the project healthy.
-For the authoritative rules, read `.github/copilot-instructions.md`.
-When this file conflicts with repo rules, the repo rules win.
+This document covers the practices that keep the repository healthy across all
+subsystems (`src/`, `api/`, `web/`, `worker/`, `pwa-token-api/`, `pwa-browser/`,
+`shared/`, and `scripts/`). For authoritative agent and repository rules, read
+[`.github/copilot-instructions.md`](.github/copilot-instructions.md). When this
+file conflicts with repository instructions, `.github/copilot-instructions.md`
+wins.
+
+---
+
+## Product releases
+
+Product release publication requires a separate, explicit owner approval.
+The release workflow is manually dispatched on `main` with the exact approved
+version and checks the package, lockfile, and dated changelog entry before
+publishing. Prereleases are marked as such and are not promoted to latest.
+It does **not** verify the owner's identity or approval: anyone
+with permission to dispatch the workflow can provide the version. Do not
+dispatch it without the owner's authorization; an enforced owner-approval
+mechanism remains an open decision in [#471](https://github.com/Jamula/stfc/issues/471).
+
+---
+
+## Build, test, and typecheck gates
+
+`npm test` and `npm run typecheck` are **two independent gates** at the root:
+`npm test` runs `node --import tsx --test`, which strips TypeScript types
+without checking them. Always run both before pushing:
+
+```bash
+npm ci                                       # root dependencies
+npm --prefix api ci && npm --prefix web ci && npm --prefix pwa-token-api ci && npm --prefix pwa-browser ci && npm --prefix worker ci
+npm test                                     # full root suite
+npx tsx --test tests/skills/runAll.test.ts   # single file while iterating
+npm run typecheck                            # tsc --noEmit (requires subpackage node_modules above)
+```
+
+### Repository-specific traps to avoid
+
+1. **Register new root tests in `tests/index.test.ts`.** Root `npm test` runs a
+   single aggregator file (`tests/index.test.ts`). Any new `tests/**/*.test.ts`
+   file that is not imported there **silently never runs**.
+2. **Keep `scripts/**/*.ts` erasable-syntax TypeScript.** Standalone utilities in
+   `scripts/` and `shared/` run directly under Node 26 (`node scripts/<name>.ts`)
+   and are covered by `npm run typecheck` — do not add `.mjs`, `.d.mts`, or `.ps1`
+   scripts, and avoid non-erasable TypeScript features (`enum`, `namespace`,
+   constructor parameter properties) in directly executed scripts.
+3. **Subpackage checks.** `.github/workflows/test-gate.yml` also runs `worker/`
+   (`npm ci`, `npm run typecheck`, `npm test`) and independent `typecheck` steps
+   for `pwa-browser/` and `pwa-token-api/`. When editing `web/` or `api/`, run
+   their build scripts (`npm run build:web`, `npm run build:api`) as well.
+4. **Node versions and stack conventions.** Root workflows use Node from
+   `.nvmrc` (Node 26 LTS); `api/.nvmrc` uses Node 22 for Azure Static Web Apps
+   Functions. Preserve existing stacks when maintaining current subsystems. For
+   net-new standalone tools or systems, prefer C# on a supported .NET LTS
+   release, Node.js/TypeScript when .NET is unsuitable, and avoid Python where
+   possible.
+5. **Cross-platform portability (Windows + Linux Codespaces).** Never put
+   `:`/`*`/`?`/`"`/`<`/`>`/`|` in tracked filenames (use `2026-08-13T04-38-00Z`
+   for timestamps). Normalize CRLF (`\r?\n`) when parsing repo files, and pass
+   `shell: true` on Windows when spawning `npm`.
+6. **Schema tolerance, never silent failure.** Permissive upstream API schemas
+   must still resolve every operation to an explicit `Outcome`. Never classify
+   expired tokens, unknown responses, or transient errors as benign success.
+7. **Coding style & manifest invariants.** `.editorconfig`, `.prettierrc.json`,
+   and `.prettierignore` codify 2-space indentation (no tabs in `package.json`
+   or `tsconfig*.json`), UTF-8, `semi: true`, `singleQuote: false`, `"strict": true`
+   across all TypeScript configs, and `lf` line endings.
 
 ---
 
 ## Test-first discipline for bug fixes
 
-**The rule (Principle IX):** Every bug fix MUST include a test that reproduces the
-bug — the test must fail before the fix is applied and pass after. The PR
-description MUST provide proof that this sequence actually happened.
+Every bug fix MUST include a test that reproduces the bug — the test must fail
+before the fix is applied and pass after. The PR description MUST provide proof
+that this sequence actually happened.
 
 ### Why the paper trail matters
 
@@ -71,24 +135,41 @@ implementation.
 
 ---
 
+## Secrets, licensing, and authorization boundaries
+
+- **Zero live credentials in Git or PRs.** Never read `.env` files, echo bearer
+  tokens, or include real STFC account data in commits, tests, issues, or PRs.
+  The pre-commit hook and `artifact-hygiene.yml` scan changed files for known
+  token patterns and selected STFC account fields, redacting matched content
+  (heuristics are defense-in-depth, not a guarantee).
+- **Licensing.** Original project code contributions are submitted under the
+  [Apache License 2.0](LICENSE) (`Copyright 2026 Jamula, Inc.`). Do not vendor
+  or mirror third-party or community content without verified redistribution
+  rights and attribution.
+- **Explicit owner approval gates.** Opening or merging a PR does **not**
+  authorize marking a draft PR ready, bumping the `0.1.0` product version
+  ([CHANGELOG.md](CHANGELOG.md)), publishing a release, deploying cloud
+  services, running live store redemptions, or changing external GitHub/cloud
+  settings.
+
+---
+
 ## Review and CI
 
 Review changes for correctness, security, and coverage of the documented
-acceptance criteria. Do not commit credentials or real account data: the
-pre-commit hook and `artifact-hygiene.yml` scan supported changed files under
-documentation, runtime-artifact, and code directories for known token patterns
-and selected STFC account-data fields. Findings redact matched content; this
-heuristic cannot guarantee detection of every secret or personal-data leak.
+acceptance criteria.
 
-The `test-gate.yml` workflow runs `npm run typecheck` and `npm test` for both
-the root package and the worker. Run the relevant commands locally and report
-the results in the pull request. The pre-commit hook runs the root test suite.
+The `test-gate.yml` workflow runs `npm run typecheck` and `npm test` for the
+root package and `worker/`, plus `typecheck` for `pwa-browser/` and
+`pwa-token-api/`. Run the relevant commands locally and report the results in
+the pull request. The pre-commit hook runs the root test suite.
 
 Ready PRs from branches in this repository targeting the default branch are
-automatically enrolled in squash auto-merge. The workflow also reconciles open
-PRs every 15 minutes, including those created by GitHub Actions, and will
-re-enable auto-merge if it is manually disabled. Drafts and fork PRs are excluded.
-Use a draft to keep a same-repository PR from being enrolled.
+automatically enrolled in squash auto-merge, except Dependabot PRs. The workflow
+also reconciles open PRs every 15 minutes, including those created by GitHub
+Actions, and will re-enable auto-merge if it is manually disabled. Drafts and fork
+PRs are excluded. Use a draft to keep an eligible same-repository PR from being
+enrolled.
 
 The default-branch ruleset must strictly require the GitHub Actions checks
 `npm test (required)` and `verify` (Protected paths). GitHub also enforces any
@@ -101,3 +182,26 @@ a GitHub App installed only on this repository with Contents and Pull requests
 write permissions and no ruleset bypass. The workflow uses this scoped App token
 for API and CLI operations so resulting merges trigger downstream workflows;
 it fails closed if the App can bypass a protected ruleset.
+
+---
+
+## Dependency maintenance and Dependabot policy
+
+The owner-approved [policy in #316](https://github.com/Jamula/stfc/issues/316)
+designates Seven for weekly Dependabot triage. If Seven is unavailable, the
+owner should designate an alternate maintainer. Dependabot checks each npm
+package and GitHub Actions weekly; minor and patch updates are grouped by
+ecosystem and directory, while major updates remain separate by dependency.
+Playwright version updates are grouped by dependency name across the root and
+`pwa-browser` so both lockfiles can move together. Dependabot can still open
+separate PRs for incompatible constraints or security updates; keep
+`playwright` and `playwright-core` versions aligned in both lockfiles.
+
+Major updates require explicit maintainer review and passing required checks
+before a **manual merge**; they must not be blanket auto-merged. Routine updates
+also require maintainer triage and applicable checks before merging. The repository's
+auto-merge workflow does not automatically enroll any Dependabot PR because it
+cannot reliably distinguish every major update. It does not cancel existing
+auto-merge requests: check their state during triage, and do not enable one for
+a major update. The workflow's exclusion does not prevent someone from
+enrolling a PR through another mechanism.

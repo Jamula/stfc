@@ -1,4 +1,4 @@
-// Executable behaviour tests for scripts/dead-token-alert.mjs.
+// Executable behaviour tests for scripts/dead-token-alert.ts.
 //
 // The previous version of this coverage only regex-matched YAML substrings in
 // the scheduled redemption workflow, which cannot distinguish a correct predicate
@@ -20,7 +20,7 @@ import assert from "node:assert/strict";
 const TITLE = "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
 const REQUIRED = ["bug", "priority:p1"];
 
-const mod = await import("../../scripts/dead-token-alert.mjs");
+const mod = await import("../../scripts/dead-token-alert.ts");
 const { parseIssues, selectAlertIssues, findAlertIssue, resolveDeadTokenAlert } = mod;
 
 /** Shape returned by `gh issue list --json number,title,labels`. */
@@ -103,6 +103,22 @@ describe("dead-token-alert — selection", () => {
     const legacy = issue(101, TITLE, ["help wanted", ...REQUIRED]);
     const matches = selectAlertIssues([legacy], { title: TITLE, requiredLabels: REQUIRED });
     assert.deepEqual(matches.map((match) => match.number), [101]);
+  });
+
+  it("matches an alert whose priority was escalated from priority:p1 to priority:p0 (#451)", () => {
+    const escalated = issue(451, TITLE, ["bug", "priority:p0"]);
+    const matches = selectAlertIssues([escalated], { title: TITLE, requiredLabels: REQUIRED });
+    assert.deepEqual(
+      matches.map((match) => match.number),
+      [451],
+      "escalating priority:p1 -> priority:p0 during triage must not orphan the alert",
+    );
+  });
+
+  it("rejects an issue whose priority is lower than the required priority threshold", () => {
+    const downgraded = issue(452, TITLE, ["bug", "priority:p2"]);
+    const matches = selectAlertIssues([downgraded], { title: TITLE, requiredLabels: REQUIRED });
+    assert.deepEqual(matches, []);
   });
 
   it("returns multiple exact matches oldest-first, ignoring every decoy", () => {
@@ -204,6 +220,32 @@ describe("dead-token-alert — lookup-shape failures propagate on find, are swal
 });
 
 describe("dead-token-alert — find", () => {
+  it("finds and resolves the same alert regardless of its mutable priority", () => {
+    for (const labels of [
+      ["bug", "priority:p0"],
+      ["bug", "priority:p2"],
+      ["bug"],
+    ]) {
+      const listIssues = () => [
+        issue(88, `Retro: ${TITLE}`, labels),
+        issue(95, TITLE, ["priority:p1"]),
+        issue(101, TITLE, labels),
+      ];
+      const closed: number[] = [];
+      const found = findAlertIssue({ title: TITLE, listIssues, log: () => {} });
+      const resolved = resolveDeadTokenAlert({
+        title: TITLE,
+        listIssues,
+        closeIssue: (number) => closed.push(number),
+        log: () => {},
+      });
+
+      assert.equal(found.number, 101);
+      assert.equal(resolved.number, 101);
+      assert.deepEqual(closed, [101]);
+    }
+  });
+
   it("returns the oldest exact match and warns about duplicates", () => {
     const { lines, log } = recorder();
     const result = findAlertIssue({
@@ -242,7 +284,7 @@ describe("dead-token-alert — find", () => {
 
   it("routes its default diagnostics to stderr, never stdout", () => {
     // The workflow's create step captures this function's stdout with
-    // `existing=$(node scripts/dead-token-alert.mjs find)` to get a single
+    // `existing=$(node scripts/dead-token-alert.ts find)` to get a single
     // issue number. If the default logger wrote the duplicate warning to
     // stdout too, `existing` would become a multi-line value and corrupt the
     // downstream `gh issue comment "$existing"` call.

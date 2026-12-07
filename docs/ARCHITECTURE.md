@@ -1,9 +1,41 @@
 # System Architecture
 
-> Single-source-of-truth overview of how the STFC product suite works
-> end-to-end. Reading order: top-down — start with the topology map,
-> drill into the subsystem you care about, follow the cross-references
-> for per-subsystem detail. Last reviewed 2026-11-01.
+> Single-source-of-truth overview of how the STFC product suite (`0.1.0` MVP
+> six-subsystem baseline) works end-to-end. Reading order: top-down — start with
+> repository origin and the topology map, drill into the subsystem you care
+> about, and follow the cross-references for per-subsystem detail.
+
+---
+
+## 0. Repository origin & evolution
+
+Created on **`2026-01-14`** for a mobile-first (iPhone) *Star Trek Fleet
+Command* player to automate daily web-store gift claims and time-sensitive
+community promo codes after an initial browser/iframe prototype hit
+cross-origin isolation against Scopely's hosted web store.
+
+From that initial workaround, the repository evolved through four phases into a
+six-subsystem **`0.1.0` MVP** automation and companion platform:
+
+1. **Phase 1 — Headless Web Store v2 CLI (`src/`):** Node 26 + TypeScript CLI
+   talking directly to Scopely's Web Store v2 API with permissive Zod schemas,
+   explicit `Outcome` classification, and truthful exit codes (`0` ok/partial,
+   `1` infrastructure error, `2` all tokens rejected), scheduled via GitHub
+   Actions (`redeem.yml`).
+2. **Phase 2 — Private Token Lifecycle & Community Signal Ingestion (`pwa-token-api/`, `pwa-browser/`, `src/discord/`, `src/digest/`):**
+   GitHub OIDC + private Azure Blob account-token storage (`STFC_ACCOUNTS_FILE`)
+   with owner-only Container Apps browser/OTP token refresh (`pwa-token-api/`,
+   `pwa-browser/`), paired with read-only Discord REST promo/tip ingestion
+   (`src/discord/`, `src/digest/`) and runtime state isolated onto the orphan
+   `automation-state` branch.
+3. **Phase 3 — Offline Crew Intelligence & Discord Bridge (`src/crew/`, `worker/`):**
+   Deterministic offline Crew Optimizer and local MiniLM embedding RAG engine
+   (`src/crew/`), plus an Ed25519-verified Cloudflare Worker and private R2
+   game-state capture bridge (`worker/`).
+4. **Phase 4 — Operator Dashboard & CI Hardening (`web/`, `api/`, `.github/workflows/`):**
+   Lit 3 + Vite Azure Static Web Apps operator dashboard and Azure Functions v4
+   API (`web/`, `api/`) with two-layer operator/owner authentication,
+   correlation-ID workflow telemetry, and repository hygiene/contract gates.
 
 ---
 
@@ -57,12 +89,71 @@ flowchart LR
 
 | Subsystem | Lives in | Triggered by | Owns |
 |---|---|---|---|
-| **Gift Redeemer** | `src/skills/runAll.ts`, `src/api/`, `src/lib/` | `redeem.yml` (`*/10 * * * *`) | STFC web-store API claims, exit-code semantics |
-| **Discord Monitor** | `src/discord/` | `discord-monitor.yml` (`15 */4 * * *`) | Configured-channel ingest, promo codes, digests, `!crew` commands |
-| **Crew Optimizer** | `src/crew/`, `src/skills/` | Local CLI and Discord monitor | Roster, optimization scoring, progression, knowledge retrieval |
-| **Discord Interaction Bridge** | `worker/`, `scripts/discord-handler.mjs` | Discord interactions → `repository_dispatch` | Signature verification, command handling, game-state uploads |
+| **Gift Redeemer** | `src/skills/runAll.ts`, `src/api/`, `src/lib/` | `redeem.yml` (`*/10 * * * *`) | STFC web-store API claims, exit-code semantics, `automation-state` history/cache updates |
+| **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Authenticated SWA gateway (`/api/token-session/*`) | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay |
+| **Discord Monitor** | `src/discord/`, `src/digest/` | `discord-monitor.yml` (`15 */4 * * *`) | Configured-channel ingest, promo codes, digests, `!crew` commands |
+| **Crew Optimizer & RAG** | `src/crew/`, `src/skills/` | Local CLI and Discord monitor | Roster, optimization scoring, progression, local embedding RAG |
+| **Discord Interaction Bridge** | `worker/`, `scripts/discord-handler.ts`, `discord/` | Discord interactions → `repository_dispatch` | Signature verification, slash-command handling, R2 game-state uploads |
 | **Web Control Panel** | `api/`, `web/`, `shared/contracts/` | Azure SWA HTTPS requests | Authenticated operator dashboard |
 | **CI/CD** | `.github/workflows/`, `scripts/` | Git events, schedules, manual dispatch | Tests, typecheck, deploy, release, hygiene gates |
+
+### 1.1 Runtime & cloud boundaries (current `0.1.0` vs. proposed consolidation)
+
+The `0.1.0` baseline spans six runtime surfaces across GitHub Actions, Azure,
+and Cloudflare, using the orphan `automation-state` Git branch as its mutable
+operational store. Candidate simplification work tracked under `#453`
+(read-only companion MCP server) and `#455` (hosting/CI/token-service TCO
+consolidation) evaluates collapsing those boundaries into a single edge or
+`.NET LTS` host with managed state — **proposed roadmap architecture only, not
+an active or implied migration** until separately authorized:
+
+```mermaid
+flowchart TB
+  subgraph Current["Current 0.1.0 Architecture (6 Runtimes, 2 Clouds, Git-Branch State)"]
+    GHA["GitHub Actions Cron + Dispatch<br/>(redeem, discord-monitor, command-handler)"]
+    GitDB[("origin/automation-state<br/>Linked-Worktree Git State")]
+    SWA_C["Azure Static Web Apps + Functions<br/>(web/ Lit SPA + api/ Node 22)"]
+    CA1["Azure Container App<br/>pwa-token-api/"]
+    CA2["Azure Container App<br/>pwa-browser/ (internal Playwright)"]
+    Blob_C[("Private Azure Blob<br/>accounts.json (OIDC / ETag)")]
+    CFW_C["Cloudflare Worker<br/>worker/ (Ed25519 bridge)"]
+    R2_C[("Cloudflare R2<br/>stfc-game-state")]
+
+    GHA -->|restore & bounded-retry push| GitDB
+    GHA -->|OIDC read or legacy fallback| Blob_C
+    SWA_C -->|cached GitHub reads| GitDB
+    SWA_C -->|requireOwner proxy| CA1
+    CA1 -->|internal HTTPS| CA2
+    CA1 -->|validated ETag write| Blob_C
+    CFW_C -->|repository_dispatch| GHA
+    GHA -->|/game-state upload| R2_C
+  end
+
+  subgraph Target["Proposed Target Consolidation (#453, #455 — Evaluation Only)"]
+    Host["Consolidated Runtime<br/>(Cloudflare Worker/Cron OR .NET LTS Aspire Host)"]
+    StateDB[("Managed Structured State & Secrets<br/>(Cloudflare D1/KV OR Azure Table + Key Vault)")]
+    ObjStore[("Cloudflare R2<br/>(Screenshots & Media)")]
+    MCP["Authenticated Read-Only MCP Surface (#453)<br/>(ChatGPT / Copilot Companion)"]
+    Vision["Managed Multimodal Vision API (#416)<br/>(Structured Roster Extraction)"]
+
+    Host -->|transactional reads/writes| StateDB
+    Host -->|media storage| ObjStore
+    Host -->|screenshot parsing| Vision
+    MCP -->|authorized read-only tools| StateDB
+  end
+```
+
+| Boundary concern | Current `0.1.0` baseline | Proposed consolidation target (`#453`, `#455`) |
+|---|---|---|
+| **Compute runtimes** | GitHub Actions (Node 26), Azure Functions (Node 22), Lit/Vite SWA, 2 Container Apps (`pwa-token-api/`, `pwa-browser/`), Cloudflare Worker | Single primary compute plane (Cloudflare Workers/Cron **or** `.NET LTS` Aspire service) |
+| **Operational state** | Orphan `automation-state` branch via detached worktrees + `queue: max` serialization | Managed database/KV (Cloudflare D1/KV or Azure Table Storage) without Git push races |
+| **Account token storage** | Private Azure Blob (`STFC_ACCOUNTS_FILE` via OIDC; legacy secret recovery fallback) + 2 Container Apps for OTP capture | Secret Vault / KV with serverless browser rendering or guided local `npm run recover-auth` |
+| **Discord slash commands** | Worker Ed25519 verify → `repository_dispatch` → queued Actions runner | Direct sub-second execution in the edge/service host |
+| **Operator companion UI** | Custom SWA Lit tabs (`web/`) reading committed artifacts | Read-only MCP server (`#453`) consumed directly from ChatGPT / GitHub Copilot + optional thin web view |
+
+Detailed service-by-service TCO telemetry, published free-tier/overage rates,
+sensitivity bounds, alert thresholds, and Phase A vs. Phase B consolidation
+tradeoffs live in [`docs/TCO-AND-CONSOLIDATION.md`](TCO-AND-CONSOLIDATION.md).
 
 ---
 
@@ -95,14 +186,16 @@ Only the meaningful top-level directories. Per-subsystem detail lives in §3.
 │
 ├── tests/                     # node:test suite (run via tsx)
 ├── scripts/
-│   ├── pre-commit.mjs         # simple-git-hooks pre-commit (runs npm test)
-│   ├── pre-push.mjs           # pre-push checks
-│   └── ci/{check-api-auth,check-bundle-budget,check-contracts-types}.mjs
+│   ├── pre-commit.ts          # simple-git-hooks pre-commit (runs npm test)
+│   ├── pre-push.ts            # pre-push checks
+│   └── ci/{check-api-auth,check-bundle-budget,check-contracts-types}.ts
 │
-├── data/                      # Seeds on main; selected live state on automation-state
-│   ├── crew/                  # officers.json, roster/, tasks/ (crew domain)
-│   ├── digests/               # Discord digest snapshots
-│   └── discord/               # Cursor + cooldown state
+├── data/                      # Seeds on main; live runtime state on automation-state
+│   ├── crew/                  # officers.json, roster/, tasks/, knowledge-embeddings.json
+│   └── discord/               # Command channel template + game-state placeholder (cursors/digests live on automation-state)
+│
+├── pwa-token-api/             # Container App API writing ETag-conditioned tokens to private Azure Blob Storage
+├── pwa-browser/               # Isolated headless Playwright Container App relay for STFC login/OTP capture
 │
 ├── config/                    # Static config consumed by skills
 │   ├── classifier-model.json
@@ -114,9 +207,10 @@ Only the meaningful top-level directories. Per-subsystem detail lives in §3.
 ├── .github/
 │   ├── copilot-instructions.md # Repository-wide coding guidance
 │   └── workflows/             # GitHub Actions workflows
+├── discord/                   # Slash-command manifest (commands.json) + operator runbook
 ├── worker/                    # Cloudflare Worker for Discord interactions
 ├── staticwebapp.config.json   # SWA route + role + CSP config
-└── package.json               # CLI scripts and root dependencies
+└── package.json               # CLI scripts and root dependencies (`0.1.0` baseline)
 ```
 
 ---
@@ -138,17 +232,20 @@ cli.ts → skills/runAll.ts → for each account: api/endpoints.ts → STFC stor
                           → lib/summary.ts (markdown summary for GH UI)
 ```
 
-**Exit-code contract** (`src/skills/runAll.ts:399-407`):
+**Exit-code contract** (`src/skills/runAll.ts:891-899`):
 
 | Code | Meaning |
 |---|---|
 | **0** | One or more accounts succeeded — or partial success per account. Per-account outcomes (`CODE_USED`, `ALREADY_CLAIMED`, etc.) do **not** fail the workflow. |
 | **1** | Infrastructure error (malformed account-store data, schema mismatch, uncaught crash). `report.errors.length > 0`. |
-| **2** | All accounts have `TOKEN_EXPIRED`. Re-capture the affected tokens with the local visible-browser flow. |
+| **2** | All accounts have `TOKEN_EXPIRED`. Refresh hosted tokens through the owner-only **STFC token update** PWA (`docs/STFC-TOKEN-PWA.md`), or re-capture local `.env` tokens with the local visible-browser flow. |
 
 **Auth flow.** The private Azure Blob `accounts.json` contains the JSON array
 of `{name, token}` records. Scheduled workflows use GitHub OIDC and a
-read-only Blob identity; the owner-only PWA writes through the authenticated
+read-only Blob identity, passing the downloaded file via `STFC_ACCOUNTS_FILE`
+(the legacy `STFC_ACCOUNTS` GitHub secret is retained only for one-time Blob
+migration via `refresh-token.yml` or unconfigured recovery fallback; local CLI
+runs read `STFC_ACCOUNTS` from `.env`). The owner-only PWA writes through the authenticated
 Functions gateway to a separate token API identity using ETag-conditioned
 updates. Each `token` is a JWT against the Scopely store API. `src/lib/jwt.ts`
 decodes + describes expiry; expired tokens become `TOKEN_EXPIRED` outcomes
@@ -156,7 +253,7 @@ decodes + describes expiry; expired tokens become `TOKEN_EXPIRED` outcomes
 
 **Promo-code source.** Humans maintain `promo-codes.txt` on `main`; scheduled
 jobs consume and persist its operational union on `automation-state`. Before
-both redeem and Discord-monitor runs, `scripts/merge-promo-codes.mjs` starts
+both redeem and Discord-monitor runs, `scripts/merge-promo-codes.ts` starts
 from the operational `automation-state` file, keys codes by the
 comment-stripped `trim().toUpperCase()` token, collapses duplicate normalized
 lines within each input, preserves the `automation-state` line on cross-input
@@ -170,8 +267,9 @@ case-sensitive dead-cache lookup is a separate deferred concern.
 are classified by `src/lib/outcomes.ts`. Re-runs are safe.
 
 **Scheduled by.** `.github/workflows/redeem.yml` — `*/10 * * * *` (every 10
-min, 144 runs/day). It restores live history, dead-code cache, and promo codes
-from `automation-state`, then commits changed state there via `GITHUB_TOKEN`.
+min, 144 runs/day). It restores live history, dead-code cache, degraded-gift
+streak state, and promo codes from `automation-state`, then commits changed
+state there via `GITHUB_TOKEN`.
 The protected `main` tip is never the automation push target.
 
 **Ambiguous gift claims.** `data/redeem-degraded-state.json` stores per-account
@@ -229,7 +327,7 @@ authoritative source. On error:
 
 **Secret.** `DISCORD_BOT_TOKEN` is a GitHub Actions secret, **CI-only**.
 Codespaces cannot read it (the Codespaces-injected `GITHUB_TOKEN` lacks
-the scope, per repo Rule 13a). Local development uses fixtures + mocked
+repository-secret read scope). Local development uses fixtures + mocked
 HTTP — never the real bot token.
 
 **Scheduled by.** `discord-monitor.yml` — `15 */4 * * *` (15 min past every
@@ -302,7 +400,7 @@ Browser → Azure SWA edge → /api/* → Linked Azure Function (api/)
    - `requireRole(req, role)` is deliberately **not** accepted by the
      grep gate — forces username allowlist or owner re-check.
 
-**CI gate.** `scripts/ci/check-api-auth.mjs` walks `api/src/**.ts`
+**CI gate.** `scripts/ci/check-api-auth.ts` walks `api/src/**.ts`
 (excluding `_lib`, `dist`, `node_modules`) and asserts every HTTP handler
 calls `requireAllowedUser`/`requireOwner` as its first non-trivial
 statement. Opt-out via
@@ -320,7 +418,7 @@ returned to the PWA or persisted in browser storage. The relay must use
 internal Container Apps ingress; only the token API may call it.
 
 **Bundle budget.** 81 920 bytes (= 80 KiB) gzipped JS,
-enforced by `scripts/ci/check-bundle-budget.mjs`. The checker excludes
+enforced by `scripts/ci/check-bundle-budget.ts`. The checker excludes
 `rag-index.json`.
 
 **Shared contracts.** TypeScript types + Zod schemas auto-generated from
@@ -358,18 +456,18 @@ The repository has several focused workflows. Selected examples:
 | `deploy-cloudflare-worker.yml` | Deploy the Discord interaction bridge | Worker changes + manual dispatch |
 | `knowledge-rebuild.yml` | Rebuild crew knowledge embeddings | Watched source changes + manual dispatch |
 | `swa-deploy.yml` | Azure Static Web Apps deploy and PR previews | `main` pushes and pull requests |
-| `test-gate.yml` | Root and Worker tests and typechecks | Pull requests |
+| `test-gate.yml` | Root and Worker tests + typechecks (plus `pwa-browser` and `pwa-token-api` typechecks) | Pull requests |
 
 Other automation and maintenance workflows live under
 `.github/workflows/`; consult their triggers and conditions before relying on
 them. In particular, `refresh-token.yml` no longer performs a provider login
 or refresh; token updates happen in the owner-only PWA.
 
-**Pre-commit.** `scripts/pre-commit.mjs` (installed by `simple-git-hooks`):
+**Pre-commit.** `scripts/pre-commit.ts` (installed by `simple-git-hooks`):
 
-1. Runs `check-artifact-hygiene.mjs --staged` on staged content.
+1. Runs `check-artifact-hygiene.ts --staged` on staged content.
 2. Parses staged changes via `git diff --cached --name-status -z -M -C`
-   (`parseNameStatus` in `scripts/pre-commit-checks.mjs`). `-z` emits
+   (`parseNameStatus` in `scripts/pre-commit-checks.ts`). `-z` emits
    NUL-delimited records so filenames with spaces, unicode, or characters
    Git would otherwise quote parse safely; `-M -C` enable explicit
    rename/copy detection rather than relying on the repo's `diff.renames`
@@ -390,17 +488,18 @@ Validate at `package.json:20,28`.
 
 **Other CI gates** invoked from workflows (not pre-commit):
 
-- `scripts/ci/check-api-auth.mjs` — Function-handler first-statement auth.
-- `scripts/ci/check-bundle-budget.mjs` — 80 KiB gzipped JS cap.
-- `scripts/ci/check-contracts-types.mjs` — generated TS vs JSON Schema
+- `scripts/ci/check-api-auth.ts` — Function-handler first-statement auth.
+- `scripts/ci/check-bundle-budget.ts` — 80 KiB gzipped JS cap.
+- `scripts/ci/check-contracts-types.ts` — generated TS vs JSON Schema
   drift.
-- `scripts/check-artifact-hygiene.mjs` — secret / token redaction,
+- `scripts/check-artifact-hygiene.ts` — secret / token redaction,
   also invoked by `artifact-hygiene.yml` and the pre-commit hook.
 
 **Pinning tests.** `tests/skills/discordMonitor.test.ts`,
 `tests/workflows/*.test.ts` pin workflow values literally (crons,
 `concurrency.group`, permission scopes). Any edit to the workflow
-ships in the same commit as the pinning-test update (Rule 3).
+ships in the same commit as the pinning-test update (enforced locally by
+`checkWorkflowPinningTests` in `scripts/pre-commit-checks.ts`).
 Canonical pattern is **structural parse + assert on object graph**, not
 substring grep.
 
@@ -453,7 +552,7 @@ sequenceDiagram
   Runner->>Repo: push to origin/automation-state
 ```
 
-Exit code semantics: 0 / 1 / 2 per `runAll.ts:399-407` (see §3.1).
+Exit code semantics: 0 / 1 / 2 per `runAll.ts:891-899` (see §3.1).
 
 ### 4.2 `!crew` Discord command dispatch
 
@@ -533,19 +632,21 @@ telemetry artifact producer exists; it does not invent metrics.
 
 ### 5.1 Secret management
 
-- **CI secrets** (`DISCORD_BOT_TOKEN`, legacy `STFC_ACCOUNTS` during migration,
+- **Hosted account tokens** live in private Azure Blob Storage (`accounts.json`)
+  and are read by scheduled workflows through GitHub OIDC (`STFC_ACCOUNTS_FILE`),
+  never long-lived GitHub secrets.
+- **CI secrets** (`DISCORD_BOT_TOKEN`, legacy `STFC_ACCOUNTS` during one-time migration,
   `AZURE_STATIC_WEB_APPS_API_TOKEN`): set via
   `gh secret set <NAME> --repo Jamula/stfc` from a **LOCAL terminal
-  only** (Rule 21). `gh` prompts with hidden input.
+  only**. `gh` prompts with hidden input.
 - **Codespaces token scopes.** The Codespaces-injected `GITHUB_TOKEN`
   lacks `security_events` (and other) scopes, so calls like
   `gh api repos/{owner}/{repo}/code-scanning/alerts` 403 from inside a
   Codespace. This is a **token-scope** issue, NOT an Advanced Security
-  one — diagnose by checking `gh auth status | grep -i scope` (Rule 13a).
-- **Never paste secrets in chat.** The refuse-and-rotate protocol
-  (Rule 21) treats any credential pasted into the transcript as
-  compromised the moment it arrived — transcripts persist in the
-  session store.
+  one — diagnose by checking `gh auth status | grep -i scope`.
+- **Never paste secrets in chat.** Any credential pasted into a session
+  transcript must be treated as compromised and rotated immediately, as
+  transcripts persist in the session store.
 
 ### 5.2 Automation-state lifecycle
 
@@ -558,7 +659,7 @@ Live automation data is intentionally split from reviewed source:
 | Runner working tree | Deterministic merged input for one run |
 
 The state allowlist is `docs/redeem-history.md`,
-`data/promo-code-dead.json`, `promo-codes.txt`, `data/discord`, and
+`data/promo-code-dead.json`, `data/redeem-degraded-state.json`, `promo-codes.txt`, `data/discord`, and
 `data/digests`. Missing optional outputs preserve the branch's existing copy,
 and each path is staged separately so one missing path cannot suppress another.
 `discord-command-handler.yml` runs the current main-branch handler script with
@@ -574,7 +675,7 @@ pushes to `automation-state` never interleave.
 command-dependent: `/game-state` — the only Discord command that uploads game
 state to Cloudflare R2 and commits the small `manifest.json`, `.lineage.json`,
 and `_index.json` metadata to `automation-state` directly
-(`scripts/discord-handler.mjs`) — joins that same `stfc-gift-redeemer` lock,
+(`scripts/discord-handler.ts`) — joins that same `stfc-gift-redeemer` lock,
 because the exact interleaving that let a monitor run silently delete a handler
 upload (fetch the tip *after* a handler push landed, then fast-forward a
 wholesale replace of `data/discord` — a non-conflicting commit the push-retry
@@ -612,7 +713,7 @@ therefore declares `queue: max`:
   keep `cancel-in-progress: false`.
 - **Case-insensitivity.** GitHub compares both concurrency group names and the
   `==` operator case-insensitively, so a `GAME-STATE` payload resolves to the
-  shared writer group and *over*-serializes. `scripts/discord-handler.mjs`
+  shared writer group and *over*-serializes. `scripts/discord-handler.ts`
   dispatches on exact lower-case strings, so such a payload answers "Unknown
   command" without touching git — safe in the conservative direction.
 
@@ -660,7 +761,7 @@ must inspect that location before retrying or deleting anything. Other PUT
 errors also include the bucket/key for diagnosis.
 
 `discord-monitor.yml` additionally never stages `data/discord/game-state`
-(`scripts/discord-monitor-state.mjs` copies only its own allowlisted files),
+(`scripts/discord-monitor-state.ts` copies only its own allowlisted files),
 which is defense in depth on top of the shared lock, not a substitute for it —
 `tests/workflows/automation-state-race.test.ts` exercises the exact git-level
 interleaving against real plumbing to prove the ownership exclusion holds even
@@ -692,14 +793,14 @@ operational assumptions; their state is not represented by this source tree.
 - **Codespaces idle timeout.** Default 30 min — kills long fleets. Bump
   via `gh codespace edit -c "$CODESPACE_NAME" --idle-timeout 240m`
   (per-session) or set the user-default at
-  https://github.com/settings/codespaces (Rule 20). Do **not** install
+  https://github.com/settings/codespaces. Do **not** install
   `systemd`/`tmux`/cron-keepalive — the runtime is the authority.
 - **Automation state diverges from main by design.** Scheduled state commits
   land on `origin/automation-state`; source changes continue through reviewed
   pull requests to `main`.
 - **CodeQL scan lag** can reject a push briefly even when the previous
-  commit was green. Wait 30-60 s and retry (Rule 4 addendum). Never
-  amend or `--no-verify`.
+  commit was green. Wait 30-60 s and retry. Never
+  amend or `--no-verify` interactive source commits.
 
 ### 5.4 Testing & quality gates
 
@@ -707,7 +808,9 @@ operational assumptions; their state is not represented by this source tree.
   `tests/index.test.ts` aggregates the root suite.
 - **Typecheck** via `npm run typecheck` (TypeScript 7; strict mode).
 - **Pre-commit hook** runs the full suite on every commit
-  (`scripts/pre-commit.mjs`). `--no-verify` is forbidden.
+  (`scripts/pre-commit.ts`). Prefer fixing failing tests locally rather than
+  bypassing hooks (`--no-verify` is reserved for automated workflow state
+  commits on CI runners; see `.github/copilot-instructions.md`).
 - **CI checks:** `test-gate.yml` ("npm test (required)") and GitHub
   CodeQL default setup ("Analyze (javascript-typescript)"). Repository
   rules determine whether these checks are required.
@@ -719,13 +822,13 @@ operational assumptions; their state is not represented by this source tree.
   `actions/upload-code-coverage`; restoring both is the deliberate re-enable
   path.
 - **Bundle budget:** 80 KiB gzipped JS for `web/dist/`
-  (`scripts/ci/check-bundle-budget.mjs`).
+  (`scripts/ci/check-bundle-budget.ts`).
 - **Artifact hygiene:** `artifact-hygiene.yml` scans PR diffs for
   JWTs, API keys, account data; redacts to `<REDACTED-TOKEN>` in any
   output.
 - **Contract drift:** `npm run check:contracts` against
   `shared/contracts/*.ts`.
-- **API auth gate:** `scripts/ci/check-api-auth.mjs` (first-statement
+- **API auth gate:** `scripts/ci/check-api-auth.ts` (first-statement
   enforcement).
 
 ---
@@ -735,6 +838,8 @@ operational assumptions; their state is not represented by this source tree.
 | Look up | Where |
 |---|---|
 | How does subsystem X work? | §3.X |
+| Current vs. proposed consolidated runtime boundaries | §1.1 + `docs/TCO-AND-CONSOLIDATION.md` |
+| Hosting, CI & token-service TCO and consolidation options | `docs/TCO-AND-CONSOLIDATION.md` |
 | Discord `!crew` command end-to-end flow | §4.2 |
 | Scheduled gift redemption flow | §4.1 + `redeem.yml` |
 | Web panel request auth flow | §4.3 + `api/src/_lib/auth.ts` |
@@ -748,6 +853,9 @@ operational assumptions; their state is not represented by this source tree.
 | Initial env setup | `docs/SETUP.md` |
 | STFC game terminology (canonical) | `docs/stfc-game-knowledge.md` |
 | Discord-sourced game knowledge | `docs/stfc-knowledge/` |
+| Private token store & browser relay | `docs/STFC-TOKEN-PWA.md` |
+| Codebase hygiene & dead-code audit | `docs/CODEBASE-HYGIENE-AUDIT.md` |
+| Discord slash-command bridge | `discord/RUNBOOK.md` |
 
 ---
 
