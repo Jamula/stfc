@@ -265,6 +265,112 @@ monitoring does not use it.
 
 ---
 
+## `/game-state` private roster channel
+
+Use `/game-state` only in a dedicated private Discord server or private
+operator channel. It is a repository-write and R2-write command: only trusted
+operators should be able to invoke or see it, and the attached screenshots
+must be treated as sensitive even if they contain only game state.
+
+The repository currently permits `/game-state` only when:
+
+- the server guild ID is in `ALLOWED_GUILD_IDS`;
+- the invoking server administrator permission is present in Discord; and
+- the Worker and GitHub Actions R2 configuration are configured.
+
+The guild allowlist is fail-closed. It is not a channel allowlist and does not
+grant a Discord role or remove channel-level restrictions.
+
+### One-time private channel setup
+
+1. Create or reuse a private operator server owned by a trusted administrator.
+   Do not use a public STFC or community channel for real roster screenshots.
+2. Create a dedicated channel such as `#roster-capture`, and set channel
+   permissions so only the operator/admin roles can view and send.
+3. Find the guild ID in Discord via **Server Settings → Widget → Server ID**
+   (enable Developer Mode if needed).
+4. Set `ALLOWED_GUILD_IDS` on the Cloudflare Worker:
+
+   ```bash
+   cd worker
+   wrangler secret put ALLOWED_GUILD_IDS
+   ```
+
+   Enter comma-separated guild IDs only for servers approved for captures.
+   An empty or missing value denies every guild.
+
+5. Register `/game-state` guild-scoped on the private server first:
+
+   ```bash
+   gh workflow run discord-register-commands.yml \
+     -f guild_id=<GUILD_ID> \
+     -f dry_run=false
+   ```
+
+   Confirm the command is visible only to the intended server and that
+   `default_member_permissions: "8"` remains in
+   `discord/commands.json`.
+
+6. Verify the R2 repository secrets and bucket variable are configured:
+
+   ```bash
+   gh secret list | grep -E 'CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)'
+   gh variable list | grep STFC_GAME_STATE_R2_BUCKET
+   ```
+
+   See `worker/README.md` for the one-time secret setup. The intended bucket
+   is `stfc-game-state`; new objects are private and metadata declares
+   `signed-url-required`.
+
+7. Run one synthetic or explicitly redacted test image. Do not upload a real
+   account screenshot until the operator is comfortable with the privacy
+   boundary and the handler follow-up is verified.
+
+### Mobile capture procedure
+
+1. Open `/game-state` in the private `#roster-capture` channel.
+2. Select one complete, uncropped OFFICERS card or a complete sort-view group.
+3. Add a short note of at most 200 characters, for example
+   `main roster, batch 01, 2026-12-06`.
+4. Submit no more than 20 files or 100 MiB in one UTC day, and keep each file
+   below 50 MiB. The handler rejects a batch that exceeds these limits.
+5. Confirm the bot's follow-up shows the `automation-state` manifest link and
+   R2 key. Do not publish or forward the R2 key outside the operator group.
+6. Inspect metadata only in `automation-state`:
+
+   - `_index.json` for the daily capture index;
+   - `.lineage.json` beside the capture entry;
+   - `manifest.json` for the R2 bucket/key, size, hash, and access policy.
+
+Real screenshots must not be added to Git, issue comments, PR descriptions,
+or public chat. The repository `.gitignore` excludes the operator POC folders
+`data/crew/poc-screenshots/` and `data/crew/ocr-poc/`.
+
+### Human review boundary
+
+No automatic OCR roster synchronization is implemented or verified yet.
+Once it is, the handler workflow may open a roster-sync PR, but it must never
+auto-merge. The operator must review names, levels, rank, promotions,
+additions, removals, and low-confidence fields against the original batch.
+Reject or edit any ambiguous PR and merge only after explicit review.
+
+### `/game-state` troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| “This command isn't enabled in this server.” | Guild not in `ALLOWED_GUILD_IDS` | Set the exact private guild ID; keep allowlists minimal |
+| Command missing | Guild/global registration mismatch or propagation delay | Re-run guild-scoped registration for the private server and wait for global propagation if used |
+| Upload or follow-up times out | Worker dispatch or `discord-command-handler.yml` failed | Inspect the workflow run and `wrangler tail`; do not retry until existing R2/metadata publication is checked |
+| 50 MiB or daily 20-file/100 MiB cap | Handler rejected the attachment or batch | Split the upload; do not bypass a cap or retry the same ambiguous object blindly |
+| R2 key reported with a timeout or uncertain PUT | Publication is ambiguous | Inspect R2 and `automation-state`; preserve the object if metadata is published and reconcile before cleanup |
+| Manifest bucket mismatch | A same-day upload uses a different bucket | Keep the existing bucket for the day or perform an explicit, reviewed migration |
+| A roster PR has low-confidence or missing capture references | OCR/R2 implementation contract is incomplete | Do not merge; resolve #88/#89 and verify the account/capture contract first |
+
+For the full slash-command runbook and R2 maintenance details, see
+[`discord/RUNBOOK.md`](../discord/RUNBOOK.md).
+
+---
+
 ## Slash commands
 
 ### `discord/commands.json` — single source of truth

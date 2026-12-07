@@ -198,6 +198,136 @@ npm run crew:v15-review-gate -- --local
 | Authorized R2 access | PASS — capture selection and signed R2 access implementation/tests exist | Live R2 access remains operator-unverified |
 | Roster-sync workflow and PR automation | PASS — fail-closed workflow and CLI draft-PR wiring exist | End-to-end live sync remains operator-unverified |
 
+### Mobile capture and roster sync
+
+The capture path is implemented but **not verified for production use**.
+An authorized Discord operator may use `/game-state` only after the separately
+tracked #158 production-validation gate is complete to upload a Discord
+attachment to the private `stfc-game-state` R2 bucket. The handler records
+metadata, lineage, and an index on `automation-state`; it does not commit the
+binary or a public Discord CDN URL. The automatic OCR-to-roster PR loop is
+**not implemented or verified yet**. Until the gates tracked by #85–#90 close,
+maintain rosters with `npm run skill:roster` or a direct, reviewed roster PR.
+
+The command description advertises images and short videos, but the current
+Worker and handler do not enforce a MIME-type allowlist or media-duration
+limit. Operators must manually verify that each attachment is appropriate
+before uploading. The dated metadata, lineage, manifest, and commit messages
+are committed to the public repository's `automation-state` branch; names,
+identifiers, notes, source URLs, and R2 keys must therefore be treated as
+public metadata, not as private Discord state.
+
+Do not use `/game-state` as a substitute for production OCR until its account
+selection and authorized R2 access contract are implemented and verified.
+The bot never commits screenshots, opens a roster change by itself, or
+auto-merges a roster PR.
+
+### Capture a representative roster card
+
+Use an iPhone/Discord/Discord-image capture workflow only with operator
+authorization. Before starting a batch:
+
+1. Open the STFC **OFFICERS** roster/card view for the account you intend to
+   update.
+2. Keep the whole officer name, level, rank, and promotion/tier information
+   inside the frame. Do not zoom past the card boundary or crop the value
+   fields.
+3. Avoid overlays, chat, player identifiers, alliance identifiers, balances,
+   and unrelated screen content. Do not photograph your device PIN or another
+   person's account.
+4. Keep the phone in one orientation and at full resolution. Night mode,
+   filters, UI scaling, and redacted/non-merchantable screenshots can make
+   fields ambiguous.
+5. Take complete, legible cards rather than partial cards or duplicate
+   cards. Include cards needed to cover owned and unowned officers
+   consistently.
+6. Upload named captures as one file per `/game-state` invocation. A suggested
+   note format is `main roster, officers, batch 01`. The note is a human
+   caption; the production account-selection contract will decide, but does
+   not yet infer, which account a capture belongs to.
+
+The POC uses 20 representative screenshots from actual gameplay. Its target
+is:
+
+| Criterion | Required result |
+|---|---:|
+| Field accuracy | at least 95% |
+| Human review for a batch | no more than 2 minutes |
+| Compressed model | no more than 500 MB |
+| CPU runner time | no more than 30 seconds per screenshot |
+| Cold start | no more than 2 minutes |
+
+The known iOS test surface is a roughly `2000x921` OFFICERS view with a 6x2
+sort-view card grid. That resolution and framing are test assumptions, not a
+promise that every iOS model or STFC UI scale is supported. OCR must preserve
+apostrophes and OCR-ambiguous names. Rank 1–5 maps to promotions 0–4
+(`tier = promotions + 1`). Failures may require manual verification or
+`npm run skill:roster`.
+
+### `/game-state` batch limits
+
+The capture handler is fail-safe, not a warning-only queue:
+
+- one attachment: at most 50 MiB;
+- one UTC day: at most 20 attachments and 100 MiB of indexed bytes;
+- supported capture types: the Discord attachment supplied to `/game-state`;
+- private R2 objects: not listed as public URLs or committed to this
+  repository;
+- metadata: the dated `automation-state` folder, `_index.json`,
+  `manifest.json`, and per-capture `.lineage.json`.
+
+Each `/game-state` invocation uploads one file, not a batch. The 20-file and
+100 MiB limits accumulate across the UTC day from `_index.json`; a file at or
+below 50 MiB does not bypass them.
+
+If one file is rejected, compress or split the content into a smaller file and
+upload only the next valid capture; do not resubmit the same oversized object.
+If the daily 20-file or 100 MiB cap is exhausted, wait until the next UTC day
+or obtain an approved cap change before trying again.
+
+Do not rename or move a published capture outside the handler unless an
+operator has reconciled the R2 object and automation-state metadata explicitly.
+Raw screenshots must remain outside Git: `.gitignore` excludes
+`data/crew/poc-screenshots/` and `data/crew/ocr-poc/`.
+
+### Operator review loop
+
+When the roster-sync implementation is verified, the intended human loop is:
+
+1. Upload the roster screenshots through `/game-state` in an allowlisted,
+   private Discord server.
+2. Confirm that the bot follow-up contains the `automation-state` manifest
+   reference and R2 key. Do not follow or publish the R2 object as a public
+   link.
+3. Wait for `roster-sync.yml` to open a PR such as
+   `Roster sync (main): N changes from M screenshots`.
+4. Review each changed YAML field on GitHub, especially names, levels, rank,
+   promotions, additions, and removals. Treat low-confidence fields and
+   stable capture references as review evidence, not as approval.
+5. Edit or reject uncertain changes. Merge only after the roster diff matches
+   the screenshots and the operator is satisfied.
+6. Never enable auto-merge, and never merge an OCR PR from an unverified
+   account or batch.
+
+The PR is the review boundary: it must show the diff and confidence for each
+field and link to a stable capture reference from the committed metadata.
+A successful screenshot upload does not authorize a roster change.
+
+### Troubleshooting
+
+| Symptom | What it means | Operator action |
+|---|---|---|
+| `/game-state` is unavailable or responds with an enablement error | The guild, allowlist, command registration, or bot permissions differ | Use the private guild setup and guild allowlist in [`DISCORD-BOT-SETUP.md`](DISCORD-BOT-SETUP.md#game-state-private-roster-channel); do not broaden guild access |
+| Upload exceeds 50 MiB or 20 files/100 MiB in one UTC day | A handler cap rejected the batch | Split the batch and retry only after confirming the rejected object was not published |
+| The bot reports an R2 bucket/key after a timeout or uncertain PUT | Upload publication is ambiguous | Inspect the R2 object and `automation-state` metadata before retrying or deleting; never overwrite or delete a referenced object blindly |
+| The follow-up is missing or the Discord response timed out | The dispatch or handler follow-up failed | Check `discord-command-handler.yml` and the original interaction in `discord/` logs without posting its payload; retry only when the run is understood |
+| OCR output changes names or fields | OCR, sorting, or rank/promotion interpretation is uncertain | Low-confidence fields should remain unmerged; verify manually and use `skill:roster` if needed |
+| A roster PR includes no stable capture reference | The implementation or metadata contract is incomplete | Stop; do not merge. Review #88/#89 and the verified R2/lineage contract before changing the workflow |
+
+For command registration, R2 setup, secrets, and storage maintenance, see
+[`DISCORD-BOT-SETUP.md`](DISCORD-BOT-SETUP.md) and
+[`discord/RUNBOOK.md`](../discord/RUNBOOK.md).
+
 ---
 
 ## Tasks
