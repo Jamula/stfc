@@ -31,3 +31,6 @@ data/discord/command-acks.json
 data/crew/poc-screenshots/
 data/crew/ocr-poc/
 
+# Private agent-session history
+.squad/agents/*/history.md
+
