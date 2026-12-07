@@ -365,6 +365,88 @@ describe("checkWorkflowPinningTests", () => {
       }
     });
 
+    it("scans explicitly watched extensionless root files in the staged index", () => {
+      const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-root-staged-"));
+      const scanner = resolve("scripts/check-artifact-hygiene.ts");
+      const isolatedGitEnv = { ...process.env };
+      for (const key of Object.keys(isolatedGitEnv)) {
+        if (key.startsWith("GIT_")) delete isolatedGitEnv[key];
+      }
+      const secret = [
+        `eyJ${"a".repeat(10)}`,
+        "b".repeat(10),
+        "c".repeat(10),
+      ].join(".");
+      try {
+        execFileSync("git", ["init", "--quiet"], { cwd: dir, env: isolatedGitEnv });
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        execFileSync("git", ["add", "LICENSE", "NOTICE"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+
+        const result = spawnSync(process.execPath, [scanner, "--staged"], {
+          cwd: dir,
+          encoding: "utf8",
+          env: isolatedGitEnv,
+        });
+        const output = `${result.stdout}${result.stderr}`;
+        assert.equal(result.status, 1);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    it("scans explicitly watched extensionless root files from all tracked files", () => {
+      const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-root-tracked-"));
+      const scanner = resolve("scripts/check-artifact-hygiene.ts");
+      const isolatedGitEnv = { ...process.env };
+      for (const key of Object.keys(isolatedGitEnv)) {
+        if (key.startsWith("GIT_")) delete isolatedGitEnv[key];
+      }
+      const secret = [
+        `eyJ${"a".repeat(10)}`,
+        "b".repeat(10),
+        "c".repeat(10),
+      ].join(".");
+      try {
+        execFileSync("git", ["init", "--quiet"], { cwd: dir, env: isolatedGitEnv });
+        execFileSync("git", ["config", "user.name", "Artifact hygiene test"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        execFileSync("git", ["config", "user.email", "artifact-hygiene@example.invalid"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        execFileSync("git", ["add", "LICENSE", "NOTICE"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+        execFileSync("git", ["commit", "--quiet", "-m", "base"], {
+          cwd: dir,
+          env: isolatedGitEnv,
+        });
+
+        const result = spawnSync(process.execPath, [scanner], {
+          cwd: dir,
+          encoding: "utf8",
+          env: isolatedGitEnv,
+        });
+        const output = `${result.stdout}${result.stderr}`;
+        assert.equal(result.status, 1);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
     it("scans changed contribution documents and source code for secrets and account data", () => {
       const dir = mkdtempSync(join(tmpdir(), "stfc-hygiene-changed-"));
       const scanner = resolve("scripts/check-artifact-hygiene.ts");
@@ -388,6 +470,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), "Safe reporting guidance.\n");
         writeFileSync(join(dir, "CHANGELOG.md"), "Safe change log.\n");
+        writeFileSync(join(dir, "LICENSE"), "Safe Apache-2.0 license text.\n");
+        writeFileSync(join(dir, "NOTICE"), "Safe project notice.\n");
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), "Safe third-party provenance notice.\n");
         mkdirSync(join(dir, "config"));
         writeFileSync(join(dir, "config", "discord-allowlist.json"), "{}\n");
         mkdirSync(join(dir, "data", "crew", "roster"), { recursive: true });
@@ -410,6 +495,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), `Token: ${secret}\n`);
         writeFileSync(join(dir, "CHANGELOG.md"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "LICENSE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "NOTICE"), `Token: ${secret}\n`);
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), `Token: ${secret}\n`);
         writeFileSync(join(dir, "config", "discord-allowlist.json"), `{"token":"${secret}"}\n`);
         writeFileSync(join(dir, "data", "crew", "roster", "demo.yaml"), `token: ${secret}\n`);
         writeFileSync(join(dir, "discord", "commands.json"), `{"token":"${secret}"}\n`);
@@ -435,6 +523,9 @@ describe("checkWorkflowPinningTests", () => {
         assert.equal(result.status, 1);
         assert.match(output, /SECURITY\.md:\d+  \[JWT\]/);
         assert.match(output, /CHANGELOG\.md:\d+  \[JWT\]/);
+        assert.match(output, /LICENSE:\d+  \[JWT\]/);
+        assert.match(output, /NOTICE:\d+  \[JWT\]/);
+        assert.match(output, /THIRD_PARTY_NOTICES\.md:\d+  \[JWT\]/);
         assert.match(output, /config[\\/]discord-allowlist\.json:1  \[JWT\]/);
         assert.match(output, /data[\\/]crew[\\/]roster[\\/]demo\.yaml:1  \[JWT\]/);
         assert.match(output, /discord[\\/]commands\.json:1  \[JWT\]/);
@@ -449,6 +540,9 @@ describe("checkWorkflowPinningTests", () => {
 
         writeFileSync(join(dir, "SECURITY.md"), "Safe reporting guidance.\n");
         writeFileSync(join(dir, "CHANGELOG.md"), "Safe change log.\n");
+        writeFileSync(join(dir, "LICENSE"), "Safe Apache-2.0 license text.\n");
+        writeFileSync(join(dir, "NOTICE"), "Safe project notice.\n");
+        writeFileSync(join(dir, "THIRD_PARTY_NOTICES.md"), "Safe third-party provenance notice.\n");
         writeFileSync(join(dir, "config", "discord-allowlist.json"), "{}\n");
         writeFileSync(join(dir, "data", "crew", "roster", "demo.yaml"), "account: demo\n");
         writeFileSync(join(dir, "discord", "commands.json"), "{}\n");
@@ -462,7 +556,7 @@ describe("checkWorkflowPinningTests", () => {
           env: isolatedGitEnv,
         });
         assert.equal(cleanArtifact.status, 0, cleanArtifact.stderr);
-        assert.match(cleanArtifact.stdout, /9 file\(s\) scanned, 0 violations/);
+        assert.match(cleanArtifact.stdout, /12 file\(s\) scanned, 0 violations/);
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }

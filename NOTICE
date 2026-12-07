@@ -1,0 +1,33 @@
+stfc-gift-redeemer (Jamula/stfc)
+Copyright 2026 Jamula, Inc.
+
+Original project source code in this repository is licensed under the Apache
+License, Version 2.0 (see LICENSE).
+
+This NOTICE file is provided for informational and attribution purposes under
+Section 4(d) of the Apache License, Version 2.0, and does not modify the
+License.
+
+Scope and Third-Party Materials
+-------------------------------
+The Apache-2.0 grant in LICENSE applies to original project code authored for
+this repository only. It does not grant rights to third-party content,
+external publisher or community references, optional external machine-learning
+models, or third-party software dependencies, all of which remain subject to
+their own license terms and attribution requirements.
+
+See THIRD_PARTY_NOTICES.md for the evidence-based provenance inventory,
+dependency license summary, and unresolved third-party/publisher items tracked
+under GitHub issue #402.
+
+Trademarks and Non-Affiliation
+------------------------------
+Star Trek, Star Trek Fleet Command (STFC), and related character, ship,
+faction, officer, and game names are trademarks or intellectual property of
+their respective owners, including Paramount Global / CBS Studios Inc.,
+Scopely, Inc., and Digit Game Studios.
+
+This repository is an independent, unofficial community automation and
+companion project and is not affiliated with, endorsed by, sponsored by, or
+authorized by Scopely, Inc., Digit Game Studios, CBS Studios Inc., or
+Paramount Global.

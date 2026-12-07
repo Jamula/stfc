@@ -5,7 +5,14 @@
 > <https://startrekfleetcommand.com/star-trek-fleet-command-database/>, and
 > <https://startrekfleetcommand.com/news/>.  
 > Last reviewed: November 1, 2026. Game content changes frequently; use the
-> official links below to verify current availability and requirements.
+> official links below to verify current availability and requirements.  
+> **Provenance & non-affiliation notice:** *Star Trek*, *Star Trek Fleet
+> Command*, and related names are trademarks of Paramount Global / CBS Studios
+> Inc., Scopely, Inc., and Digit Game Studios. This project is unofficial and
+> unaffiliated. This document is excluded from the repository's original-code
+> Apache-2.0 grant; publisher and community reuse terms remain unverified (see
+> [`NOTICE`](../NOTICE), [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md),
+> and [#402](https://github.com/Jamula/stfc/issues/402)).
 
 ---
 

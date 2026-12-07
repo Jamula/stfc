@@ -142,10 +142,12 @@ implementation.
   The pre-commit hook and `artifact-hygiene.yml` scan changed files for known
   token patterns and selected STFC account fields, redacting matched content
   (heuristics are defense-in-depth, not a guarantee).
-- **Licensing.** Original project code contributions are submitted under the
-  [Apache License 2.0](LICENSE) (`Copyright 2026 Jamula, Inc.`). Do not vendor
-  or mirror third-party or community content without verified redistribution
-  rights and attribution.
+- **Licensing & notices.** Original project code contributions are submitted
+  under the [Apache License 2.0](LICENSE) (`Copyright 2026 Jamula, Inc.`). See
+  [NOTICE](NOTICE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for
+  third-party boundaries, trademark/non-affiliation notices, and provenance
+  status. Do not vendor or mirror third-party or community content without
+  verified redistribution rights and attribution.
 - **Explicit owner approval gates.** Opening or merging a PR does **not**
   authorize marking a draft PR ready, bumping the `0.1.0` product version
   ([CHANGELOG.md](CHANGELOG.md)), publishing a release, deploying cloud

@@ -311,10 +311,14 @@ must never be committed or read by automated agents.
 - **Sponsorship:** support ongoing maintenance via
   [GitHub Sponsors (@cyrusjamula)](https://github.com/sponsors/cyrusjamula) (configured in
   [`.github/FUNDING.yml`](.github/FUNDING.yml)).
-- **License:** original project code is licensed under the
-  [Apache License 2.0](LICENSE) (`Copyright 2026 Jamula, Inc.`). Third-party
-  materials and linked external publisher and community references remain
-  subject to their own license terms and attribution requirements.
+- **License & notices:** original project code is licensed under the
+  [Apache License 2.0](LICENSE) (`Copyright 2026 Jamula, Inc.`). See
+  [NOTICE](NOTICE) for Apache-2.0 §4(d) attribution and trademark notices and
+  [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the evidence-based
+  third-party provenance inventory and unresolved items tracked under
+  [#402](https://github.com/Jamula/stfc/issues/402). Third-party materials and
+  linked external publisher and community references remain subject to their
+  own license terms and attribution requirements.
 
 ---
 

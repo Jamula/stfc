@@ -12,6 +12,9 @@ do not establish that permission. Do not ingest or recreate mirrors without
 verified reuse terms and the applicable authorization. The community sheet
 is now link-only under [#402](https://github.com/Jamula/stfc/issues/402);
 previous copies remain in history, and the issue's release gate remains open.
+See [`NOTICE`](../../NOTICE) and
+[`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md) for the full
+repository provenance inventory and unresolved owner decisions.
 
 ## Lineage convention — every ingested artifact MUST declare it
 
