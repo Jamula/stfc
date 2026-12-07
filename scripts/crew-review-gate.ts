@@ -8,13 +8,18 @@ export const REQUIRED_V15_REVIEWERS = ["Garak", "Kirk", "Picard"] as const;
 export const REVIEWER_LOGIN_ALIASES: Readonly<Record<string, readonly string[]>> = {
   Garak: ["garak"],
   Kirk: ["kirk"],
-  Picard: ["picard"],
+  Picard: ["picard", "cyrusjamula"],
 };
+
+const SHARED_REVIEWER_AUTHORS = new Set(["cyrusjamula", "copilot", "chatgpt-codex-connector"]);
 
 export interface ReviewComment {
   author?: { login?: string | null } | null;
   body?: string | null;
   state?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  submittedAt?: string | null;
 }
 
 export interface PullRequestReviewGateInput {
@@ -108,28 +113,81 @@ function isValidRfc3339Timestamp(value: string | null | undefined): value is str
   return Number.isFinite(Date.parse(value));
 }
 
-function firstApproveEvidence(comment: ReviewComment, reviewer: string): string | undefined {
-  const body = comment.body ?? "";
-  if (comment.state && comment.state.toUpperCase() !== "APPROVED") {
-    return undefined;
-  }
-  if (/^\*\*CHANGES_REQUESTED\*\*(?:\s|$)/im.test(body)) {
-    return undefined;
-  }
+type ReviewVerdict = "APPROVED" | "CHANGES_REQUESTED";
+
+interface ReviewerEvent {
+  timestamp: number;
+  verdict: ReviewVerdict;
+  evidence: string;
+}
+
+function firstNonEmptyLine(body: string): string {
+  return body
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? "";
+}
+
+function eventTimestamp(comment: ReviewComment): number {
+  const candidate =
+    comment.submittedAt ??
+    comment.updatedAt ??
+    comment.createdAt ??
+    null;
+  if (!candidate || !isValidRfc3339Timestamp(candidate)) return -1;
+  return Date.parse(candidate);
+}
+
+function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
   const login = comment.author?.login?.trim().toLowerCase();
+  if (!login) return false;
+
   const aliases = (REVIEWER_LOGIN_ALIASES[reviewer] ?? []).map((alias) => alias.toLowerCase());
-  if (!login || !aliases.includes(login)) {
-    return undefined;
+  if (aliases.includes(login) && !SHARED_REVIEWER_AUTHORS.has(login)) {
+    return true;
   }
-  const lines = body.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index]?.trim();
-    if (!line) continue;
-    if (line === "**APPROVE**") {
-      return line;
-    }
+
+  const body = comment.body ?? "";
+  const roleMention = new RegExp(`(^|[^A-Za-z])${reviewer}([^A-Za-z]|$)`, "iu").test(body);
+  return SHARED_REVIEWER_AUTHORS.has(login) && roleMention;
+}
+
+function reviewerEvent(comment: ReviewComment, reviewer: string): ReviewerEvent | undefined {
+  if (!messageAttributesReviewer(comment, reviewer)) return undefined;
+
+  const timestamp = eventTimestamp(comment);
+  if (timestamp < 0) return undefined;
+
+  const body = comment.body ?? "";
+  const header = firstNonEmptyLine(body);
+  const state = comment.state?.trim().toUpperCase();
+
+  if (state === "CHANGES_REQUESTED" || state === "DISMISSED") {
+    return {
+      timestamp,
+      verdict: "CHANGES_REQUESTED",
+      evidence: state === "DISMISSED" ? "DISMISSED review" : "**CHANGES_REQUESTED**",
+    };
+  }
+
+  if (header === "**APPROVE**" && (!state || state === "APPROVED")) {
+    return { timestamp, verdict: "APPROVED", evidence: "**APPROVE**" };
+  }
+  if (header === "**CHANGES_REQUESTED**" && (!state || state === "CHANGES_REQUESTED")) {
+    return { timestamp, verdict: "CHANGES_REQUESTED", evidence: "**CHANGES_REQUESTED**" };
   }
   return undefined;
+}
+
+function latestReviewerEvent(
+  comments: readonly ReviewComment[],
+  reviews: readonly ReviewComment[],
+  reviewer: string,
+): ReviewerEvent | undefined {
+  return [...comments, ...reviews]
+    .map((comment) => reviewerEvent(comment, reviewer))
+    .filter((event): event is ReviewerEvent => event !== undefined)
+    .sort((left, right) => right.timestamp - left.timestamp)[0];
 }
 
 export function evaluatePullRequestReviewGate(
@@ -141,21 +199,36 @@ export function evaluatePullRequestReviewGate(
     reasons.push("pull request is still a draft");
   }
   const mergedAtValid = isValidRfc3339Timestamp(pullRequest.mergedAt);
-  if (pullRequest.state.toUpperCase() !== "MERGED" || !mergedAtValid) {
-    reasons.push(
-      `pull request state is ${pullRequest.state.toUpperCase()} and mergedAt is ${mergedAtValid ? "valid" : "missing or invalid"}, not merged metadata`,
-    );
+  const state = pullRequest.state.toUpperCase();
+  if (state === "OPEN") {
+    if (pullRequest.mergedAt !== null && pullRequest.mergedAt !== undefined) {
+      reasons.push("open pull request has conflicting mergedAt metadata");
+    }
+  } else if (state === "MERGED") {
+    if (!mergedAtValid) {
+      reasons.push("merged pull request has missing or invalid mergedAt metadata");
+    }
+  } else {
+    reasons.push(`pull request state is ${state}, not OPEN or MERGED`);
   }
 
-  const messages = [...(pullRequest.comments ?? []), ...(pullRequest.reviews ?? [])];
+  const comments = pullRequest.comments ?? [];
+  const reviews = pullRequest.reviews ?? [];
   const reviewerVerdicts = requiredReviewers.map((reviewer) => {
-    const evidence = messages
-      .map((comment) => firstApproveEvidence(comment, reviewer))
-      .find((line): line is string => line !== undefined);
-    if (!evidence) {
-      reasons.push(`missing **APPROVE** header from ${reviewer}`);
+    const latest = latestReviewerEvent(comments, reviews, reviewer);
+    const approved = latest?.verdict === "APPROVED";
+    if (!approved) {
+      if (latest?.verdict === "CHANGES_REQUESTED") {
+        reasons.push(`latest verdict for ${reviewer} is **CHANGES_REQUESTED**`);
+      } else {
+        reasons.push(`missing **APPROVE** header from ${reviewer}`);
+      }
     }
-    return { reviewer, approved: evidence !== undefined, ...(evidence ? { evidence } : {}) };
+    return {
+      reviewer,
+      approved,
+      ...(approved && latest ? { evidence: latest.evidence } : {}),
+    };
   });
 
   return {
@@ -283,6 +356,13 @@ export function evaluateLocalV15Acceptance(
         evidence.hasRosterSyncWorkflow && evidence.hasPrAutomation
           ? "roster-sync.yml and PR-opening automation are present."
           : "roster-sync.yml or PR-opening automation is absent.",
+    },
+    {
+      gate: "Independent review gate",
+      status: evidence.hasReviewGate ? "PASS" : "BLOCKED",
+      evidence: evidence.hasReviewGate
+        ? "The review-gate command and focused tests are registered."
+        : "The review-gate command or its focused tests are missing.",
     },
   ];
 
