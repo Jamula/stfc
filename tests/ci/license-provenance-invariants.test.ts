@@ -136,7 +136,7 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
     );
 
     const trackedModelBinaries = listTrackedFiles().filter((file) =>
-      /\.(?:onnx|safetensors|gguf|pt|pth|ckpt)$/i.test(file),
+      /\.(?:onnx|bin|safetensors|gguf|pt|pth|ckpt)$/i.test(file),
     );
     assert.deepEqual(
       trackedModelBinaries,

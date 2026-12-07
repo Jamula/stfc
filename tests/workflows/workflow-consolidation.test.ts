@@ -855,10 +855,6 @@ describe("workflow consolidation", () => {
         const bin = path.join(tempRoot, "bin");
         const capture = path.join(tempRoot, "scanner-args");
         const diffFixture = path.join(tempRoot, "diff-output");
-        const realGrep = spawnSync("bash", ["-c", "command -v grep"], {
-          encoding: "utf8",
-        }).stdout.trim();
-        assert.ok(realGrep, "grep must be available to execute the workflow block");
         mkdirSync(bin);
         const writeExecutable = (name: string, contents: string) => {
           const file = path.join(bin, name);
@@ -866,28 +862,22 @@ describe("workflow consolidation", () => {
           chmodSync(file, 0o755);
         };
         // The workflow's actual parsed shell block runs against these controlled
-        // commands; only git output, filter errors, and scanner arguments are faked.
+        // commands; only git output and scanner arguments are faked.
         const gitShim = path.join(bin, "git");
-        const grepShim = path.join(bin, "grep");
         const nodeShim = path.join(bin, "node");
         writeExecutable(
           "git",
           "#!/bin/sh\nif [ \"$1\" = fetch ]; then exit 0; fi\nif [ \"$1\" = diff ]; then /bin/cat \"$DIFF_FIXTURE\"; exit \"$DIFF_STATUS\"; fi\nexit 90\n",
         );
         writeExecutable(
-          "grep",
-          "#!/bin/sh\nif [ \"$FILTER_ERROR\" = 1 ]; then exit 2; fi\nexec \"$REAL_GREP\" \"$@\"\n",
-        );
-        writeExecutable(
           "node",
           "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$SCANNER_CAPTURE\"\n",
         );
-        assert.ok(existsSync(gitShim) && existsSync(grepShim) && existsSync(nodeShim));
+        assert.ok(existsSync(gitShim) && existsSync(nodeShim));
 
         const executeScan = (diffOutput: Buffer, {
           diffStatus = 0,
-          filterError = false,
-        }: { diffStatus?: number; filterError?: boolean } = {}) => {
+        }: { diffStatus?: number } = {}) => {
           writeFileSync(diffFixture, diffOutput);
           rmSync(capture, { force: true });
           return spawnSync(
@@ -901,8 +891,6 @@ describe("workflow consolidation", () => {
                 TMPDIR: tempRoot,
                 DIFF_FIXTURE: diffFixture,
                 DIFF_STATUS: String(diffStatus),
-                FILTER_ERROR: filterError ? "1" : "0",
-                REAL_GREP: realGrep,
                 SCANNER_CAPTURE: capture,
               },
             },
@@ -910,6 +898,8 @@ describe("workflow consolidation", () => {
         };
 
         const filenames = [
+          "LICENSE",
+          "NOTICE",
           "SECURITY.md",
           "CHANGELOG.md",
           "config/discord-allowlist.json",
@@ -948,16 +938,10 @@ describe("workflow consolidation", () => {
         assert.notEqual(diffFailure.status, 0, "git diff failures must fail the scan");
         assert.equal(existsSync(capture), false, "diff failures must not invoke the scanner");
 
-        const filterFailure = executeScan(Buffer.from("data/discord/valid.jsonl\0"), {
-          filterError: true,
-        });
-        assert.notEqual(filterFailure.status, 0, "grep exit 2 must fail the scan");
-        assert.equal(existsSync(capture), false, "filter errors must not invoke the scanner");
-
         const noMatches = executeScan(Buffer.from("notes/readme.rst\0"));
         assert.equal(noMatches.status, 0, noMatches.stderr);
         assert.match(noMatches.stdout, /no applicable files changed/);
-        assert.equal(existsSync(capture), false, "a genuine grep exit 1 must succeed without scanning");
+        assert.equal(existsSync(capture), false, "no watched files must succeed without invoking the scanner");
       } finally {
         rmSync(tempRoot, { recursive: true, force: true });
       }
