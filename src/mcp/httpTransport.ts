@@ -212,6 +212,27 @@ export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
       return;
     }
 
+    // Count every authenticated HTTP attempt, including malformed/oversized/
+    // unsupported-version/content-type/batch requests, before any body work.
+    const preflightLimit = opts.mcpServer.checkRateLimit(
+      principal,
+      "http",
+      "mcp:http_request",
+      requestId,
+    );
+    if (preflightLimit) {
+      sendJson(
+        res,
+        preflightLimit.httpStatus,
+        preflightLimit.response,
+        {
+          ...corsHeaders,
+          "Retry-After": String(preflightLimit.retryAfterSeconds ?? 1),
+        },
+      );
+      return;
+    }
+
     const reqProtocolHeader = req.headers["mcp-protocol-version"];
     const requestedProtocolVersion =
       typeof reqProtocolHeader === "string" && reqProtocolHeader.trim().length > 0
@@ -368,6 +389,7 @@ export function createMcpHttpServer(opts: HttpMcpTransportOptions): Server {
       principal,
       transport: "http",
       requestId,
+      rateLimitAlreadyChecked: true,
     });
 
     const responseProtocolVersion =

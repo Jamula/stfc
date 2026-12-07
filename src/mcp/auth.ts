@@ -250,7 +250,13 @@ export class McpAuthenticator {
     const isOwner = this.owner !== null && principal.userDetails === this.owner;
     const configuredScope = this.swaAccountScopes[principal.userDetails];
     const allowedAccounts: "*" | string[] =
-      configuredScope !== undefined ? configuredScope : isOwner ? "*" : [];
+      configuredScope !== undefined
+        ? configuredScope === "*" && !isOwner
+          ? []
+          : configuredScope
+        : isOwner
+          ? "*"
+          : [];
     return {
       principal: principal.userDetails,
       authMethod: "swa_principal",

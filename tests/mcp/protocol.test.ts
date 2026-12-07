@@ -31,6 +31,93 @@ function createTestAuthenticator(): McpAuthenticator {
 }
 
 describe("MCP Streamable HTTP protocol end-to-end", () => {
+  it("counts malformed, batch, and oversized transport attempts against the authenticated quota", async () => {
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource: new LocalFilesystemDataSource({ repoRoot: REPO_ROOT }),
+      rateLimiter: new McpRateLimiter({
+        windowMs: 60_000,
+        maxPerPrincipal: 1,
+        maxGlobal: 10,
+      }),
+    });
+    const httpServer = createMcpHttpServer({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+      maxRequestBytes: 4096,
+    });
+
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const malformed = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: "{not-json",
+      });
+      assert.equal(malformed.status, 400);
+
+      const batch = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify([{ jsonrpc: "2.0", id: 1, method: "ping" }]),
+      });
+      assert.equal(batch.status, 429);
+      assert.equal(batch.headers.get("retry-after") !== null, true);
+
+      const oversized = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping", params: { pad: "x".repeat(5000) } }),
+      });
+      assert.equal(oversized.status, 429);
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
+  it("rejects JSON-RPC string IDs that cannot fit a bounded response envelope", async () => {
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource: new LocalFilesystemDataSource({ repoRoot: REPO_ROOT }),
+      rateLimiter: new McpRateLimiter({
+        windowMs: 60_000,
+        maxPerPrincipal: 10,
+        maxGlobal: 20,
+      }),
+    });
+    const httpServer = createMcpHttpServer({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+    });
+    await new Promise<void>((resolve) => httpServer.listen(0, "127.0.0.1", resolve));
+    const { port } = httpServer.address() as AddressInfo;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    try {
+      const response = await fetch(`${baseUrl}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${OWNER_TOKEN}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: "x".repeat(257), method: "ping" }),
+      });
+      assert.equal(response.status, 400);
+      const json = await response.json() as { error: { code: number } };
+      assert.equal(json.error.code, JSON_RPC_ERRORS.INVALID_REQUEST);
+    } finally {
+      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    }
+  });
+
   it("handles full MCP lifecycle, auth denials, rate limits, write-tool rejections, and real repo data", async () => {
     const auditEvents: McpAuditRecord[] = [];
     const auditLogger = new McpAuditLogger({
@@ -39,8 +126,8 @@ describe("MCP Streamable HTTP protocol end-to-end", () => {
     });
     const rateLimiter = new McpRateLimiter({
       windowMs: 60_000,
-      maxPerPrincipal: 8,
-      maxGlobal: 20,
+      maxPerPrincipal: 20,
+      maxGlobal: 40,
     });
     const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
     const mcpServer = new StfcCompanionMcpServer({
@@ -227,13 +314,18 @@ describe("MCP Streamable HTTP protocol end-to-end", () => {
       });
       assert.equal(badProtoRes.status, 400);
 
-      // 12. Exhaust per-principal rate limit (owner already made 7 calls; 8th succeeds, 9th returns 429).
-      const eighth = await postRpc({ jsonrpc: "2.0", id: 8, method: "ping" });
-      assert.equal(eighth.status, 200);
-      const ninth = await postRpc({ jsonrpc: "2.0", id: 9, method: "ping" });
-      assert.equal(ninth.status, 429);
-      assert.ok(Number(ninth.headers.get("retry-after")) >= 1);
-      assert.equal((ninth.json?.error as { code: number }).code, JSON_RPC_ERRORS.RATE_LIMITED);
+      // 12. Exhaust per-principal rate limit across transport and JSON-RPC calls.
+      let exhausted = null as Awaited<ReturnType<typeof postRpc>> | null;
+      for (let i = 0; i < 30; i++) {
+        const probe = await postRpc({ jsonrpc: "2.0", id: 100 + i, method: "ping" });
+        if (probe.status === 429) {
+          exhausted = probe;
+          break;
+        }
+      }
+      assert.ok(exhausted !== null);
+      assert.ok(Number(exhausted.headers.get("retry-after")) >= 1);
+      assert.equal((exhausted.json?.error as { code: number }).code, JSON_RPC_ERRORS.RATE_LIMITED);
 
       // Verify audit events recorded denials & ok calls with zero tokens.
       const serializedAudit = JSON.stringify(auditEvents);

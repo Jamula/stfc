@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import { McpAuthError, type AuthenticatedPrincipal } from "./auth.ts";
 import { McpAuditLogger } from "./audit.ts";
 import type { McpDataSource } from "./dataSource.ts";
-import { McpRateLimiter, type RateLimitDecision } from "./rateLimit.ts";
+import { McpRateLimiter } from "./rateLimit.ts";
 import {
   DEFAULT_MAX_PAYLOAD_BYTES,
   redactMcpString,
@@ -104,6 +104,12 @@ function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
   ) {
     return false;
   }
+  if (typeof obj.id === "string" && obj.id.length > 256) {
+    return false;
+  }
+  if (typeof obj.id === "number" && !Number.isSafeInteger(obj.id)) {
+    return false;
+  }
   return true;
 }
 
@@ -122,6 +128,44 @@ export class StfcCompanionMcpServer {
     this.now = opts.now ?? (() => new Date());
   }
 
+  /**
+   * Apply the server's per-principal/global ceiling without dispatching a
+   * JSON-RPC method. HTTP transport uses this once before body parsing so
+   * malformed, oversized, unsupported, and batched requests consume quota too.
+   */
+  checkRateLimit(
+    principal: AuthenticatedPrincipal,
+    transport: McpTransportKind,
+    action: string,
+    requestId: string,
+  ): DispatchResult | null {
+    const decision = this.rateLimiter.check(principal.principal);
+    if (decision.allowed) return null;
+
+    this.auditLogger.record({
+      actor: principal.principal,
+      action,
+      result: "denied",
+      latencyMs: 0,
+      transport,
+      errorCode: "RATE_LIMITED",
+      requestId,
+    });
+    return {
+      httpStatus: 429,
+      retryAfterSeconds: decision.retryAfterSeconds,
+      response: {
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: JSON_RPC_ERRORS.RATE_LIMITED,
+          message: `Rate limit exceeded (${decision.scope}); retry after ${decision.retryAfterSeconds}s.`,
+          data: { retryAfterSeconds: decision.retryAfterSeconds },
+        },
+      },
+    };
+  }
+
   listTools(): readonly McpToolDescriptor[] {
     return REGISTERED_TOOLS;
   }
@@ -136,6 +180,7 @@ export class StfcCompanionMcpServer {
       principal: AuthenticatedPrincipal;
       transport: McpTransportKind;
       requestId?: string;
+      rateLimitAlreadyChecked?: boolean;
     },
   ): Promise<DispatchResult> {
     const startedMs = Date.now();
@@ -179,33 +224,24 @@ export class StfcCompanionMcpServer {
       ? `mcp:${rawMessage.method}`
       : "mcp:unsupported_method";
 
-    // Enforce rate limiting on every authenticated JSON-RPC call.
-    const rateDecision: RateLimitDecision = this.rateLimiter.check(context.principal.principal);
-    if (!rateDecision.allowed) {
-      this.auditLogger.record({
-        actor: context.principal.principal,
-        action: safeMethodAction,
-        result: "denied",
-        latencyMs: Date.now() - startedMs,
-        transport: context.transport,
-        errorCode: "RATE_LIMITED",
+    // Enforce rate limiting on every authenticated JSON-RPC call. HTTP transport
+    // can preflight malformed/oversized/batched requests and mark this as done.
+    if (!context.rateLimitAlreadyChecked) {
+      const rateBlocked = this.checkRateLimit(
+        context.principal,
+        context.transport,
+        safeMethodAction,
         requestId,
-      });
-      return {
-        httpStatus: 429,
-        retryAfterSeconds: rateDecision.retryAfterSeconds,
-        response: isNotification
-          ? null
-          : {
-              jsonrpc: "2.0",
-              id,
-              error: {
-                code: JSON_RPC_ERRORS.RATE_LIMITED,
-                message: `Rate limit exceeded (${rateDecision.scope}); retry after ${rateDecision.retryAfterSeconds}s.`,
-                data: { retryAfterSeconds: rateDecision.retryAfterSeconds },
-              },
-            },
-      };
+      );
+      if (rateBlocked) {
+        if (isNotification) return { ...rateBlocked, response: null };
+        if (rateBlocked.response) {
+          return {
+            ...rateBlocked,
+            response: { ...rateBlocked.response, id },
+          };
+        }
+      }
     }
 
     try {
@@ -493,7 +529,7 @@ export class StfcCompanionMcpServer {
         }
       }
 
-      const bounded = serializeBoundedPayload(rawResult, this.maxPayloadBytes);
+      const bounded = serializeBoundedPayload(rawResult, this.maxPayloadBytes, id);
       const toolResult: McpToolCallResult = {
         content: [{ type: "text", text: bounded.json }],
         structuredContent: bounded.payload,

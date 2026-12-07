@@ -670,68 +670,63 @@ export async function runGetRedeemCodes(
     if (attemptedCandidate) {
       const outcomes = attemptedCandidate.perAccountOutcome;
       if (outcomes.length > 0) {
-        const latestOutcomeTs = maxIso([
-          attemptedCandidate.lastAttempted,
-          ...outcomes.map((o) => o.attemptedAt),
-        ]);
-        const normalizedOutcomes = outcomes.map((o) => o.outcome.trim().toUpperCase());
-        if (normalizedOutcomes.some((o) => o === "REDEEMED" || o === "CODE_REDEEMED")) {
-          attempts.push({
-            outcome: "CODE_REDEEMED",
-            attemptedAt: latestOutcomeTs,
-            accountCount: outcomes.length,
-            validationStatus: "verified_redeemed",
-            isConfirmedDead: false,
-            isRedeemed: true,
-            specificity: 3,
-          });
-        } else if (normalizedOutcomes.some((o) => o === "CODE_INVALID_OR_EXPIRED")) {
-          attempts.push({
-            outcome: "CODE_INVALID_OR_EXPIRED",
-            attemptedAt: latestOutcomeTs,
-            accountCount: outcomes.length,
-            validationStatus: "verified_invalid_or_expired",
-            isConfirmedDead: true,
-            isRedeemed: false,
-            specificity: 3,
-          });
-        } else if (normalizedOutcomes.every((o) => o === "CODE_ALREADY_USED")) {
-          attempts.push({
-            outcome: "CODE_ALREADY_USED",
-            attemptedAt: latestOutcomeTs,
-            accountCount: outcomes.length,
-            validationStatus: "verified_already_used",
-            isConfirmedDead: false,
-            isRedeemed: false,
-            specificity: 3,
-          });
-        } else if (
-          normalizedOutcomes.some((o) => o === "TRANSIENT" || o === "TOKEN_EXPIRED" || o === "ERROR")
-        ) {
-          const transientOutcome =
-            normalizedOutcomes.find((o) => o === "TOKEN_EXPIRED" || o === "TRANSIENT" || o === "ERROR") ??
-            "TRANSIENT";
-          attempts.push({
-            outcome: transientOutcome,
-            attemptedAt: latestOutcomeTs,
-            accountCount: outcomes.length,
-            validationStatus: "attempt_failed_transient",
-            isConfirmedDead: false,
-            isRedeemed: false,
-            specificity: 3,
-          });
-        } else {
-          // Preserve exact per-account outcome (e.g. LEVEL_TOO_LOW, UNKNOWN_RESULT)
-          // without fabricating `verified_invalid_or_expired`.
-          attempts.push({
-            outcome: normalizedOutcomes[normalizedOutcomes.length - 1] ?? "UNKNOWN_RESULT",
-            attemptedAt: latestOutcomeTs,
-            accountCount: outcomes.length,
-            validationStatus: "unknown",
-            isConfirmedDead: false,
-            isRedeemed: false,
-            specificity: 3,
-          });
+        for (const outcomeRecord of outcomes) {
+          const normalized = outcomeRecord.outcome.trim().toUpperCase();
+          const attemptedAt =
+            outcomeRecord.attemptedAt || attemptedCandidate.lastAttempted || null;
+          if (normalized === "REDEEMED" || normalized === "CODE_REDEEMED") {
+            attempts.push({
+              outcome: "CODE_REDEEMED",
+              attemptedAt,
+              accountCount: 1,
+              validationStatus: "verified_redeemed",
+              isConfirmedDead: false,
+              isRedeemed: true,
+              specificity: 3,
+            });
+          } else if (normalized === "CODE_INVALID_OR_EXPIRED") {
+            attempts.push({
+              outcome: "CODE_INVALID_OR_EXPIRED",
+              attemptedAt,
+              accountCount: 1,
+              validationStatus: "verified_invalid_or_expired",
+              isConfirmedDead: true,
+              isRedeemed: false,
+              specificity: 3,
+            });
+          } else if (normalized === "CODE_ALREADY_USED") {
+            attempts.push({
+              outcome: "CODE_ALREADY_USED",
+              attemptedAt,
+              accountCount: 1,
+              validationStatus: "verified_already_used",
+              isConfirmedDead: false,
+              isRedeemed: false,
+              specificity: 3,
+            });
+          } else if (normalized === "TRANSIENT" || normalized === "TOKEN_EXPIRED" || normalized === "ERROR") {
+            attempts.push({
+              outcome: normalized,
+              attemptedAt,
+              accountCount: 1,
+              validationStatus: "attempt_failed_transient",
+              isConfirmedDead: false,
+              isRedeemed: false,
+              specificity: 3,
+            });
+          } else {
+            // Preserve exact per-account outcome (e.g. LEVEL_TOO_LOW, UNKNOWN_RESULT)
+            // without fabricating `verified_invalid_or_expired`.
+            attempts.push({
+              outcome: normalized || "UNKNOWN_RESULT",
+              attemptedAt,
+              accountCount: 1,
+              validationStatus: "unknown",
+              isConfirmedDead: false,
+              isRedeemed: false,
+              specificity: 3,
+            });
+          }
         }
       } else {
         // Fallback only when a candidate row has no perAccountOutcome detail:

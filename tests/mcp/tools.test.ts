@@ -1029,6 +1029,37 @@ describe("MCP tool: get_redeem_codes", () => {
               },
             ],
           }),
+          // Same candidate row contains mixed outcomes on separate accounts:
+          // an older redemption must not override a newer invalid/expired result.
+          JSON.stringify({
+            value: "MIXEDOUTCOMES",
+            firstSeen: "2026-12-01T08:00:00.000Z",
+            lastAttempted: "2026-12-05T11:00:00.000Z",
+            suppressedUntil: null,
+            extractionConfidence: 0.95,
+            status: "invalid-or-expired",
+            source: {
+              messageId: "111111111111111303",
+              channelId: "222222222222222222",
+              channelLabel: "promo-codes",
+              timestamp: "2026-12-05T08:00:00.000Z",
+              jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111303",
+            },
+            perAccountOutcome: [
+              {
+                accountName: "Main",
+                runId: "run-1",
+                outcome: "CODE_REDEEMED",
+                attemptedAt: "2026-12-01T09:00:00.000Z",
+              },
+              {
+                accountName: "Alt",
+                runId: "run-2",
+                outcome: "CODE_INVALID_OR_EXPIRED",
+                attemptedAt: "2026-12-05T11:00:00.000Z",
+              },
+            ],
+          }),
         ].join("\n") + "\n",
       );
 
@@ -1049,6 +1080,12 @@ describe("MCP tool: get_redeem_codes", () => {
       assert.equal(redeemedThenUsed.lastKnownAttempt.outcome, "CODE_ALREADY_USED");
       assert.equal(redeemedThenUsed.lastKnownAttempt.attemptedAt, "2026-12-05T10:00:00.000Z");
       assert.equal(redeemedThenUsed.lastKnownAttempt.validationStatus, "verified_already_used");
+
+      const mixedOutcomes = byCode.get("MIXEDOUTCOMES")!;
+      assert.equal(mixedOutcomes.successfullyRedeemed, true);
+      assert.equal(mixedOutcomes.lastKnownAttempt.outcome, "CODE_INVALID_OR_EXPIRED");
+      assert.equal(mixedOutcomes.lastKnownAttempt.attemptedAt, "2026-12-05T11:00:00.000Z");
+      assert.equal(mixedOutcomes.lastKnownAttempt.validationStatus, "verified_invalid_or_expired");
 
       // Empty fixture with all sources missing must report unavailable (not available empty catalog).
       const emptyFx = makeTempFixture();

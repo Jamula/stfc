@@ -129,12 +129,21 @@ describe("MCP static read-only & security invariants", () => {
     }
   });
 
-  it("rejects symlinks on allowlisted paths so private files cannot be read through symlinks", async () => {
+  it("rejects symlinks on allowlisted paths so private files cannot be read through symlinks", async (t) => {
     const tmp = mkdtempSync(path.join(os.tmpdir(), "stfc-mcp-symlink-"));
     try {
       const secretPath = path.join(tmp, ".env");
       writeFileSync(secretPath, "STFC_ACCOUNTS=secret\n");
-      symlinkSync(secretPath, path.join(tmp, "promo-codes.txt"));
+      try {
+        symlinkSync(secretPath, path.join(tmp, "promo-codes.txt"));
+      } catch (error) {
+        const code = error instanceof Error && "code" in error ? String(error.code) : "";
+        if (code === "EPERM" || code === "EACCES") {
+          t.skip("Symlinks are not permitted by this OS account.");
+          return;
+        }
+        throw error;
+      }
       const ds = new LocalFilesystemDataSource({ repoRoot: tmp });
       await assert.rejects(
         () => ds.readTextFile("promo-codes.txt", "automation-state"),
@@ -208,6 +217,26 @@ describe("MCP authentication and account-scope authorization", () => {
     });
     const principal = escalationAuth.authenticateHeaders(
       makeHeaders({ authorization: `Bearer ${scopedSecret}` }),
+    );
+    assert.equal(principal.isOwner, false);
+    assert.deepEqual(principal.allowedAccounts, []);
+  });
+
+  it("prevents non-owner SWA wildcard account scope", () => {
+    const aliceHeader = encodeSwaPrincipal({
+      identityProvider: "github",
+      userId: "alice-id",
+      userDetails: "alice",
+      userRoles: ["authenticated", "stfc_operator"],
+    });
+    const swaAuth = new McpAuthenticator({
+      allowedUsers: ["cyrusjamula", "alice"],
+      owner: "cyrusjamula",
+      trustSwaPrincipal: true,
+      swaAccountScopes: { alice: "*" },
+    });
+    const principal = swaAuth.authenticateHeaders(
+      makeHeaders({ "x-ms-client-principal": aliceHeader }),
     );
     assert.equal(principal.isOwner, false);
     assert.deepEqual(principal.allowedAccounts, []);
@@ -363,10 +392,11 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       notes: [],
     };
     const maxBytes = 2048;
-    const bounded = serializeBoundedPayload(bigPayload, maxBytes);
+    const responseId = "m".repeat(200);
+    const bounded = serializeBoundedPayload(bigPayload, maxBytes, responseId);
     const fullRpcEnvelope = JSON.stringify({
       jsonrpc: "2.0",
-      id: 1,
+      id: responseId,
       result: {
         content: [{ type: "text", text: bounded.json }],
         structuredContent: bounded.payload,

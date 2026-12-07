@@ -150,15 +150,19 @@ export interface BoundedSerializationResult {
 export function serializeBoundedPayload(
   rawPayload: Record<string, unknown>,
   maxBytes: number = DEFAULT_MAX_PAYLOAD_BYTES,
-  envelopeOverheadBytes: number = 256,
+  responseId: unknown = null,
 ): BoundedSerializationResult {
   const measureTotalBytes = (candidate: Record<string, unknown>): { json: string; totalBytes: number } => {
     const json = JSON.stringify(candidate);
-    const wrapped = JSON.stringify({
-      content: [{ type: "text", text: json }],
-      structuredContent: candidate,
+    const fullRpcEnvelope = JSON.stringify({
+      jsonrpc: "2.0",
+      id: responseId,
+      result: {
+        content: [{ type: "text", text: json }],
+        structuredContent: candidate,
+      },
     });
-    return { json, totalBytes: Buffer.byteLength(wrapped, "utf8") + envelopeOverheadBytes };
+    return { json, totalBytes: Buffer.byteLength(fullRpcEnvelope, "utf8") };
   };
 
   const redacted = redactMcpValue(rawPayload);
