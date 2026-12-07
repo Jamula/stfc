@@ -52,6 +52,7 @@ import "./scripts/communitySheetLinks.test.ts";
 import "./scripts/captureTokenOtp.test.ts";
 import "./scripts/captureTokenMerge.test.ts";
 import "./scripts/discordHandler.test.ts";
+import "./scripts/migrateHistoricalGameState.test.ts";
 import "./scripts/discordMonitorState.test.ts";
 import "./scripts/mergePromoCodes.test.ts";
 import "./scripts/deadTokenAlert.test.ts";

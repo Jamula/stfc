@@ -105,6 +105,8 @@ export interface SignedR2RequestOptions {
   key: string;
   buffer?: Buffer;
   contentType?: string;
+  ifNoneMatch?: "*";
+  ifNoneMatch?: "*";
   fetchImpl?: SignedR2FetchImpl;
   now?: Date;
   timeoutMs?: number;
@@ -196,6 +198,8 @@ const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
 
 class R2UploadFailureError extends Error {}
+export class R2ExistingObjectError extends R2UploadFailureError {}
+export class R2ExistingObjectError extends R2UploadFailureError {}
 class R2VerificationFailureError extends Error {
   readonly preserveObject: boolean;
   readonly recoveryLocation: string | undefined;
@@ -802,6 +806,7 @@ async function signedR2Request({
   key,
   buffer = Buffer.alloc(0),
   contentType,
+  ifNoneMatch,
   fetchImpl = fetch as unknown as SignedR2FetchImpl,
   now = new Date(),
   timeoutMs = R2_REQUEST_TIMEOUT_MS,
@@ -819,9 +824,12 @@ async function signedR2Request({
   const shortDate = amzDate.slice(0, 8);
   const payloadHash = sha256Hex(buffer);
   const credentialScope = `${shortDate}/auto/s3/aws4_request`;
-  const signedHeaders = "host;x-amz-content-sha256;x-amz-date";
+  const signedHeaders = ifNoneMatch
+    ? "host;if-none-match;x-amz-content-sha256;x-amz-date"
+    : "host;x-amz-content-sha256;x-amz-date";
   const canonicalHeaders = [
     `host:${host}`,
+    ...(ifNoneMatch ? [`if-none-match:${ifNoneMatch}`] : []),
     `x-amz-content-sha256:${payloadHash}`,
     `x-amz-date:${amzDate}`,
     "",
@@ -860,6 +868,7 @@ async function signedR2Request({
         headers: {
           Authorization: authorization,
           ...(contentType ? { "Content-Type": contentType } : {}),
+          ...(ifNoneMatch ? { "If-None-Match": ifNoneMatch } : {}),
           "User-Agent": "stfc-discord-handler/1.0",
           "x-amz-content-sha256": payloadHash,
           "x-amz-date": amzDate,
@@ -913,6 +922,11 @@ async function signedR2Request({
       throw error;
     }
 
+    if (response.status === 412 && method === "PUT") {
+      throw new R2ExistingObjectError(
+        `R2 upload rejected existing object at ${config.bucket}/${key}`,
+      );
+    }
     if (response.status === 404 && method === "DELETE") {
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
     }
@@ -1012,6 +1026,15 @@ export async function uploadR2Object(options: SignedR2RequestOptions): Promise<{
   return signedR2Request({ ...options, method: "PUT" });
 }
 
+export async function getR2Object(options: SignedR2RequestOptions): Promise<{
+  bucket: string;
+  key: string;
+  sha256: string;
+  size: number;
+}> {
+  return signedR2Request({ ...options, method: "GET" });
+}
+
 export async function verifyR2Object(
   options: SignedR2RequestOptions & { expectedSha256: string; expectedSize: number },
 ): Promise<{ bucket: string; key: string; sha256: string; size: number }> {
@@ -1037,7 +1060,7 @@ export async function verifyR2Object(
   return retrieved;
 }
 
-async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
+export async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
   bucket: string;
   key: string;
   sha256: string;

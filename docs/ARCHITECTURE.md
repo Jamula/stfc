@@ -766,7 +766,14 @@ daily `data/discord/game-state/YYYY-MM-DD/` folder:
   and index record before later uploads resume.
 
 Existing binaries already stored in git are not migrated or removed by this
-slice; historical migration remains deferred under #164.
+slice; historical migration remains deferred under #164. The
+`scripts/migrate-historical-game-state.ts` utility provides a dry-run-first,
+owner-authorized staged migration path. Default plan mode only inventories and
+hashes historical blobs. Upload, repository application, and R2 rollback each
+require explicit CLI and environment authorization, a matching execution
+inventory, and R2 credential guards. Repository application writes manifests
+and lineage/index JSON, keeps an out-of-repository blob backup, and removes
+blobs only after invariant verification.
 
 Game-state blobs are not staged into git after the R2 upload succeeds. Access is
 recorded as `signed-url-required`; if R2 spend becomes undesirable, the existing
