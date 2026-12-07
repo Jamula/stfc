@@ -65,10 +65,14 @@ interface FakeGift {
   bundleId: number;
   title: string;
   isClaimable?: boolean | number;
-  isClaimed?: boolean;
-  isSpecial?: boolean;
-  hasCost?: boolean;
-  isAtMax?: boolean;
+  isClaimed?: boolean | number;
+  isSpecial?: boolean | number;
+  hasCost?: boolean | number;
+  isAtMax?: boolean | number;
+  isGiftable?: boolean | number;
+  is_giftable?: boolean | number;
+  is_claimable?: boolean | number;
+  is_claimed?: boolean | number;
 }
 
 interface FakeClient {
@@ -176,7 +180,7 @@ describe("runAll", () => {
       listGifts: async () => ({
         items: [
           { bundleId: 100, title: "Daily Officer Pack", isClaimable: true },
-          { bundleId: 101, title: "Premium Crystal Bundle", isClaimable: false, hasCost: true },
+          { bundleId: 101, title: "Premium Crystal Bundle", hasCost: true },
           { bundleId: 102, title: "Yesterday's Gift", isClaimed: true },
         ],
       }),
@@ -230,7 +234,7 @@ describe("runAll", () => {
 
     assert.equal(exitCode, 0);
     assert.equal(claims, 0, "false/zero claimability must prevent a claim POST");
-    assert.equal(result.accounts[0]!.items[0]!.outcome, Outcomes.UNKNOWN_RESULT);
+    assert.equal(result.accounts[0]!.items[0]!.outcome, Outcomes.NOT_CLAIMABLE);
   });
 
   it("multi-account: one OK, one TokenExpired → both reported, exitCode 0", async () => {
@@ -737,7 +741,11 @@ describe("runAll", () => {
       assert.equal(claims, 3, "the migrated gift and unrelated new bundle are attempted after the deadline");
       assert.equal(recovered.result.accounts[0]!.items[0]!.outcome, Outcomes.CLAIMED);
       assert.equal(recovered.result.accounts[0]!.items[1]!.outcome, Outcomes.CLAIMED);
-      assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, "utf8")), { version: 3, accounts: {} });
+      const persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+        version: number;
+        accounts: Record<string, Record<string, { streak: number; title: string; nextAttemptAt: string }>>;
+      };
+      assert.deepEqual(persisted, { version: 3, accounts: {} });
     }
   });
 
@@ -1001,6 +1009,84 @@ describe("runAll", () => {
         },
       },
     });
+  });
+
+  it("does not claim explicitly non-claimable Loyalty Chests and preserves persistent streaks", async () => {
+    const stateFile = path.join(dir, "degraded-state-not-claimable.json");
+    const accountName = "badge-gated-account";
+    const accountKey = createHash("sha256").update(accountName).digest("hex");
+    const fixture = JSON.parse(
+      fs.readFileSync(path.resolve("tests/fixtures/loyalty-chests-gated-simulated.json"), "utf8"),
+    ) as { items: FakeGift[] };
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        version: 3,
+        accounts: {
+          [accountKey]: {
+            "594507174": { streak: 10, title: "7 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+            "890510351": { streak: 4, title: "7 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+            "1292135608": { streak: 8, title: "30 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+            "2038800365": { streak: 106, title: "30 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+          },
+        },
+      }),
+    );
+    let claims = 0;
+    const fake = makeFakeClient({
+      listGifts: async () => fixture,
+      claimGift: async () => {
+        claims += 1;
+        throw new TransientError("Server error 500 on POST /offers/gifts/claim", 500);
+      },
+    });
+    const summaryFile = path.join(dir, "summary-not-claimable.md");
+    const summary = createSummaryWriter(summaryFile);
+
+    const { exitCode, result } = await runAll({
+      accounts: [{ name: accountName, token: makeJwt({ exp: 9999999999 }) }],
+      clientFactory: () => fake as unknown as ApiClient,
+      degradedStatePath: stateFile,
+      summary,
+      now: () => new Date("2026-08-02T00:00:00.000Z"),
+    });
+
+    assert.equal(exitCode, 0);
+    assert.equal(result.accounts[0]!.ok, false, "retained unresolved failure streaks keep the account degraded");
+    assert.match(fs.readFileSync(summaryFile, "utf8"), /DEGRADED/);
+    assert.equal(claims, 0, "explicit non-claimable flags prevent claim POSTs");
+    assert.deepEqual(
+      result.accounts[0]!.items.map(({ stateKey, outcome }) => ({ stateKey, outcome })),
+      [
+        { stateKey: "594507174", outcome: Outcomes.NOT_CLAIMABLE },
+        { stateKey: "890510351", outcome: Outcomes.NOT_CLAIMABLE },
+        { stateKey: "1292135608", outcome: Outcomes.NOT_CLAIMABLE },
+        { stateKey: "2038800365", outcome: Outcomes.NOT_CLAIMABLE },
+      ],
+    );
+    const persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {
+      version: number;
+      accounts: Record<string, Record<string, { streak: number; title: string; nextAttemptAt: string }>>;
+    };
+    assert.deepEqual(persisted, {
+      version: 3,
+      accounts: {
+        [accountKey]: {
+          "594507174": { streak: 10, title: "7 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+          "890510351": { streak: 4, title: "7 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+          "1292135608": { streak: 8, title: "30 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+          "2038800365": { streak: 106, title: "30 Day Loyalty Chest", nextAttemptAt: "2026-08-01T00:00:00.000Z" },
+        },
+      },
+    });
+    const alert = syncDegradedGiftAlert({
+      state: persisted,
+      listIssues: () => [{ number: 399, title: DEGRADED_ALERT_TITLE, labels: DEGRADED_ALERT_LABELS }],
+      updateIssue: () => {},
+      closeIssue: () => assert.fail("NOT_CLAIMABLE must not close an unresolved #399 health alert"),
+      log: () => {},
+    });
+    assert.equal(alert.status, "already-open");
   });
 
   it("clears threshold streaks on ALREADY_CLAIMED and AT_MAX outcomes", async () => {

@@ -276,8 +276,15 @@ The protected `main` tip is never the automation push target.
 (hashed account name) and bundle-ID transient streaks. After three consecutive
 transient claim failures, the claim is deferred for 24 hours; one claim is
 attempted on the first scheduled run at or after the deadline. Another
-transient failure starts a new 24-hour delay. Successful and benign outcomes
-clear the streak. Deferred claims remain `TRANSIENT` in the logs and step
+transient failure starts a new 24-hour delay. Successful and definitively
+benign recovery outcomes clear the streak. Explicitly negative
+claimability/giftability flags are definitive skips (`NOT_CLAIMABLE`) but do
+not erase unresolved transient streaks or close #399; they do not reclassify
+an ambiguous HTTP 500 response. Negative claimability/giftability checks take
+precedence over conflicting benign flags so ambiguous conflicting evidence
+fails closed and cannot erase unresolved streak state. Pure
+`NOT_CLAIMABLE` results keep the account degraded in logs and summaries
+while unresolved streak evidence is retained. Deferred claims remain `TRANSIENT` in the logs and step
 summary, keeping the account degraded and the existing repeated-failure alert
 open. State is migrated from versions 1 and 2 before claims proceed. Missing
 state is initialized; unreadable or unwritable state is surfaced as an
@@ -286,6 +293,19 @@ untracked retries. Omitted gifts retain their streak and cooldown state rather
 than treating omission as recovery. Claimability is explicit for both boolean
 and 0/1 API flags: `false`/`0` is never sent as a claim POST. Claim POSTs are
 never replayed within one run.
+
+**Loyalty Chest evidence boundary.** The persisted
+`automation-state` snapshot shows four known 7-Day/30-Day bundle streaks:
+594507174 (7-Day, 10), 890510351 (7-Day, 4), 1292135608 (30-Day, 8), and
+2038800365 (30-Day, 106). `docs/redeem-history.md` records a 7-Day Loyalty
+Chest claim on 2026-11-10 and again on 2026-12-03, while it does not record a
+30-Day claim in the inspected history. This proves only that a 7-Day chest
+was claimable for the account on those historical runs. It does not prove the
+cause of a later HTTP 500 or establish 30-Day claimability. Negative
+`is_claimable`/`is_giftable` fields in the synthetic
+`tests/fixtures/loyalty-chests-gated-simulated.json` fixture must skip claim
+POSTs, but a 500 response without those fields remains `TRANSIENT` and
+preserves #399 as the independent health signal.
 
 ### 3.2 Discord Monitor — `src/discord/`
 

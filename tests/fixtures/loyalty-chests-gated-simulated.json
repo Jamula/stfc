@@ -1,0 +1,28 @@
+{
+  "items": [
+    {
+      "bundleId": 594507174,
+      "title": "7 Day Loyalty Chest",
+      "isClaimable": false,
+      "isClaimed": true,
+      "is_giftable": 0
+    },
+    {
+      "bundleId": 890510351,
+      "title": "7 Day Loyalty Chest",
+      "isClaimable": false,
+      "isGiftable": false,
+      "isAtMax": true
+    },
+    {
+      "bundleId": 1292135608,
+      "title": "30 Day Loyalty Chest",
+      "isClaimable": false
+    },
+    {
+      "bundleId": 2038800365,
+      "title": "30 Day Loyalty Chest",
+      "is_giftable": 0
+    }
+  ]
+}

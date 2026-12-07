@@ -27,6 +27,7 @@ export const GiftSchema = z
     is_special: truthyish,
     isSpecial: truthyish,
     is_giftable: truthyish,
+    isGiftable: truthyish,
     has_cost: truthyish,
     hasCost: truthyish,
     is_at_max: truthyish,

@@ -162,7 +162,7 @@ describe("diagnostic skills", () => {
     assert.ok(logs.some((line) => line.includes("id=101 title=Daily [claimable]")));
     assert.ok(
       logs.some((line) =>
-        line.includes("id=legacy title=Legacy [claimable,claimed,special,has-cost,at-max]"),
+        line.includes("id=legacy title=Legacy [not-claimable,claimed,special,has-cost,at-max]"),
       ),
     );
     assert.ok(logs.some((line) => line.includes("id=3 title=(no title)")));

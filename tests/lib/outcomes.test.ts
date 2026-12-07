@@ -70,12 +70,30 @@ describe("classifyGiftSkip", () => {
   it("isAtMax → AT_MAX", () => {
     assert.equal(classifyGiftSkip({ isAtMax: true }), Outcomes.AT_MAX);
   });
-  it("isClaimable=false → UNKNOWN_RESULT", () => {
-    assert.equal(classifyGiftSkip({ isClaimable: false }), Outcomes.UNKNOWN_RESULT);
+  it("explicit false isClaimable/is_giftable values → NOT_CLAIMABLE", () => {
+    assert.equal(classifyGiftSkip({ isClaimable: false }), Outcomes.NOT_CLAIMABLE);
+    assert.equal(classifyGiftSkip({ is_claimable: 0 }), Outcomes.NOT_CLAIMABLE);
+    assert.equal(classifyGiftSkip({ isGiftable: false }), Outcomes.NOT_CLAIMABLE);
+    assert.equal(classifyGiftSkip({ is_giftable: 0 }), Outcomes.NOT_CLAIMABLE);
+    assert.equal(
+      classifyGiftSkip({ isClaimable: false, is_claimable: 1 }),
+      Outcomes.NOT_CLAIMABLE,
+      "no benign recovery flag is present",
+    );
+    assert.equal(
+      classifyGiftSkip({ isClaimable: false, isClaimed: true }),
+      Outcomes.NOT_CLAIMABLE,
+      "negative claimability takes precedence over claimed",
+    );
+    assert.equal(
+      classifyGiftSkip({ is_giftable: 0, isAtMax: true }),
+      Outcomes.NOT_CLAIMABLE,
+      "negative giftability takes precedence over at-max",
+    );
   });
-  it("numeric isClaimable=0 on camelCase or snake_case → UNKNOWN_RESULT", () => {
-    assert.equal(classifyGiftSkip({ isClaimable: 0 }), Outcomes.UNKNOWN_RESULT);
-    assert.equal(classifyGiftSkip({ is_claimable: 0 }), Outcomes.UNKNOWN_RESULT);
+  it("numeric isClaimable=0 on camelCase or snake_case → NOT_CLAIMABLE", () => {
+    assert.equal(classifyGiftSkip({ isClaimable: 0 }), Outcomes.NOT_CLAIMABLE);
+    assert.equal(classifyGiftSkip({ is_claimable: 0 }), Outcomes.NOT_CLAIMABLE);
   });
   it("no flags → null (claimable)", () => {
     assert.equal(classifyGiftSkip({}), null);
@@ -103,7 +121,7 @@ describe("isExpectedOutcome", () => {
   });
 
   it("returns false for outcomes that mean we got no usable answer", () => {
-    for (const value of [Outcomes.UNKNOWN_RESULT, Outcomes.TOKEN_EXPIRED, Outcomes.TRANSIENT]) {
+    for (const value of [Outcomes.UNKNOWN_RESULT, Outcomes.TOKEN_EXPIRED, Outcomes.TRANSIENT, Outcomes.NOT_CLAIMABLE]) {
       assert.equal(isExpectedOutcome(value as Outcome), false, `expected ${value} to be degraded`);
     }
   });
