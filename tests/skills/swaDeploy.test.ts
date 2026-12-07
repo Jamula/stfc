@@ -229,6 +229,7 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
     assert.match(contract, /`deploy` job was `skipped`/);
     assert.match(contract, /No SWA deployment, Azure configuration change, or live spend was authorized/);
     assert.match(contract, /Live Azure resource and billing state remains unknown/);
+    assert.match(contract, /Organization-inherited[\s\S]*availability was not independently verified/);
     assert.match(contract, /gh secret list --repo Jamula\/stfc --json name/);
     assert.match(contract, /gh run view 47722507016 --repo Jamula\/stfc --json jobs/);
     assert.match(contract, /A workflow-level success with `deploy: skipped` must never be recorded/);
