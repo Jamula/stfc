@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-07 | 15:34 | main | Daily Mission Key Drop, 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-07 | 04:11 | main | Nadion Supply, 10 Min Free Chest |
 | 2026-12-06 | 23:03 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-06 | 16:52 | main | 4 Hr Free Chest, 10 Min Free Chest, Daily Mission Key Drop |
