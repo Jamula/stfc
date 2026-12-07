@@ -393,8 +393,11 @@ describe("coding style & repository manifest invariants", () => {
     assert.match(spec, /Discord CDN image URL rotation/i);
     assert.match(spec, /OCR cannot proceed; the metadata location is not treated as image bytes/i);
     assert.match(spec, /≥95% field accuracy/);
+    assert.match(spec, /≤2 minutes per-batch review/);
+    assert.match(spec, /≤2-minute cold start/);
     assert.match(spec, /≤500 MB model/);
     assert.match(spec, /≤30s\s+per screenshot/);
+    assert.match(spec, /repository folders or Discord CDN URLs as the screenshot source/i);
 
     assert.match(tasks, /\| T200 \| #85 \|/);
     assert.match(tasks, /\| T202 \| #87 \|/);
