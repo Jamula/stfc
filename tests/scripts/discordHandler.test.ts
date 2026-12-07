@@ -1486,6 +1486,9 @@ describe("scripts/discord-handler.ts", () => {
       [indexPath]: JSON.stringify({
         files: Array.from({ length: 20 }, (_, index) => ({
           filename: `existing-${index}.png`,
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "captain",
+          note: "existing",
           size_bytes: 1,
         })),
       }),
@@ -2040,7 +2043,15 @@ describe("scripts/discord-handler.ts", () => {
 
   it("game-state index preserves existing data when reading fails for a reason other than ENOENT", async () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
-    const original = JSON.stringify({ files: [{ filename: "existing.png", size_bytes: 5 }] });
+    const original = JSON.stringify({
+      files: [{
+        filename: "existing.png",
+        captured_at: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "existing",
+        size_bytes: 5,
+      }],
+    });
     const mem = createMemFs({ [indexPath]: original });
     const writes: string[] = [];
     const renames: Array<{ from: string; to: string }> = [];
@@ -2104,6 +2115,9 @@ describe("scripts/discord-handler.ts", () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
     const existingFiles = Array.from({ length: 20 }, (_, index) => ({
       filename: `existing-${index}.png`,
+      captured_at: "2026-06-02T06:48:00Z",
+      uploader: "captain",
+      note: "existing",
       size_bytes: 1,
     }));
     const original = JSON.stringify({ files: existingFiles });
@@ -2137,7 +2151,13 @@ describe("scripts/discord-handler.ts", () => {
   it("game-state index byte cap uses the existing manifest", async () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
     const original = JSON.stringify({
-      files: [{ filename: "existing.png", size_bytes: 100 * 1024 * 1024 }],
+      files: [{
+        filename: "existing.png",
+        captured_at: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "existing",
+        size_bytes: 100 * 1024 * 1024,
+      }],
     });
     const mem = createMemFs({ [indexPath]: original });
     const writes: string[] = [];
@@ -2175,19 +2195,42 @@ describe("scripts/discord-handler.ts", () => {
       },
       {
         name: "missing size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "missing-size.png" }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "missing-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+          }],
+        }),
       },
       {
         name: "string size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "string-size.png", size_bytes: "5" }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "string-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+            size_bytes: "5",
+          }],
+        }),
       },
       {
         name: "non-finite size_bytes",
-        raw: '{"files":[{"filename":"infinite-size.png","size_bytes":1e400}]}',
+        raw: '{"files":[{"filename":"infinite-size.png","captured_at":"2026-06-02T06:48:00Z","uploader":"captain","note":"existing","size_bytes":1e400}]}',
       },
       {
         name: "negative size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "negative-size.png", size_bytes: -1 }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "negative-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+            size_bytes: -1,
+          }],
+        }),
       },
     ];
 

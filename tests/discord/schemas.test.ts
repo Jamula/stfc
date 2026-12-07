@@ -163,7 +163,6 @@ describe("Discord CDN and game-state capture contracts", () => {
 
   it("accepts legacy manifests and rejects explicit unsupported manifest versions", () => {
     const legacy = {
-      bucket: "stfc-game-state",
       files: [{
         filename: "state.png",
         r2_bucket: "stfc-game-state",

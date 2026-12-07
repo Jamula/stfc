@@ -110,7 +110,7 @@ export type GameStateManifestEntry = z.infer<typeof GameStateManifestEntrySchema
 export const GameStateManifestSchema = z
   .object({
     version: z.literal(1).optional(),
-    bucket: z.string().min(1),
+    bucket: z.string().min(1).optional(),
     files: z.array(GameStateManifestEntrySchema),
   })
   .passthrough();

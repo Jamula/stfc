@@ -8,7 +8,10 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
-import { GameStateManifestEntrySchema } from "../src/discord/schemas.ts";
+import {
+  GameStateIndexEntrySchema,
+  GameStateManifestEntrySchema,
+} from "../src/discord/schemas.ts";
 import {
   isAutomationStateCommitPublished,
   reconcileAutomationStateAfterPushFailure,
@@ -583,12 +586,7 @@ async function readDailyIndex(
   if (
     existingFiles.some(
       (file: unknown) =>
-        !file ||
-        typeof file !== "object" ||
-        Array.isArray(file) ||
-        typeof (file as Record<string, unknown>)["filename"] !== "string" ||
-        !Number.isSafeInteger((file as Record<string, unknown>)["size_bytes"]) ||
-        ((file as Record<string, unknown>)["size_bytes"] as number) < 0,
+        !GameStateIndexEntrySchema.safeParse(file).success,
     )
   ) {
     throw new Error("daily index is malformed: invalid file entry");
