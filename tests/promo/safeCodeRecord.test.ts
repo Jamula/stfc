@@ -86,6 +86,18 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
     assert.equal(reported.redemptionStatus, "reported");
     assert.equal(reported.reportedOpsEligibility.status, "unknown");
     assert.equal(reported.evidenceSnippet?.includes("[REDACTED]"), true);
+    assert.equal(reported.evidenceSnippet?.includes("<SECRET_SAMPLE>"), false);
+
+    const basicReported = createReportedPromoCodeRecord({
+      code: "honor26",
+      source: "reddit-api",
+      sourcePermalink: "https://www.reddit.com/r/startrekfleetcommand/comments/abc/code/",
+      sourceTimestamp: "2026-11-20T12:00:00Z",
+      seenAt: "2026-11-20T13:00:00Z",
+      evidenceSnippet: "Authorization: Basic dXNlcjpwYXNz claim HONOR26",
+    });
+    assert.equal(basicReported.evidenceSnippet?.includes("[REDACTED]"), true);
+    assert.equal(basicReported.evidenceSnippet?.includes("dXNlcjpwYXNz"), false);
 
     const invalidVerified = SafePromoCodeRecordSchema.safeParse({
       ...reported,

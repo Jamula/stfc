@@ -5,6 +5,7 @@ import {
   extractRedditSafeCodeRecords,
   parseRedditAtomFeed,
   parseRedditListingJson,
+  parseRedditListingPage,
 } from "../../src/discord/redditFeed.ts";
 
 describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => {
@@ -242,5 +243,49 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     });
     assert.equal(safeByCode.get("ALPHA26")?.reportedOpsEligibility.status, "unknown");
     assert.equal(safeByCode.get("BETA26")?.reportedOpsEligibility.status, "unknown");
+  });
+
+  it("rejects t1 comments with missing or non-string body while allowing empty-string comment bodies", () => {
+    const page = parseRedditListingPage({
+      kind: "Listing",
+      data: {
+        after: null,
+        children: [
+          {
+            kind: "t1",
+            data: {
+              name: "t1_missing_body",
+              permalink: "/r/startrekfleetcommand/comments/1/a/",
+              created_utc: 1763890000,
+            },
+          },
+          {
+            kind: "t1",
+            data: {
+              name: "t1_nonstring_body",
+              body: 12345,
+              permalink: "/r/startrekfleetcommand/comments/1/b/",
+              created_utc: 1763890001,
+            },
+          },
+          {
+            kind: "t1",
+            data: {
+              name: "t1_empty_body",
+              body: "",
+              permalink: "/r/startrekfleetcommand/comments/1/c/",
+              created_utc: 1763890002,
+            },
+          },
+        ],
+      },
+    });
+
+    assert.equal(page.rawEntries, 3);
+    assert.equal(page.rejectedEntries, 2);
+    assert.deepEqual(
+      page.posts.map((p) => p.id),
+      ["t1_empty_body"],
+    );
   });
 });

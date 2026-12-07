@@ -236,6 +236,7 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
       : typeof item.title === "string"
         ? item.title.trim()
         : "";
+    const hasValidCommentBody = !isComment || typeof item.body === "string";
     const body = isComment
       ? typeof item.body === "string"
         ? item.body.trim()
@@ -254,7 +255,7 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
         ? item.author
         : undefined;
 
-    if (!id || !title || !permalink || !publishedAt) {
+    if (!id || !title || !permalink || !publishedAt || !hasValidCommentBody) {
       rejectedEntries += 1;
       continue;
     }
