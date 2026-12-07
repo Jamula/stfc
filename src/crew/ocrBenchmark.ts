@@ -103,6 +103,7 @@ export const OcrBenchmarkManifestSchema = z
   .strict()
   .superRefine((manifest, ctx) => {
     const seen = new Set<string>();
+    const seenFiles = new Set<string>();
     for (let i = 0; i < manifest.samples.length; i++) {
       const sample = manifest.samples[i]!;
       if (seen.has(sample.id)) {
@@ -113,6 +114,15 @@ export const OcrBenchmarkManifestSchema = z
         });
       }
       seen.add(sample.id);
+      const normalizedFile = sample.screenshotFile.replace(/\\/g, "/");
+      if (seenFiles.has(normalizedFile)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["samples", i, "screenshotFile"],
+          message: `duplicate screenshotFile '${sample.screenshotFile}'`,
+        });
+      }
+      seenFiles.add(normalizedFile);
     }
   });
 export type OcrBenchmarkManifest = z.infer<typeof OcrBenchmarkManifestSchema>;
@@ -309,11 +319,39 @@ export function isSafeRelativeFilename(relPath: string): boolean {
 
 export function isPathInside(parentDir: string, candidatePath: string): boolean {
   const rel = path.relative(path.resolve(parentDir), path.resolve(candidatePath));
-  return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  return (
+    rel === "" ||
+    (!path.isAbsolute(rel) &&
+      rel !== ".." &&
+      !rel.startsWith(`..${path.sep}`))
+  );
 }
 
 function toPosixRelative(fromDir: string, targetPath: string): string {
   return path.relative(path.resolve(fromDir), path.resolve(targetPath)).split(path.sep).join("/");
+}
+
+async function resolveCanonicalPathAllowingMissing(candidatePath: string): Promise<string> {
+  const resolved = path.resolve(candidatePath);
+  const missingSegments: string[] = [];
+  let current = resolved;
+  while (true) {
+    try {
+      const realParent = await fs.realpath(current);
+      return missingSegments.length === 0
+        ? realParent
+        : path.join(realParent, ...missingSegments.reverse());
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) {
+        return missingSegments.length === 0
+          ? resolved
+          : path.join(resolved, ...missingSegments.reverse());
+      }
+      missingSegments.push(path.basename(current));
+      current = parent;
+    }
+  }
 }
 
 function emptyFieldBreakdown(): FieldAccuracyBreakdown {
@@ -351,7 +389,7 @@ function addFieldResult(
 
 interface NormalizedOfficerCard {
   officerId: string;
-  owned: boolean;
+  owned?: boolean;
   level?: number;
   rank?: number;
   promotions?: number;
@@ -361,6 +399,7 @@ interface NormalizedOfficerCard {
 function normalizeOfficerCard(
   record: OcrOfficerRecord,
   lookup: ReadonlyMap<string, Officer>,
+  preserveMissingFields = false,
 ): { card?: NormalizedOfficerCard; unmatchedLabel?: string } {
   const matched = resolveOfficerFromLookup(lookup, [record.id, record.name]);
   if (!matched) {
@@ -368,11 +407,23 @@ function normalizeOfficerCard(
     return { unmatchedLabel: label };
   }
 
+  if (preserveMissingFields) {
+    return {
+      card: {
+        officerId: matched.id,
+        owned: record.owned,
+        level: record.level,
+        rank: record.rank,
+        promotions: record.promotions,
+        confidence: record.confidence,
+      },
+    };
+  }
+
   const owned =
     record.owned !== undefined
       ? record.owned
       : (record.level ?? 0) >= 1 || (record.rank ?? 0) >= 1 || (record.promotions ?? 0) >= 1;
-
   if (!owned) {
     return {
       card: {
@@ -400,7 +451,7 @@ function normalizeOfficerCard(
 }
 
 function toRosterEntry(card: NormalizedOfficerCard): RosterEntry {
-  if (!card.owned) {
+  if (card.owned === false) {
     return { id: card.officerId, owned: false };
   }
   return {
@@ -497,12 +548,12 @@ export interface ScreenshotSafetyCheckOptions {
 export async function assertScreenshotDirectorySafe(
   opts: ScreenshotSafetyCheckOptions,
 ): Promise<void> {
-  const resolvedDir = path.resolve(opts.screenshotDir);
+  const resolvedDir = await resolveCanonicalPathAllowingMissing(opts.screenshotDir);
   const sampleFiles = opts.sampleFiles ?? [];
   const git = opts.git ?? createDefaultGitGuardrailRunner();
 
   if (opts.repoRoot) {
-    const resolvedRepo = path.resolve(opts.repoRoot);
+    const resolvedRepo = await resolveCanonicalPathAllowingMissing(opts.repoRoot);
     if (isPathInside(resolvedRepo, resolvedDir)) {
       const relDir = toPosixRelative(resolvedRepo, resolvedDir);
       if (
@@ -538,7 +589,8 @@ export async function assertScreenshotDirectorySafe(
         if (!isSafeRelativeFilename(file)) {
           throw new ScreenshotGuardrailError(`Unsafe screenshot filename '${file}'.`);
         }
-        const fullSamplePath = path.resolve(resolvedDir, file);
+        const lexicalSamplePath = path.resolve(resolvedDir, file);
+        const fullSamplePath = await resolveCanonicalPathAllowingMissing(lexicalSamplePath);
         if (!isPathInside(resolvedDir, fullSamplePath)) {
           throw new ScreenshotGuardrailError(
             `Screenshot path '${file}' escapes directory '${resolvedDir}'.`,
@@ -558,7 +610,8 @@ export async function assertScreenshotDirectorySafe(
     if (!isSafeRelativeFilename(file)) {
       throw new ScreenshotGuardrailError(`Unsafe screenshot filename '${file}'.`);
     }
-    const fullSamplePath = path.resolve(resolvedDir, file);
+    const lexicalSamplePath = path.resolve(resolvedDir, file);
+    const fullSamplePath = await resolveCanonicalPathAllowingMissing(lexicalSamplePath);
     if (!isPathInside(resolvedDir, fullSamplePath)) {
       throw new ScreenshotGuardrailError(
         `Screenshot path '${file}' escapes directory '${resolvedDir}'.`,
@@ -617,7 +670,6 @@ export function scoreScreenshotSample(args: {
   const unmatchedOfficers: string[] = [];
   const seenUnmatched = new Set<string>();
   let lowConfidenceCount = 0;
-
   for (const record of args.output.officers) {
     if (record.confidence) {
       for (const score of Object.values(record.confidence)) {
@@ -626,7 +678,7 @@ export function scoreScreenshotSample(args: {
         }
       }
     }
-    const normalized = normalizeOfficerCard(record, lookup);
+    const normalized = normalizeOfficerCard(record, lookup, true);
     if (!normalized.card) {
       const label = normalized.unmatchedLabel ?? "(unnamed)";
       const key = normalizeLookupKey(label) || label.toLowerCase();
@@ -922,6 +974,9 @@ export async function evaluateOcrAdapter(args: {
   const fieldAccuracyPct = totalFields === 0 ? 0 : round2((correctFields / totalFields) * 100);
 
   const sampleCount = sampleResults.length;
+  const distinctScreenshotCount = new Set(
+    args.manifest.samples.map((sample) => sample.screenshotFile.replace(/\\/g, "/")),
+  ).size;
   const totalCpuMs = sampleResults.reduce((sum, item) => sum + item.elapsedMs, 0);
   const sortedCpuMs = sampleResults.map((item) => item.elapsedMs).sort((a, b) => a - b);
   const maxCpuMs = sortedCpuMs.length === 0 ? 0 : sortedCpuMs[sortedCpuMs.length - 1]!;
@@ -967,7 +1022,7 @@ export async function evaluateOcrAdapter(args: {
   // cannot turn a near-miss (e.g. 94.996% or 30.004s) into a false PASS.
   const criteria: AcceptanceCriteriaResult = {
     realDataset: args.manifest.datasetKind === "real-screenshots",
-    minSamples: sampleCount >= OCR_POC_ACCEPTANCE_BAR.minSampleCount,
+    minSamples: distinctScreenshotCount >= OCR_POC_ACCEPTANCE_BAR.minSampleCount,
     fieldAccuracy:
       totalFields > 0 &&
       correctFields * 100 >= totalFields * OCR_POC_ACCEPTANCE_BAR.minFieldAccuracyPct,
@@ -1077,15 +1132,15 @@ export async function runOcrBenchmarkSuite(args: {
   const confidenceThreshold =
     args.confidenceThreshold ?? OCR_POC_ACCEPTANCE_BAR.defaultConfidenceThreshold;
 
-  if (parsedManifest.datasetKind === "real-screenshots") {
-    await assertScreenshotDirectorySafe({
-      screenshotDir: args.screenshotDir,
-      repoRoot: args.repoRoot,
-      sampleFiles: parsedManifest.samples.map((s) => s.screenshotFile),
-      requireFilesOnDisk: args.requireFilesOnDisk ?? true,
-      git: args.git,
-    });
-  }
+  await assertScreenshotDirectorySafe({
+    screenshotDir: args.screenshotDir,
+    repoRoot: args.repoRoot,
+    sampleFiles: parsedManifest.samples.map((s) => s.screenshotFile),
+    requireFilesOnDisk:
+      parsedManifest.datasetKind === "real-screenshots" &&
+      (args.requireFilesOnDisk ?? true),
+    git: args.git,
+  });
 
   const adapterResults: AdapterBenchmarkResult[] = [];
   for (const adapter of args.adapters) {
@@ -1278,11 +1333,36 @@ export function createCommandExtractorAdapter(
         let out = "";
         let err = "";
         let didTimeout = false;
+        let settled = false;
+        let graceTimer: ReturnType<typeof setTimeout> | undefined;
+        let finalExitCode: number | null = null;
 
         const timer = setTimeout(() => {
           didTimeout = true;
           child.kill("SIGTERM");
+          graceTimer = setTimeout(() => {
+            if (process.platform === "win32" && child.pid !== undefined) {
+              spawn("taskkill", ["/PID", String(child.pid), "/T", "/F"], {
+                stdio: "ignore",
+                windowsHide: true,
+              }).unref();
+            } else {
+              child.kill("SIGKILL");
+            }
+            finishResolve();
+          }, 1000);
         }, timeoutMs);
+
+        const finishResolve = (exitCodeOverride?: number | null): void => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          if (graceTimer) clearTimeout(graceTimer);
+          if (exitCodeOverride !== undefined) finalExitCode = exitCodeOverride;
+          child.stdout.destroy();
+          child.stderr.destroy();
+          resolve({ stdout: out, stderr: err, exitCode: finalExitCode, timedOut: didTimeout });
+        };
 
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
@@ -1293,7 +1373,10 @@ export function createCommandExtractorAdapter(
           err += chunk;
         });
         child.on("error", (spawnErr) => {
+          if (settled) return;
+          settled = true;
           clearTimeout(timer);
+          if (graceTimer) clearTimeout(graceTimer);
           reject(
             new OcrBenchmarkError(
               `Adapter '${config.id}' failed to spawn '${config.command}': ${spawnErr.message}`,
@@ -1301,8 +1384,7 @@ export function createCommandExtractorAdapter(
           );
         });
         child.on("close", (code) => {
-          clearTimeout(timer);
-          resolve({ stdout: out, stderr: err, exitCode: code, timedOut: didTimeout });
+          finishResolve(code);
         });
       });
 
