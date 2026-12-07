@@ -48,10 +48,11 @@ wrangler secret put ALLOWED_GUILD_IDS
 
 The non-secret `GH_REPO` variable (`Jamula/stfc`) is already set in `wrangler.toml`.
 
-The `/game-state` GitHub Actions handler also needs repository secrets for R2
-uploads:
+The GitHub Actions handler also needs the same guild allowlist and R2 repository
+secrets:
 
 ```bash
+gh secret set ALLOWED_GUILD_IDS --repo Jamula/stfc
 gh secret set CLOUDFLARE_ACCOUNT_ID --repo Jamula/stfc
 gh secret set CLOUDFLARE_R2_ACCESS_KEY_ID --repo Jamula/stfc
 gh secret set CLOUDFLARE_R2_SECRET_ACCESS_KEY --repo Jamula/stfc

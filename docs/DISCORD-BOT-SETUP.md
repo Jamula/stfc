@@ -272,13 +272,10 @@ operator channel. It is a repository-write and R2-write command: only trusted
 operators should be able to invoke or see it, and the attached screenshots
 must be treated as sensitive even if they contain only game state.
 
-The repository currently permits `/game-state` only when:
-
-- the server guild ID is in `ALLOWED_GUILD_IDS`;
-- the Worker and GitHub Actions R2 configuration are configured.
-
-The guild allowlist is fail-closed. It is not a channel allowlist and does not
-grant a Discord role or remove channel-level restrictions.
+The Worker dispatch guard currently requires the server guild ID to be in
+`ALLOWED_GUILD_IDS`. The guild allowlist is fail-closed. It is not a channel
+allowlist and does not grant a Discord role or remove channel-level
+restrictions.
 
 `default_member_permissions: "8"` in `discord/commands.json` is Discord's
 default command-visibility and use setting for administrators. Discord server
@@ -286,6 +283,12 @@ administrators can override it for other users or roles, so this setting is
 not a runtime authorization check. The effective repository guard is the guild
 allowlist; the private server/channel permissions remain the operator access
 boundary.
+
+The Worker does not check R2 secrets or bucket variables. GitHub Actions
+receives the interaction first, and the handler then fails closed if
+`ALLOWED_GUILD_IDS`, R2 configuration, or the allowlisted guild check is
+missing or invalid. A misleading Discord acknowledgement or upload attempt
+therefore does not prove R2 publication succeeded.
 
 ### One-time private channel setup
 
@@ -326,6 +329,12 @@ boundary.
    `default_member_permissions: "8"` remains in
    `discord/commands.json`.
 
+   If `/game-state` was registered globally before, remove that global command
+   registration before relying on guild-only visibility. Guild-scoped
+   registration does not delete or replace an existing global registration;
+   the Worker allowlist remains the runtime guard, but cross-guild command
+   visibility should not be assumed to be private.
+
 6. Verify the R2 repository secrets and bucket variable are configured:
 
    ```bash
@@ -347,11 +356,14 @@ boundary.
 2. Select one complete, uncropped OFFICERS card or a complete sort-view group.
 3. Add a short note of at most 200 characters, for example
    `main roster, batch 01, 2026-12-06`.
-4. Submit no more than 20 files or 100 MiB in one UTC day, and keep each file
-   below 50 MiB. The handler rejects a batch that exceeds these limits.
-   The command advertises images and short videos, but it does not currently
-   enforce a MIME-type allowlist or media-duration limit. Verify the Discord
-   attachment yourself before uploading.
+4. Submit one file per `/game-state` invocation. Keep that file below 50 MiB;
+   the 20-file and 100 MiB limits accumulate across all invocations in the
+   UTC day, as counted by `_index.json`. The handler rejects a file that
+   exceeds 50 MiB and rejects the invocation once the corresponding daily
+   count or byte cap is exhausted. The command advertises images and short
+   videos, but it does not currently enforce a MIME-type allowlist or
+   media-duration limit. Verify the Discord attachment yourself before
+   uploading.
 5. Confirm the bot's follow-up shows the `automation-state` manifest link and
    R2 key. Do not publish or forward the R2 key outside the operator group.
 6. Inspect metadata only in `automation-state`:
