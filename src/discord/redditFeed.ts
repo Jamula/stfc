@@ -9,6 +9,7 @@ import {
   type PromoDiscoverySource,
   type SafePromoCodeRecord,
 } from "../promo/safeCodeRecord.ts";
+import { redactString } from "../lib/redact.ts";
 
 export interface RedditPostItem {
   id: string;
@@ -334,6 +335,12 @@ const REDDIT_HEADER_STOPLIST = new Set<string>([
   "EDIT",
   "UPDATE",
   "OPS",
+  "AUTHORIZATION",
+  "BEARER",
+  "BASIC",
+  "BOT",
+  "REDACTED",
+  "REDACTED-JWT",
 ]);
 
 function collectUppercaseTokens(normalizedText: string): Set<string> {
@@ -409,8 +416,8 @@ function preparePostContent(post: RedditPostItem): {
   channelLabel: string;
 } {
   const isComment = post.itemKind === "comment" || post.id.startsWith("t1_");
-  const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
-  const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
+  const cleanTitle = redactString(post.title.replace(ZERO_WIDTH_RE, ""));
+  const cleanBody = redactString(post.body.replace(ZERO_WIDTH_RE, ""));
   // Comments use only their own body so parent thread titles cannot bleed into
   // comment-dated candidate extraction or evidence snippets.
   const combined = isComment ? cleanBody.trim() : `${cleanTitle}\n${cleanBody}`.trim();
@@ -424,8 +431,8 @@ function preparePostContent(post: RedditPostItem): {
 
 function candidateEvidenceSnippet(post: RedditPostItem, code: string): string | undefined {
   const isComment = post.itemKind === "comment" || post.id.startsWith("t1_");
-  const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
-  const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
+  const cleanTitle = redactString(post.title.replace(ZERO_WIDTH_RE, ""));
+  const cleanBody = redactString(post.body.replace(ZERO_WIDTH_RE, ""));
   const source = isComment
     ? cleanBody
     : cleanBody

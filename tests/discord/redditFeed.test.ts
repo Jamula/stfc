@@ -326,6 +326,61 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     }
   });
 
+  it("redacts credentials before extraction and candidate-specific evidence cropping", () => {
+    const bearerSecret = "S3CR3T1";
+    const basicSecret = "ABCDEF123";
+    const bearerPost = {
+      id: "t3_bearer",
+      itemKind: "post" as const,
+      title: "Promo code FRESH26",
+      body: `Authorization: Bearer ${bearerSecret} claim FRESH26`,
+      permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/bearer/codes/",
+      publishedAt: "2026-11-23T10:00:00Z",
+    };
+    const basicPost = {
+      id: "t3_basic",
+      itemKind: "post" as const,
+      title: "Promo code HONOR26",
+      body: `Authorization: Basic ${basicSecret} claim HONOR26`,
+      permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/basic/codes/",
+      publishedAt: "2026-11-23T10:01:00Z",
+    };
+    const longBearerPost = {
+      id: "t3_long_bearer",
+      itemKind: "post" as const,
+      title: "Promo code CROP26",
+      body: `Authorization: Bearer ${"X".repeat(120)} claim CROP26`,
+      permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/crop/codes/",
+      publishedAt: "2026-11-23T10:02:00Z",
+    };
+
+    const posts = [bearerPost, basicPost, longBearerPost];
+    const legacy = extractRedditPromoCandidates(posts);
+    const safe = extractRedditSafeCodeRecords(posts, {
+      source: "reddit-api",
+      seenAt: "2026-11-23T12:00:00.000Z",
+    });
+
+    assert.deepEqual(
+      legacy.candidates.map((candidate) => candidate.code).sort(),
+      ["CROP26", "FRESH26", "HONOR26"],
+    );
+    assert.deepEqual(
+      safe.records.map((record) => record.code).sort(),
+      ["CROP26", "FRESH26", "HONOR26"],
+    );
+    for (const candidate of legacy.candidates) {
+      assert.doesNotMatch(candidate.evidenceSnippet ?? "", new RegExp(bearerSecret));
+      assert.doesNotMatch(candidate.evidenceSnippet ?? "", new RegExp(basicSecret));
+      assert.doesNotMatch(candidate.evidenceSnippet ?? "", /X{20}/);
+    }
+    for (const record of safe.records) {
+      assert.doesNotMatch(record.evidenceSnippet ?? "", new RegExp(bearerSecret));
+      assert.doesNotMatch(record.evidenceSnippet ?? "", new RegExp(basicSecret));
+      assert.doesNotMatch(record.evidenceSnippet ?? "", /X{20}/);
+    }
+  });
+
   it("rejects t1 comments with missing or non-string body while allowing empty-string comment bodies", () => {
     const page = parseRedditListingPage({
       kind: "Listing",
