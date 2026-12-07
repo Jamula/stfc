@@ -18,7 +18,7 @@
  */
 
 import * as ed from "@noble/ed25519";
-import { validateDiscordCdnUrl } from "../../shared/discord-cdn.ts";
+import { validateDiscordCdnUrl } from "../../shared/discord-cdn";
 
 export interface Env {
   DISCORD_PUBLIC_KEY: string;
