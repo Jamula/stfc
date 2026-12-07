@@ -162,6 +162,17 @@ describe("coding style & repository manifest invariants", () => {
     }
   });
 
+  it("preserves the owner-approved Dependabot maintenance policy", () => {
+    const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8");
+    assert.match(contributing, /owner-approved \[policy in #316\]/);
+    assert.match(contributing, /designates Seven for weekly Dependabot triage/);
+    assert.match(contributing, /minor and patch updates are grouped/i);
+    assert.match(contributing, /Major updates require explicit maintainer review/);
+    assert.match(contributing, /passing required checks/);
+    assert.match(contributing, /before a \*\*manual merge\*\*/);
+    assert.match(contributing, /must not be blanket auto-merged/);
+  });
+
   it("keeps the root and browser relay Playwright lockfiles aligned", () => {
     const readLock = (...segments: string[]) =>
       JSON.parse(readFileSync(path.join(REPO_ROOT, ...segments), "utf8")) as {
