@@ -96,6 +96,10 @@ describe("Discord CDN and game-state capture contracts", () => {
       false,
     );
     assert.equal(
+      DiscordCdnUrlSchema.safeParse("https://cdn.discordapp.com\\\\evil.example/attachments/1/2/game.png").success,
+      false,
+    );
+    assert.equal(
       DiscordCdnUrlSchema.safeParse(
         "https://cdn.discordapp.com.evil.example/attachments/1/2/game.png",
       ).success,

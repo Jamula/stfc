@@ -10,6 +10,18 @@ export const DISCORD_CDN_PREFIXES = DISCORD_CDN_HOSTNAMES.map(
 ) as readonly string[];
 
 export function validateDiscordCdnUrl(rawUrl: string): URL {
+  if (
+    rawUrl.includes("\\") ||
+    rawUrl.includes("\u0000") ||
+    rawUrl.includes("\r") ||
+    rawUrl.includes("\n")
+  ) {
+    throw new Error("attachment.url must not contain URL separators or control characters");
+  }
+  if (!DISCORD_CDN_PREFIXES.some((prefix) => rawUrl.startsWith(prefix))) {
+    throw new Error("attachment.url must start with allowed Discord CDN prefix");
+  }
+
   let parsed: URL;
   try {
     parsed = new URL(rawUrl);

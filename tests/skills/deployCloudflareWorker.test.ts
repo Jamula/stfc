@@ -22,8 +22,12 @@ test("deploy-cloudflare-worker.yml: pinning tests", async (t) => {
     );
     assert.deepEqual(
       pushTrigger.paths,
-      ["worker/**", ".github/workflows/deploy-cloudflare-worker.yml"],
-      "push trigger includes worker/** path filter"
+      [
+        "worker/**",
+        "shared/discord-cdn.ts",
+        ".github/workflows/deploy-cloudflare-worker.yml",
+      ],
+      "push trigger includes worker and shared CDN path filters"
     );
   });
 

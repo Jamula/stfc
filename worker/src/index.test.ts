@@ -366,12 +366,12 @@ describe("/game-state command", () => {
 
     const payload = JSON.parse(init.body as string);
     expect(payload.event_type).toBe("discord-command");
+    expect(Object.keys(payload.client_payload)).toHaveLength(10);
     expect(payload.client_payload).toMatchObject({
       command: "game-state",
       channel_id: "ch-456",
       guild_id: "guild-789",
       member: "user-001",
-      member_handle: "cyrus",
       uploader_handle: "cyrus",
       interaction_token: "gs-token",
       application_id: "app-id-123",

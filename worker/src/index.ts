@@ -239,7 +239,6 @@ async function dispatchGameStateToGitHub(
         channel_id: interaction.channel_id,
         guild_id: interaction.guild_id,
         member: interaction.member?.user?.id,
-        member_handle: interaction.member?.user?.username,
         uploader_handle: interaction.member?.user?.username,
         interaction_token: interaction.token,
         application_id: interaction.application_id,
