@@ -275,11 +275,17 @@ must be treated as sensitive even if they contain only game state.
 The repository currently permits `/game-state` only when:
 
 - the server guild ID is in `ALLOWED_GUILD_IDS`;
-- the invoking server administrator permission is present in Discord; and
 - the Worker and GitHub Actions R2 configuration are configured.
 
 The guild allowlist is fail-closed. It is not a channel allowlist and does not
 grant a Discord role or remove channel-level restrictions.
+
+`default_member_permissions: "8"` in `discord/commands.json` is Discord's
+default command-visibility and use setting for administrators. Discord server
+administrators can override it for other users or roles, so this setting is
+not a runtime authorization check. The effective repository guard is the guild
+allowlist; the private server/channel permissions remain the operator access
+boundary.
 
 ### One-time private channel setup
 
@@ -289,7 +295,7 @@ grant a Discord role or remove channel-level restrictions.
    permissions so only the operator/admin roles can view and send.
 3. Find the guild ID in Discord via **Server Settings → Widget → Server ID**
    (enable Developer Mode if needed).
-4. Set `ALLOWED_GUILD_IDS` on the Cloudflare Worker:
+4. Set `ALLOWED_GUILD_IDS` on both the Cloudflare Worker and GitHub Actions:
 
    ```bash
    cd worker
@@ -298,6 +304,15 @@ grant a Discord role or remove channel-level restrictions.
 
    Enter comma-separated guild IDs only for servers approved for captures.
    An empty or missing value denies every guild.
+
+   Set the same value on the GitHub repository secret:
+
+   ```bash
+   gh secret set ALLOWED_GUILD_IDS --repo Jamula/stfc
+   ```
+
+   The Worker and handler each fail closed when this value is missing or when
+   the invoking guild is not allowlisted.
 
 5. Register `/game-state` guild-scoped on the private server first:
 
@@ -314,7 +329,7 @@ grant a Discord role or remove channel-level restrictions.
 6. Verify the R2 repository secrets and bucket variable are configured:
 
    ```bash
-   gh secret list | grep -E 'CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)'
+   gh secret list | grep -E 'ALLOWED_GUILD_IDS|CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)'
    gh variable list | grep STFC_GAME_STATE_R2_BUCKET
    ```
 
@@ -334,6 +349,9 @@ grant a Discord role or remove channel-level restrictions.
    `main roster, batch 01, 2026-12-06`.
 4. Submit no more than 20 files or 100 MiB in one UTC day, and keep each file
    below 50 MiB. The handler rejects a batch that exceeds these limits.
+   The command advertises images and short videos, but it does not currently
+   enforce a MIME-type allowlist or media-duration limit. Verify the Discord
+   attachment yourself before uploading.
 5. Confirm the bot's follow-up shows the `automation-state` manifest link and
    R2 key. Do not publish or forward the R2 key outside the operator group.
 6. Inspect metadata only in `automation-state`:
@@ -341,6 +359,12 @@ grant a Discord role or remove channel-level restrictions.
    - `_index.json` for the daily capture index;
    - `.lineage.json` beside the capture entry;
    - `manifest.json` for the R2 bucket/key, size, hash, and access policy.
+
+The R2 object is private, but the dated metadata, lineage, manifest, commit
+message, uploader handle, guild/channel identifiers, note, source URL, and R2
+key are committed to the public repository's `automation-state` branch. Keep
+screenshots and real account information out of Git, and use only public-safe,
+minimized metadata unless public disclosure is explicitly intended.
 
 Real screenshots must not be added to Git, issue comments, PR descriptions,
 or public chat. The repository `.gitignore` excludes the operator POC folders
@@ -385,11 +409,14 @@ Current commands:
 |---|---|---|---|
 | `/redeem-status` | CHAT_INPUT (1) | Show the latest redemption run results | (all members) |
 | `/trigger-redeem` | CHAT_INPUT (1) | Manually trigger the next gift redemption run | ADMINISTRATOR (`"8"`) |
-| `/game-state` | CHAT_INPUT (1) | Upload an image or video with an optional note | ADMINISTRATOR (`"8"`) |
+| `/game-state` | CHAT_INPUT (1) | Upload an image or video with an optional note | ADMINISTRATOR default (`"8"`) |
 
 `default_member_permissions: "8"` is Discord's bitmask for the
-`ADMINISTRATOR` permission (bit 3, value 8). Only server administrators can
-invoke `/trigger-redeem` and `/game-state`. See [Discord permission docs](https://discord.com/developers/docs/topics/permissions).
+`ADMINISTRATOR` permission (bit 3, value 8). It is a default Discord command
+permission that server administrators can override for roles or users; it is
+not a runtime authorization check. Guild allowlisting, private channel
+permissions, and trusted server administration remain the effective access
+controls. See [Discord permission docs](https://discord.com/developers/docs/topics/permissions).
 
 ### Validator
 

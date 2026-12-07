@@ -320,7 +320,7 @@ A successful screenshot upload does not authorize a roster change.
 | `/game-state` is unavailable or responds with an enablement error | The guild, allowlist, command registration, or bot permissions differ | Use the private guild setup and guild allowlist in [`DISCORD-BOT-SETUP.md`](DISCORD-BOT-SETUP.md#game-state-private-roster-channel); do not broaden guild access |
 | Upload exceeds 50 MiB or 20 files/100 MiB in one UTC day | A handler cap rejected the batch | Split the batch and retry only after confirming the rejected object was not published |
 | The bot reports an R2 bucket/key after a timeout or uncertain PUT | Upload publication is ambiguous | Inspect the R2 object and `automation-state` metadata before retrying or deleting; never overwrite or delete a referenced object blindly |
-| The follow-up is missing or the Discord response timed out | The dispatch or handler follow-up failed | Check `discord-command-handler.yml` and the original interaction in `discord/` logs without posting its payload; retry only when the run is understood |
+| The follow-up is missing or the Discord response timed out | The dispatch or handler follow-up failed | Check `discord-command-handler.yml` and `wrangler tail`, and inspect the original interaction without posting its payload; retry only when the run is understood |
 | OCR output changes names or fields | OCR, sorting, or rank/promotion interpretation is uncertain | Low-confidence fields should remain unmerged; verify manually and use `skill:roster` if needed |
 | A roster PR includes no stable capture reference | The implementation or metadata contract is incomplete | Stop; do not merge. Review #88/#89 and the verified R2/lineage contract before changing the workflow |
 
