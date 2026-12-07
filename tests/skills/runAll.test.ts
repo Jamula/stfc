@@ -64,7 +64,7 @@ function makeJwt(payload: object = {}): string {
 interface FakeGift {
   bundleId: number;
   title: string;
-  isClaimable?: boolean;
+  isClaimable?: boolean | number;
   isClaimed?: boolean;
   isSpecial?: boolean;
   hasCost?: boolean;
@@ -208,6 +208,29 @@ describe("runAll", () => {
     assert.match(rendered, /^# ✅ STFC Gift Redeemer/m);
     assert.match(rendered, /Gift claims: 1\/3/);
     assert.doesNotMatch(rendered, /DEGRADED/);
+  });
+
+  it("does not claim a gift whose numeric isClaimable flag is zero", async () => {
+    let claims = 0;
+    const fake = makeFakeClient({
+      listGifts: async () => ({
+        items: [{ bundleId: 77, title: "Badge-Gated Loyalty Chest", isClaimable: 0 }],
+      }),
+      claimGift: async () => {
+        claims += 1;
+        return { success: true, bundleId: 77 };
+      },
+    });
+
+    const { result, exitCode } = await runAll({
+      accounts: [{ name: "main", token: makeJwt({ exp: 9999999999 }) }],
+      clientFactory: () => fake as unknown as ApiClient,
+      promoCodesPath: emptyPromoFile(),
+    });
+
+    assert.equal(exitCode, 0);
+    assert.equal(claims, 0, "false/zero claimability must prevent a claim POST");
+    assert.equal(result.accounts[0]!.items[0]!.outcome, Outcomes.UNKNOWN_RESULT);
   });
 
   it("multi-account: one OK, one TokenExpired → both reported, exitCode 0", async () => {
@@ -545,6 +568,66 @@ describe("runAll", () => {
     assert.equal(claims, 3, "the reappearing gift remains deferred until the persisted deadline");
     assert.equal(reappeared.result.accounts[0]!.items[0]!.deferred, true);
     assert.equal(reappeared.result.accounts[0]!.items[0]!.outcome, Outcomes.TRANSIENT);
+  });
+
+  it("preserves a sub-threshold streak when a gift is omitted, then continues it when reappearing", async () => {
+    const stateFile = path.join(dir, "degraded-state-subthreshold-omitted.json");
+    const accountName = "subthreshold-omitted-account";
+    const accountKey = createHash("sha256").update(accountName).digest("hex");
+    let now = new Date("2026-03-10T00:00:00.000Z");
+    let giftVisible = false;
+    let claims = 0;
+    fs.writeFileSync(
+      stateFile,
+      JSON.stringify({
+        version: 3,
+        accounts: {
+          [accountKey]: {
+            "77": { streak: 2, title: "Loyalty Chest" },
+          },
+        },
+      }),
+    );
+    const fake = makeFakeClient({
+      listGifts: async () => ({
+        items: giftVisible ? [{ bundleId: 77, title: "Loyalty Chest", isClaimable: true }] : [],
+      }),
+      claimGift: async () => {
+        claims += 1;
+        throw new TransientError("Server error 500 on POST /offers/gifts/claim", 500);
+      },
+    });
+    const options = {
+      accounts: [{ name: accountName, token: makeJwt({ exp: 9999999999 }) }],
+      clientFactory: () => fake as unknown as ApiClient,
+      degradedStatePath: stateFile,
+      now: () => new Date(now),
+    };
+
+    await runAll(options);
+    assert.equal(claims, 0, "an omitted gift must not trigger a claim");
+    assert.equal(
+      JSON.parse(fs.readFileSync(stateFile, "utf8")).accounts[accountKey]["77"].streak,
+      2,
+      "omission must not reset an observed sub-threshold streak",
+    );
+
+    giftVisible = true;
+    now = new Date("2026-03-11T00:00:00.000Z");
+    await runAll(options);
+    assert.equal(claims, 1);
+    assert.deepEqual(JSON.parse(fs.readFileSync(stateFile, "utf8")), {
+      version: 3,
+      accounts: {
+        [accountKey]: {
+          "77": {
+            streak: 3,
+            title: "Loyalty Chest",
+            nextAttemptAt: "2026-03-12T00:00:00.000Z",
+          },
+        },
+      },
+    });
   });
 
   it("migrates legacy display-name streaks to stable bundle identifiers", async () => {

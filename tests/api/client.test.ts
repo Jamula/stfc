@@ -282,9 +282,31 @@ describe("ApiClient", () => {
           body: { y: 1 },
           schema: OkSchema,
         }),
-      (err: unknown) => err instanceof TransientError,
+      (err: unknown) => err instanceof TransientError && /boom/.test((err as Error).message),
     );
     assert.equal(calls.length, 1, "POST should not be retried");
+  });
+
+  it("500 response diagnostics redact sensitive JSON fields", async () => {
+    mockFetch(() =>
+      jsonResponse(500, {
+        error: "upstream failure",
+        token: "opaque-token",
+        api_key: "opaque-api-key",
+        nested: { password: "opaque-password" },
+      }),
+    );
+    const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+    await assert.rejects(
+      () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+      (err: unknown) => {
+        const msg = (err as Error).message;
+        assert.match(msg, /upstream failure/);
+        assert.doesNotMatch(msg, /opaque-token|opaque-api-key|opaque-password/);
+        assert.match(msg, /\[REDACTED\]/);
+        return err instanceof TransientError;
+      },
+    );
   });
 
   it("network error → TransientError", async () => {
