@@ -4,6 +4,7 @@ import {
   formatRedditScanStatus,
   renderRedditScanSummary,
   runRedditDiscoveryScan,
+  validateRedditAtomDocument,
 } from "../../src/discord/redditClient.ts";
 
 function buildAtomXml(
@@ -255,6 +256,62 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.match(calls[1]?.auth ?? "", /^Bearer /);
   });
 
+  it("rejects repeated OAuth pagination cursors while retaining inspected records", async () => {
+    const report = await runRedditDiscoveryScan({
+      mode: "oauth",
+      includeComments: false,
+      maxPages: 3,
+      maxItems: 10,
+      pageLimit: 25,
+      now: () => FIXED_NOW,
+      env: {
+        REDDIT_CLIENT_ID: "cid-repeat",
+        REDDIT_CLIENT_SECRET: "csec-repeat",
+        REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+      },
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url.includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-repeat" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            kind: "Listing",
+            data: {
+              after: "t3_repeat",
+              children: url.includes("after=t3_repeat")
+                ? []
+                : [
+                    {
+                      kind: "t3",
+                      data: {
+                        name: "t3_first",
+                        title: "Promo code STALL26",
+                        selftext: "Claim STALL26",
+                        permalink: "/r/startrekfleetcommand/comments/first/repeat/",
+                        created_utc: Math.floor(Date.parse("2026-11-23T10:00:00Z") / 1000),
+                      },
+                    },
+                  ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+    });
+
+    assert.equal(report.status, "invalid_payload");
+    assert.equal(report.sources[0]?.truncatedByCap, false);
+    assert.match(report.errorMessage ?? "", /repeated non-null pagination cursor/i);
+    assert.deepEqual(
+      report.candidates.fresh.map((candidate) => candidate.code).sort(),
+      ["STALL26"],
+    );
+  });
+
   it("fails closed on HTTP 403 and HTML/JS challenge (even on HTTP 200)", async () => {
     const forbiddenReport = await runRedditDiscoveryScan({
       mode: "rss",
@@ -404,6 +461,21 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
         }),
     });
     assert.equal(invalidXml.status, "invalid_payload");
+  });
+
+  it("rejects self-closing Atom entries while allowing a self-closing empty feed", () => {
+    assert.match(
+      validateRedditAtomDocument(
+        '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom"><entry /></feed>',
+      ) ?? "",
+      /self-closing <entry>/,
+    );
+    assert.equal(
+      validateRedditAtomDocument(
+        '<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" />',
+      ),
+      null,
+    );
   });
 
   it("keeps timeout active while consuming response body so stalled streams fail closed", async () => {

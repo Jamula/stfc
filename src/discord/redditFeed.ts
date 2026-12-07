@@ -101,6 +101,34 @@ function readXmlTag(block: string, tagName: string): string {
   return raw ? decodeHtmlEntities(raw).trim() : "";
 }
 
+function hasXmlTag(block: string, tagName: string): boolean {
+  let scan = "";
+  let i = 0;
+  while (i < block.length) {
+    if (block.startsWith("<![CDATA[", i)) {
+      const end = block.indexOf("]]>", i + 9);
+      if (end === -1) return false;
+      i = end + 3;
+      continue;
+    }
+    if (block.startsWith("<!--", i)) {
+      const end = block.indexOf("-->", i + 4);
+      if (end === -1) return false;
+      i = end + 3;
+      continue;
+    }
+    scan += block[i];
+    i += 1;
+  }
+
+  const selfClosing = new RegExp(`<${tagName}\\b[^>]*/\\s*>`, "i");
+  const completePair = new RegExp(
+    `<${tagName}\\b[^>]*>[\\s\\S]*?<\\/${tagName}\\s*>`,
+    "i",
+  );
+  return selfClosing.test(scan) || completePair.test(scan);
+}
+
 function normalizeRedditPermalink(rawUrl: string): string | undefined {
   const trimmed = rawUrl.trim();
   if (!trimmed || CONTROL_OR_SPACE_RE.test(trimmed) || trimmed.startsWith("//")) {
@@ -165,7 +193,9 @@ export function parseRedditAtomFeedDetailed(xml: string): RedditAtomFeedParseRes
     const authorRawBlock = readRawXmlTag(block, "author");
     const authorName = readXmlTag(authorRawBlock, "name") || undefined;
 
-    if (!id || !rawTitle || !permalink || !publishedAt) {
+    const hasCommentBodyElement =
+      !isComment || hasXmlTag(block, "content") || hasXmlTag(block, "summary");
+    if (!id || !rawTitle || !permalink || !publishedAt || !hasCommentBodyElement) {
       rejectedEntries += 1;
       continue;
     }
@@ -377,7 +407,6 @@ function extractOpsEligibilityForCode(
 function preparePostContent(post: RedditPostItem): {
   combined: string;
   channelLabel: string;
-  evidenceSnippet?: string;
 } {
   const isComment = post.itemKind === "comment" || post.id.startsWith("t1_");
   const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
@@ -387,14 +416,37 @@ function preparePostContent(post: RedditPostItem): {
   const combined = isComment ? cleanBody.trim() : `${cleanTitle}\n${cleanBody}`.trim();
   const channelLabel =
     !isComment && PROMO_POST_HINT_RE.test(cleanTitle) ? "reddit-promo-codes" : "reddit-stfc";
-  const evidenceSnippet = sanitizeEvidenceSnippet(
-    isComment ? cleanBody : cleanBody ? `${cleanTitle} — ${cleanBody}` : cleanTitle,
-  );
   return {
     combined,
     channelLabel,
-    ...(evidenceSnippet ? { evidenceSnippet } : {}),
   };
+}
+
+function candidateEvidenceSnippet(post: RedditPostItem, code: string): string | undefined {
+  const isComment = post.itemKind === "comment" || post.id.startsWith("t1_");
+  const cleanTitle = post.title.replace(ZERO_WIDTH_RE, "");
+  const cleanBody = post.body.replace(ZERO_WIDTH_RE, "");
+  const source = isComment
+    ? cleanBody
+    : cleanBody
+      ? `${cleanTitle} — ${cleanBody}`
+      : cleanTitle;
+  const clauses = source
+    .split(/(?:\r?\n|[;|•]|\.(?:\s+|$))/)
+    .map((clause) => clause.trim())
+    .filter((clause) => clause.length > 0);
+  const supportingClause =
+    clauses.find((clause) => segmentMentionsCode(clause, code)) ?? source;
+  const codeMatch = new RegExp(
+    `(?<![A-Za-z0-9])${escapeRegExp(code)}(?![A-Za-z0-9])`,
+    "i",
+  ).exec(supportingClause);
+  if (!codeMatch) return sanitizeEvidenceSnippet(supportingClause);
+
+  const codeIndex = codeMatch.index;
+  const start = Math.max(0, codeIndex - 64);
+  const end = Math.min(supportingClause.length, start + 160);
+  return sanitizeEvidenceSnippet(supportingClause.slice(start, end));
 }
 
 /**
@@ -417,7 +469,7 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
   let droppedModeration = 0;
 
   for (const post of ordered) {
-    const { combined, channelLabel, evidenceSnippet } = preparePostContent(post);
+    const { combined, channelLabel } = preparePostContent(post);
     if (!combined) continue;
     if (isExcludedByModeration(combined, { channelLabel: "reddit-stfc" })) {
       droppedModeration += 1;
@@ -441,6 +493,7 @@ export function extractRedditPromoCandidates(posts: readonly RedditPostItem[]): 
         candidate.value,
         allCodesInPost,
       );
+      const evidenceSnippet = candidateEvidenceSnippet(post, candidate.value);
       byCode.set(candidate.value, {
         code: candidate.value,
         matchedText: candidate.value,
@@ -486,7 +539,7 @@ export function extractRedditSafeCodeRecords(
   let droppedModeration = 0;
 
   for (const post of ordered) {
-    const { combined, channelLabel, evidenceSnippet } = preparePostContent(post);
+    const { combined, channelLabel } = preparePostContent(post);
     if (!combined) continue;
     if (isExcludedByModeration(combined, { channelLabel: "reddit-stfc" })) {
       droppedModeration += 1;
@@ -509,6 +562,7 @@ export function extractRedditSafeCodeRecords(
         candidate.value,
         allCodesInPost,
       );
+      const evidenceSnippet = candidateEvidenceSnippet(post, candidate.value);
       rawRecords.push(
         createReportedPromoCodeRecord({
           code: candidate.value,

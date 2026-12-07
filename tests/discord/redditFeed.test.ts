@@ -4,6 +4,7 @@ import {
   extractRedditPromoCandidates,
   extractRedditSafeCodeRecords,
   parseRedditAtomFeed,
+  parseRedditAtomFeedDetailed,
   parseRedditListingJson,
   parseRedditListingPage,
 } from "../../src/discord/redditFeed.ts";
@@ -243,6 +244,86 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     });
     assert.equal(safeByCode.get("ALPHA26")?.reportedOpsEligibility.status, "unknown");
     assert.equal(safeByCode.get("BETA26")?.reportedOpsEligibility.status, "unknown");
+  });
+
+  it("rejects Atom t1 comments missing content or summary but allows explicitly empty content", () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>t1_missing</id>
+    <title>Reddit comment</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/1/missing/" />
+    <updated>2026-11-23T10:00:00Z</updated>
+  </entry>
+  <entry>
+    <id>t1_cdata_text</id>
+    <title><![CDATA[literal <content> text]]></title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/1/cdata-text/" />
+    <updated>2026-11-23T10:00:30Z</updated>
+  </entry>
+  <entry>
+    <id>t1_unclosed_content</id>
+    <title>Reddit comment</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/1/unclosed-content/" />
+    <updated>2026-11-23T10:00:45Z</updated>
+    <content type="html">unclosed
+  </entry>
+  <entry>
+    <id>t1_empty_content</id>
+    <title>Reddit comment</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/1/empty-content/" />
+    <updated>2026-11-23T10:01:00Z</updated>
+    <content type="html"></content>
+  </entry>
+  <entry>
+    <id>t1_empty_summary</id>
+    <title>Reddit comment</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/1/empty-summary/" />
+    <updated>2026-11-23T10:02:00Z</updated>
+    <summary type="html"/>
+  </entry>
+</feed>`;
+
+    const parsed = parseRedditAtomFeedDetailed(xml);
+    assert.equal(parsed.rawEntries, 5);
+    assert.equal(parsed.rejectedEntries, 3);
+    assert.deepEqual(
+      parsed.posts.map((post) => post.id),
+      ["t1_empty_content", "t1_empty_summary"],
+    );
+  });
+
+  it("builds evidence snippets around each candidate rather than the beginning of a post", () => {
+    const introduction = "A long introduction that discusses fleet progress and updates. ".repeat(8);
+    const post = {
+      id: "t3_snippets",
+      itemKind: "post" as const,
+      title: "New webstore promo codes",
+      body: `${introduction}ALPHA26 is limited to Ops 10-19. Later, BETA26 is for Ops 25+ only.`,
+      permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/snippets/codes/",
+      publishedAt: "2026-11-23T10:00:00Z",
+    };
+
+    const legacy = extractRedditPromoCandidates([post]);
+    const safe = extractRedditSafeCodeRecords([post], {
+      source: "reddit-api",
+      seenAt: "2026-11-23T12:00:00.000Z",
+    });
+
+    for (const candidate of legacy.candidates) {
+      assert.match(candidate.evidenceSnippet ?? "", new RegExp(candidate.code));
+      assert.match(
+        candidate.evidenceSnippet ?? "",
+        candidate.code === "ALPHA26" ? /Ops 10-19/ : /Ops 25\+/,
+      );
+    }
+    for (const record of safe.records) {
+      assert.match(record.evidenceSnippet ?? "", new RegExp(record.code));
+      assert.match(
+        record.evidenceSnippet ?? "",
+        record.code === "ALPHA26" ? /Ops 10-19/ : /Ops 25\+/,
+      );
+    }
   });
 
   it("rejects t1 comments with missing or non-string body while allowing empty-string comment bodies", () => {

@@ -16,7 +16,47 @@ const IsoUtcSchema = z
   .regex(
     /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/,
     "must be an ISO 8601 UTC timestamp ending in Z",
-  );
+  )
+  .superRefine((value, ctx) => {
+    const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?Z$/.exec(value);
+    if (!match) return;
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = Number(match[6]);
+    const leapYear = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+    const daysInMonth = [
+      31,
+      leapYear ? 29 : 28,
+      31,
+      30,
+      31,
+      30,
+      31,
+      31,
+      30,
+      31,
+      30,
+      31,
+    ][month - 1];
+    if (
+      month < 1 ||
+      month > 12 ||
+      day < 1 ||
+      day > (daysInMonth ?? 0) ||
+      hour > 23 ||
+      minute > 59 ||
+      second > 59 ||
+      !Number.isFinite(Date.parse(value))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "must be a valid calendar-aware ISO 8601 UTC timestamp",
+      });
+    }
+  });
 
 export const PromoDiscoverySourceSchema = z.enum([
   "reddit-rss",
@@ -237,23 +277,20 @@ export function extractOpsEligibility(text: string): OpsEligibility {
 
   if (minOps !== undefined && maxOps !== undefined) {
     if (minOps > maxOps) return unknown;
-    const hasSingleRangeOrExact = spans.some((s) => s.kind === "both");
-    if (!hasSingleRangeOrExact) {
-      const orderedSpans = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
-      let hasConjunctivePair = false;
-      for (let i = 1; i < orderedSpans.length; i++) {
-        const prev = orderedSpans[i - 1]!;
-        const curr = orderedSpans[i]!;
-        if (prev.kind === curr.kind) continue;
-        if (curr.start < prev.end) continue;
-        const between = text.slice(prev.end, curr.start);
-        if (!CONJUNCTIVE_BOUND_CONNECTOR_RE.test(between)) {
-          return unknown;
-        }
-        hasConjunctivePair = true;
+    const orderedSpans = [...spans].sort((a, b) => a.start - b.start || a.end - b.end);
+    let hasConjunctivePair = false;
+    for (let i = 1; i < orderedSpans.length; i++) {
+      const prev = orderedSpans[i - 1]!;
+      const curr = orderedSpans[i]!;
+      if (prev.kind === curr.kind) continue;
+      if (curr.start < prev.end) continue;
+      const between = text.slice(prev.end, curr.start);
+      if (!CONJUNCTIVE_BOUND_CONNECTOR_RE.test(between)) {
+        return unknown;
       }
-      if (!hasConjunctivePair) return unknown;
+      hasConjunctivePair = true;
     }
+    if (orderedSpans.length > 1 && !hasConjunctivePair) return unknown;
     return {
       status: "known",
       minOps,

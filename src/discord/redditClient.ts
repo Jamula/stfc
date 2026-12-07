@@ -437,7 +437,9 @@ export function validateRedditAtomDocument(body: string): string | null {
     const isClose = match[1] === "/";
     const attrs = match[2] ?? "";
     const isSelfClosing = !isClose && /\/\s*$/.test(attrs);
-    if (isSelfClosing) continue;
+    if (isSelfClosing) {
+      return "Reddit RSS Atom document contains a self-closing <entry> tag.";
+    }
     if (isClose) {
       depth -= 1;
       if (depth < 0) {
@@ -1014,6 +1016,12 @@ async function scanSingleRedditSource(args: ScanSingleSourceArgs): Promise<{
       pagesFetched += 1;
 
       const parsed = parseFeedResponse(args.accessMethod, res.body, res.status, limit);
+      if (parsed.after && seenCursors.has(parsed.after)) {
+        throw new RedditInvalidPayloadError(
+          "Reddit listing returned a repeated non-null pagination cursor; pagination stalled.",
+          res.status,
+        );
+      }
       if (parsed.rawEntries === 0) {
         break;
       }
@@ -1053,8 +1061,12 @@ async function scanSingleRedditSource(args: ScanSingleSourceArgs): Promise<{
       }
 
       const nextCursor = parsed.after;
-      if (!nextCursor || seenCursors.has(nextCursor)) {
-        break;
+      if (!nextCursor) break;
+      if (seenCursors.has(nextCursor)) {
+        throw new RedditInvalidPayloadError(
+          "Reddit listing returned a repeated non-null pagination cursor; pagination stalled.",
+          res.status,
+        );
       }
       if (page + 1 >= args.bounds.maxPages) {
         truncatedByCap = true;

@@ -62,6 +62,14 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       status: "unknown",
       summary: "unknown",
     });
+    assert.deepEqual(extractOpsEligibility("Ops 10-19 or under Ops 20"), {
+      status: "unknown",
+      summary: "unknown",
+    });
+    assert.deepEqual(extractOpsEligibility("Ops 10 only or under Ops 20"), {
+      status: "unknown",
+      summary: "unknown",
+    });
     assert.deepEqual(extractOpsEligibility("Ops 10+ / under Ops 20"), {
       status: "unknown",
       summary: "unknown",
@@ -149,6 +157,23 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       },
     });
     assert.equal(validVerified.success, true);
+
+    const impossibleCheckedAt = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "successful",
+      redemptionEvidence: {
+        verified: true,
+        outcome: Outcomes.CODE_REDEEMED,
+        checkedAt: "2026-99-99T99:99:99Z",
+      },
+    });
+    assert.equal(impossibleCheckedAt.success, false);
+
+    const impossibleSourceTimestamp = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      sourceTimestamp: "2026-02-30T12:00:00Z",
+    });
+    assert.equal(impossibleSourceTimestamp.success, false);
   });
 
   it("orders timestamps with and without fractional seconds by parsed instant during merge", () => {
