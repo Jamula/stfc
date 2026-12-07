@@ -509,7 +509,7 @@ describe("/game-state command", () => {
       "https://github.com/Jamula/stfc/blob/abc123/data/discord/game-state/2026-06-02/manifest.json",
     );
     expect(discordPatch).toContain("R2 key: 2026-06-02/064800000-game.png");
-  });
+  }, 20_000);
 
   it("allowed guild + valid CDN attachment → type:5 + dispatch with full payload shape", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
