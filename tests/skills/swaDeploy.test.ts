@@ -25,6 +25,15 @@ const yamlPath = path.resolve(
   "swa-deploy.yml",
 );
 
+const contractPath = path.resolve(
+  import.meta.dirname,
+  "..",
+  "..",
+  "specs",
+  "005-web-control-panel",
+  "deploy-contract.md",
+);
+
 describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
   let yaml: string;
 
@@ -209,5 +218,21 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
       /Rerun all jobs[\s\S]*Re-run failed jobs/,
       "missing-token rerun guidance must prevent reuse of a stale preflight output",
     );
+  });
+
+  it("records the zero-cost deferral separately from successful deployment evidence", () => {
+    assert.ok(fs.existsSync(contractPath), `SWA contract not found at ${contractPath}`);
+    const contract = fs.readFileSync(contractPath, "utf8").replace(/\r\n/g, "\n");
+
+    assert.match(contract, /## 10\. Zero-cost deferral disposition \(2026-12-08 UTC\)/);
+    assert.match(contract, /47722507016/);
+    assert.match(contract, /`deploy` job was `skipped`/);
+    assert.match(contract, /No SWA deployment, Azure configuration change, or live spend was authorized/);
+    assert.match(contract, /Live Azure resource and billing state remains unknown/);
+    assert.match(contract, /gh secret list --repo Jamula\/stfc --json name/);
+    assert.match(contract, /gh run view 47722507016 --repo Jamula\/stfc --json jobs/);
+    assert.match(contract, /A workflow-level success with `deploy: skipped` must never be recorded/);
+    assert.match(contract, /preflight[\s\S]*deployment-token probe was false/);
+    assert.match(contract, /No owner record in this repository claims that the deferral alone authorizes[\s\S]*closing #112/);
   });
 });

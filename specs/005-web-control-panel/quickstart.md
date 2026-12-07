@@ -1,8 +1,12 @@
 # Quickstart: 005-web-control-panel
 
-**Status:** Local read-only dashboard implementation; operator provisioning and deployed
-acceptance remain separate gates. Telemetry explicitly reports unavailable until
-an approved artifact producer exists.
+**Status:** Local read-only dashboard implementation; operator provisioning and
+deployed acceptance remain separate gates. As of 2026-12-08 UTC, issue #112 has a
+zero-cost deferral disposition: no repository-scoped SWA secret name was observed,
+organization-inherited secret availability remains unknown, no live Azure change
+or deployment was authorized, and main run 47722507016 had the `deploy` job
+skipped. Telemetry explicitly reports unavailable until an approved artifact
+producer exists.
 
 ## Phase 1 capability surface
 
