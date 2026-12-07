@@ -18,6 +18,7 @@ import { McpRateLimiter } from "../../src/mcp/rateLimit.ts";
 import {
   redactMcpString,
   redactMcpValue,
+  sanitizeGiftTitle,
   sanitizeProvenanceUrl,
   serializeBoundedPayload,
 } from "../../src/mcp/redact.ts";
@@ -387,6 +388,8 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       null,
     );
     assert.equal(redactMcpString("cookie: session=xyz"), "cookie: [REDACTED]");
+    assert.equal(sanitizeGiftTitle("12345"), "[REDACTED-ID]");
+    assert.equal(sanitizeGiftTitle("Daily Gift 12345"), "Daily Gift 12345");
   });
 
   it("enforces hard byte ceilings across the complete MCP response envelope via deterministic list truncation", () => {

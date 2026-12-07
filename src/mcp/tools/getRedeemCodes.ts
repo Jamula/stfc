@@ -181,21 +181,38 @@ interface DeadCodeRecord {
   accountCount: number;
 }
 
+function isValidIsoUtc(value: unknown): value is string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/.test(value)
+  ) {
+    return false;
+  }
+  const timestamp = Date.parse(value);
+  return (
+    Number.isFinite(timestamp) &&
+    new Date(timestamp).toISOString().slice(0, 19) === value.slice(0, 19)
+  );
+}
+
 function parseDeadCodeJson(raw: string): Map<string, DeadCodeRecord> | null {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const out = new Map<string, DeadCodeRecord>();
     for (const [key, value] of Object.entries(parsed)) {
-      if (!key.trim() || !value || typeof value !== "object" || Array.isArray(value)) continue;
+      if (!key.trim() || !value || typeof value !== "object" || Array.isArray(value)) return null;
       const entry = value as Record<string, unknown>;
       if (
-        typeof entry.marked_dead_at !== "string" ||
-        !Number.isFinite(Date.parse(entry.marked_dead_at)) ||
-        typeof entry.first_seen_outcome !== "string" ||
-        !Array.isArray(entry.accounts_tried)
+        !isValidIsoUtc(entry.marked_dead_at) ||
+        entry.first_seen_outcome !== "CODE_INVALID_OR_EXPIRED" ||
+        !Array.isArray(entry.accounts_tried) ||
+        entry.accounts_tried.length === 0 ||
+        !entry.accounts_tried.every(
+          (account: unknown) => typeof account === "string" && account.trim().length > 0,
+        )
       ) {
-        continue;
+        return null;
       }
       out.set(key.trim().toUpperCase(), {
         markedDeadAt: new Date(entry.marked_dead_at).toISOString(),
@@ -688,66 +705,59 @@ export async function runGetRedeemCodes(
     if (attemptedCandidate) {
       const outcomes = attemptedCandidate.perAccountOutcome;
       if (outcomes.length > 0) {
+        const byRun = new Map<string, CandidateCode["perAccountOutcome"]>();
         for (const outcomeRecord of outcomes) {
-          const normalized = outcomeRecord.outcome.trim().toUpperCase();
+          const runOutcomes = byRun.get(outcomeRecord.runId) ?? [];
+          runOutcomes.push(outcomeRecord);
+          byRun.set(outcomeRecord.runId, runOutcomes);
+        }
+
+        for (const runOutcomes of byRun.values()) {
+          const normalized = runOutcomes.map((record) => record.outcome.trim().toUpperCase());
           const attemptedAt =
-            outcomeRecord.attemptedAt || attemptedCandidate.lastAttempted || null;
-          if (normalized === "REDEEMED" || normalized === "CODE_REDEEMED") {
+            maxIso(runOutcomes.map((record) => record.attemptedAt)) ??
+            attemptedCandidate.lastAttempted;
+          const accountCount = new Set(runOutcomes.map((record) => record.accountName)).size;
+          const observationBase = {
+            attemptedAt,
+            accountCount,
+            evidenceOrderAt: attemptedAt,
+            specificity: 3,
+          } as const;
+
+          if (normalized.some((outcome) => outcome === "REDEEMED" || outcome === "CODE_REDEEMED")) {
             attempts.push({
               outcome: "CODE_REDEEMED",
-              attemptedAt,
-              accountCount: 1,
+              ...observationBase,
               validationStatus: "verified_redeemed",
               isConfirmedDead: false,
               isRedeemed: true,
-              evidenceOrderAt: attemptedAt,
-              specificity: 3,
             });
-          } else if (normalized === "CODE_INVALID_OR_EXPIRED") {
-            attempts.push({
-              outcome: "CODE_INVALID_OR_EXPIRED",
-              attemptedAt,
-              accountCount: 1,
-              validationStatus: "verified_invalid_or_expired",
-              isConfirmedDead: true,
-              isRedeemed: false,
-              evidenceOrderAt: attemptedAt,
-              specificity: 3,
-            });
-          } else if (normalized === "CODE_ALREADY_USED") {
+          } else if (normalized.every((outcome) => outcome === "CODE_ALREADY_USED")) {
             attempts.push({
               outcome: "CODE_ALREADY_USED",
-              attemptedAt,
-              accountCount: 1,
+              ...observationBase,
               validationStatus: "verified_already_used",
               isConfirmedDead: false,
               isRedeemed: false,
-              evidenceOrderAt: attemptedAt,
-              specificity: 3,
-            });
-          } else if (normalized === "TRANSIENT" || normalized === "TOKEN_EXPIRED" || normalized === "ERROR") {
-            attempts.push({
-              outcome: normalized,
-              attemptedAt,
-              accountCount: 1,
-              validationStatus: "attempt_failed_transient",
-              isConfirmedDead: false,
-              isRedeemed: false,
-              evidenceOrderAt: attemptedAt,
-              specificity: 3,
             });
           } else {
-            // Preserve exact per-account outcome (e.g. LEVEL_TOO_LOW, UNKNOWN_RESULT)
-            // without fabricating `verified_invalid_or_expired`.
+            const transient = normalized.find(
+              (outcome) =>
+                outcome === "TRANSIENT" || outcome === "TOKEN_EXPIRED" || outcome === "ERROR",
+            );
+            const invalid = normalized.find((outcome) => outcome === "CODE_INVALID_OR_EXPIRED");
+            const unknown = normalized[0] ?? "UNKNOWN_RESULT";
             attempts.push({
-              outcome: normalized || "UNKNOWN_RESULT",
-              attemptedAt,
-              accountCount: 1,
-              validationStatus: "unknown",
-              isConfirmedDead: false,
+              outcome: transient ?? invalid ?? unknown,
+              ...observationBase,
+              validationStatus: transient
+                ? "attempt_failed_transient"
+                : invalid
+                  ? "verified_invalid_or_expired"
+                  : "unknown",
+              isConfirmedDead: !transient && Boolean(invalid),
               isRedeemed: false,
-              evidenceOrderAt: attemptedAt,
-              specificity: 3,
             });
           }
         }
@@ -939,7 +949,7 @@ export async function runGetRedeemCodes(
       candidate?.status === "deferred-cap"
     ) {
       lastOutcome = candidate?.status ?? "suppressed-operator-deny";
-      lastAttemptedAt = candidate?.lastAttempted ?? suppression?.addedAt ?? null;
+      lastAttemptedAt = candidate?.lastAttempted ?? null;
       validationStatus = "deferred_or_suppressed";
     } else if (reported) {
       validationStatus = "unverified_not_attempted";

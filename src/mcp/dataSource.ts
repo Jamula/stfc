@@ -894,8 +894,24 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
         };
       }
 
-      const raw = (await res.json()) as Array<{ name?: unknown; type?: unknown }>;
-      const files = (Array.isArray(raw) ? raw : [])
+      const raw: unknown = await res.json();
+      if (!Array.isArray(raw)) {
+        return {
+          status: "unavailable",
+          files: [],
+          errorCode: "UPSTREAM_SCHEMA_ERROR",
+          provenance: {
+            source: safeDir,
+            origin: "github_api",
+            ref: branchHint,
+            url: webUrl,
+            status: "unavailable",
+            observedAt: null,
+            detail: "GitHub Contents API directory response was not an array.",
+          },
+        };
+      }
+      const files = raw
         .filter((entry) => entry.type === "file" && typeof entry.name === "string")
         .map((entry) => entry.name as string)
         .filter((name) =>

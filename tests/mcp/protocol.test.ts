@@ -506,6 +506,94 @@ describe("MCP Stdio protocol end-to-end", () => {
     assert.equal(okResp.id, 2);
     assert.deepEqual(okResp.result, {});
   });
+
+  it("charges malformed, oversized, and batched stdio lines before dispatch", async () => {
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const rateLimiter = new McpRateLimiter({
+      windowMs: 60_000,
+      maxPerPrincipal: 4,
+      maxGlobal: 10,
+    });
+    const mcpServer = new StfcCompanionMcpServer({ dataSource, rateLimiter });
+    const authenticator = createTestAuthenticator();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+    const done = runStdioMcpTransport({
+      mcpServer,
+      authenticator,
+      authToken: OWNER_TOKEN,
+      input,
+      output,
+      maxLineBytes: 128,
+    });
+
+    input.write("{bad-json\n");
+    input.write(" ".repeat(200) + "\n");
+    input.write("[]\n");
+    input.write("   \n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    input.end();
+    await done;
+
+    const responses = chunks
+      .join("")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { error?: { code: number } });
+    assert.equal(responses.length, 5);
+    assert.equal(responses[0]!.error?.code, JSON_RPC_ERRORS.PARSE_ERROR);
+    assert.equal(responses[1]!.error?.code, JSON_RPC_ERRORS.INVALID_REQUEST);
+    assert.equal(responses[2]!.error?.code, JSON_RPC_ERRORS.INVALID_REQUEST);
+    assert.equal(responses[3]!.error?.code, JSON_RPC_ERRORS.PARSE_ERROR);
+    assert.equal(responses[4]!.error?.code, JSON_RPC_ERRORS.RATE_LIMITED);
+  });
+
+  it("charges accepted stdio requests once", async () => {
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource,
+      rateLimiter: new McpRateLimiter({
+        windowMs: 60_000,
+        maxPerPrincipal: 1,
+        maxGlobal: 10,
+      }),
+    });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+    const done = runStdioMcpTransport({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+      authToken: OWNER_TOKEN,
+      input,
+      output,
+    });
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }) + "\n");
+    input.end();
+    await done;
+
+    const responses = chunks
+      .join("")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map(
+        (line) =>
+          JSON.parse(line) as {
+            id?: number;
+            result?: Record<string, unknown>;
+            error?: { code: number };
+          },
+      );
+    assert.equal(responses[0]!.id, 1);
+    assert.deepEqual(responses[0]!.result, {});
+    assert.equal(responses[1]!.error?.code, JSON_RPC_ERRORS.RATE_LIMITED);
+  });
 });
 
 describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
@@ -615,5 +703,24 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     assert.equal(result.status, "unavailable");
     assert.equal(result.errorCode, "UPSTREAM_PATH_UNSAFE");
     assert.equal(contentsReads, 0);
+  });
+
+  it("rejects non-array GitHub directory responses as schema errors", async () => {
+    const mockFetch: typeof fetch = async () =>
+      new Response(
+        JSON.stringify({
+          type: "file",
+          name: "data",
+          encoding: "base64",
+          content: "",
+        }),
+        { status: 200 },
+      );
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const result = await ds.listDirectory("data/digests", "automation-state");
+    assert.equal(result.status, "unavailable");
+    assert.equal(result.errorCode, "UPSTREAM_SCHEMA_ERROR");
+    assert.deepEqual(result.files, []);
   });
 });

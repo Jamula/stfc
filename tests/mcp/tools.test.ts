@@ -903,6 +903,8 @@ describe("MCP tool: get_redeem_codes", () => {
       const denied = byCode.get("DENIEDCODE")!;
       assert.equal(denied.lifecycleState, "suppressed");
       assert.equal(denied.dedup.suppressedByOperator, true);
+      assert.equal(denied.attempted, false);
+      assert.equal(denied.lastKnownAttempt.attemptedAt, null);
 
       // Filtering & pagination
       const filtered = await runGetRedeemCodes(
@@ -958,6 +960,91 @@ describe("MCP tool: get_redeem_codes", () => {
       );
       assert.equal(noUsableSources.availability, "unavailable");
       assert.deepEqual(noUsableSources.codes, []);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
+  it("rejects malformed or non-invalid dead-code cache entries instead of publishing an empty catalog", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          NOTDEAD: {
+            marked_dead_at: "2026-12-05T10:00:00.000Z",
+            first_seen_outcome: "TRANSIENT",
+            accounts_tried: ["Main"],
+          },
+        }),
+      );
+      let result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
+      assert.deepEqual(result.codes, []);
+
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          INVALID: {
+            marked_dead_at: "2026-12-05T10:00:00.000Z",
+            first_seen_outcome: "CODE_INVALID_OR_EXPIRED",
+            accounts_tried: ["Main", 42],
+          },
+        }),
+      );
+      result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
+      assert.deepEqual(result.codes, []);
+
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          INVALIDDATE: {
+            marked_dead_at: "2026-02-30T10:00:00.000Z",
+            first_seen_outcome: "CODE_INVALID_OR_EXPIRED",
+            accounts_tried: ["Main"],
+          },
+        }),
+      );
+      result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
+
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          EMPTYACCOUNT: {
+            marked_dead_at: "2026-12-05T10:00:00.000Z",
+            first_seen_outcome: "CODE_INVALID_OR_EXPIRED",
+            accounts_tried: ["  "],
+          },
+        }),
+      );
+      result = await runGetRedeemCodes(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
     } finally {
       fx.cleanup();
     }
@@ -1302,6 +1389,35 @@ describe("MCP tool: get_redeem_codes", () => {
               },
             ],
           }),
+          JSON.stringify({
+            value: "SAMESUCCESRUN",
+            firstSeen: "2026-12-05T08:00:00.000Z",
+            lastAttempted: "2026-12-05T12:00:00.000Z",
+            suppressedUntil: null,
+            extractionConfidence: 0.95,
+            status: "redeemed",
+            source: {
+              messageId: "111111111111111304",
+              channelId: "222222222222222222",
+              channelLabel: "promo-codes",
+              timestamp: "2026-12-05T08:00:00.000Z",
+              jumpLink: "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111304",
+            },
+            perAccountOutcome: [
+              {
+                accountName: "Main",
+                runId: "run-same",
+                outcome: "LEVEL_TOO_LOW",
+                attemptedAt: "2026-12-05T12:00:00.000Z",
+              },
+              {
+                accountName: "Alt",
+                runId: "run-same",
+                outcome: "CODE_REDEEMED",
+                attemptedAt: "2026-12-05T12:00:00.000Z",
+              },
+            ],
+          }),
         ].join("\n") + "\n",
       );
 
@@ -1328,6 +1444,11 @@ describe("MCP tool: get_redeem_codes", () => {
       assert.equal(mixedOutcomes.lastKnownAttempt.outcome, "CODE_INVALID_OR_EXPIRED");
       assert.equal(mixedOutcomes.lastKnownAttempt.attemptedAt, "2026-12-05T11:00:00.000Z");
       assert.equal(mixedOutcomes.lastKnownAttempt.validationStatus, "verified_invalid_or_expired");
+
+      const sameRun = byCode.get("SAMESUCCESRUN")!;
+      assert.equal(sameRun.lifecycleState, "successfully_redeemed");
+      assert.equal(sameRun.lastKnownAttempt.outcome, "CODE_REDEEMED");
+      assert.equal(sameRun.lastKnownAttempt.accountCount, 2);
 
       // Empty fixture with all sources missing must report unavailable (not available empty catalog).
       const emptyFx = makeTempFixture();

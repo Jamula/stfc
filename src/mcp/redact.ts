@@ -116,6 +116,7 @@ export function sanitizeProvenanceUrl(raw: string | undefined | null): string | 
  */
 export function sanitizeGiftTitle(raw: string): string {
   const cleaned = redactMcpString(raw).replace(/\s+/g, " ").trim();
+  if (/^\d+$/.test(cleaned)) return "[REDACTED-ID]";
   if (cleaned.length <= MAX_GIFT_TITLE_LEN) return cleaned;
   return `${cleaned.slice(0, MAX_GIFT_TITLE_LEN - 1)}…`;
 }

@@ -10,6 +10,7 @@
  *   - Caps individual incoming line size (`maxLineBytes`) to avoid memory DoS.
  */
 
+import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 import type { McpAuthenticator } from "./auth.ts";
 import { JSON_RPC_ERRORS, StfcCompanionMcpServer } from "./server.ts";
@@ -41,67 +42,91 @@ export async function runStdioMcpTransport(opts: StdioMcpTransportOptions): Prom
   let bufferedBytes = 0;
   let droppingOversizedLine = false;
 
+  const writeResponse = (response: unknown): void => {
+    output.write(`${JSON.stringify(response)}\n`);
+  };
+
+  const chargeLine = (action: string): { requestId: string; blocked: boolean } => {
+    const requestId = randomUUID();
+    const blocked = opts.mcpServer.checkRateLimit(principal, "stdio", action, requestId);
+    if (blocked?.response) writeResponse(blocked.response);
+    return { requestId, blocked: blocked !== null };
+  };
+
   const processLine = async (rawBuf: Buffer): Promise<void> => {
     // Strip optional trailing CR from CRLF lines after raw size check.
     const lineBuf =
       rawBuf.length > 0 && rawBuf[rawBuf.length - 1] === CR_BYTE
         ? rawBuf.subarray(0, rawBuf.length - 1)
         : rawBuf;
+    if (lineBuf.length === 0) return;
+
+    const charge = chargeLine("mcp:stdio_request");
+    if (charge.blocked) return;
+
     const trimmed = lineBuf.toString("utf8").trim();
-    if (trimmed.length === 0) return;
+    if (trimmed.length === 0) {
+      writeResponse({
+        jsonrpc: "2.0",
+        id: null,
+        error: {
+          code: JSON_RPC_ERRORS.PARSE_ERROR,
+          message: "Invalid JSON-RPC line.",
+        },
+      });
+      return;
+    }
 
     let parsed: unknown;
     try {
       parsed = JSON.parse(trimmed);
     } catch {
-      output.write(
-        `${JSON.stringify({
+      writeResponse({
           jsonrpc: "2.0",
           id: null,
           error: {
             code: JSON_RPC_ERRORS.PARSE_ERROR,
             message: "Invalid JSON-RPC line.",
           },
-        })}\n`,
-      );
+        });
       return;
     }
 
     if (Array.isArray(parsed)) {
-      output.write(
-        `${JSON.stringify({
+      writeResponse({
           jsonrpc: "2.0",
           id: null,
           error: {
             code: JSON_RPC_ERRORS.INVALID_REQUEST,
             message: "Batch arrays are not supported over stdio transport.",
           },
-        })}\n`,
-      );
+        });
       return;
     }
 
     const result = await opts.mcpServer.handleRequest(parsed, {
       principal,
       transport: "stdio",
+      requestId: charge.requestId,
+      rateLimitAlreadyChecked: true,
     });
 
     if (result.response !== null) {
-      output.write(`${JSON.stringify(result.response)}\n`);
+      writeResponse(result.response);
     }
   };
 
   const emitOversizedError = (): void => {
-    output.write(
-      `${JSON.stringify({
+    const charge = chargeLine("mcp:stdio_oversized");
+    if (charge.blocked) return;
+    writeResponse({
         jsonrpc: "2.0",
         id: null,
         error: {
           code: JSON_RPC_ERRORS.INVALID_REQUEST,
           message: `Input line exceeds ${maxLineBytes}-byte limit.`,
         },
-      })}\n`,
-    );
+      });
   };
 
   for await (const rawChunk of input) {
