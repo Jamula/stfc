@@ -333,16 +333,31 @@ therefore does not prove R2 publication succeeded.
    `default_member_permissions: "8"` remains in
    `discord/commands.json`.
 
-6. Verify the R2 repository secrets. The bucket variable is optional:
+6. Verify the R2 repository secrets. The upload handler and roster-sync reader
+   deliberately use separate credential names:
 
    ```bash
-   gh secret list | grep -E 'ALLOWED_GUILD_IDS|CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)'
+   gh secret list | grep -E 'ALLOWED_GUILD_IDS|CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)|STFC_R2_(ENDPOINT|ACCESS_KEY_ID|SECRET_ACCESS_KEY)'
    ```
 
    See `worker/README.md` for the one-time secret setup. The intended bucket
    is `stfc-game-state`. `STFC_GAME_STATE_R2_BUCKET` only needs to be set when
    overriding that default. If it is unset, the handler uses `stfc-game-state`
    and the setup is complete.
+
+   The `CLOUDFLARE_*` credentials configure `/game-state` uploads. The
+   manual `roster-sync.yml` workflow uses separate read credentials:
+
+   ```bash
+   gh secret set STFC_R2_ENDPOINT --repo Jamula/stfc
+   gh secret set STFC_R2_ACCESS_KEY_ID --repo Jamula/stfc
+   gh secret set STFC_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
+   gh variable set STFC_GAME_STATE_R2_BUCKET --repo Jamula/stfc --body stfc-game-state
+   ```
+
+   `STFC_R2_ENDPOINT` must be an absolute HTTPS R2 endpoint with no embedded
+   credentials. The three `STFC_R2_*` values are required by
+   `roster-sync.yml`; it fails closed when any is missing.
 
    Before any live upload, verify in the Cloudflare R2 bucket settings that
    public bucket access is disabled, the `r2.dev` public-development URL is

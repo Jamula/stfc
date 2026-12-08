@@ -58,6 +58,22 @@ gh secret set CLOUDFLARE_R2_ACCESS_KEY_ID --repo Jamula/stfc
 gh secret set CLOUDFLARE_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
 ```
 
+The manual authorized roster-sync workflow uses a separate read-credential
+set; configure it only after the #158 R2 authorization gate is complete:
+
+```bash
+gh secret set STFC_R2_ENDPOINT --repo Jamula/stfc
+gh secret set STFC_R2_ACCESS_KEY_ID --repo Jamula/stfc
+gh secret set STFC_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
+gh variable set STFC_GAME_STATE_R2_BUCKET --repo Jamula/stfc --body stfc-game-state
+```
+
+`STFC_R2_ENDPOINT` must be an absolute HTTPS R2 endpoint without embedded
+credentials. These `STFC_R2_*` secrets are read/download credentials for
+`roster-sync.yml`; they are separate from the `CLOUDFLARE_*` upload
+credentials used by the `/game-state` Discord handler. The workflow fails
+closed if the read credentials or bucket configuration are missing.
+
 Provision the R2 bucket as `stfc-game-state` with Cloudflare's automatic region
 placement. Game-state objects are private; committed manifests record
 `access: "signed-url-required"` and `retention: "owner-decision-pending"`. That field
