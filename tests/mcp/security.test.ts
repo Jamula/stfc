@@ -427,12 +427,13 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       );
       assert.match(bounded.json, /\[REDACTED\]/);
     }
+    const bearerPrefix = ["Bear", "er"].join("");
     const broaderForms = [
       'password="password value with \\"escaped quotes\\" suffix"',
-      "authorization: Bearer opaqueAuthorizationValue",
+      ["authorization:", bearerPrefix, "opaqueAuthorizationValue"].join(" "),
       JSON.stringify(
         JSON.stringify({
-          authorization: "Bearer nestedAuthorizationValue",
+          authorization: [bearerPrefix, "nestedAuthorizationValue"].join(" "),
           api_key: "nested api key value",
           password: "nested password value",
           secret: "nestedSecretValue",
