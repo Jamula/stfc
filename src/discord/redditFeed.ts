@@ -55,8 +55,30 @@ export interface RedditDiscoveryResult {
 
 const TRUSTED_REDDIT_HOSTS = new Set(["reddit.com", "www.reddit.com", "old.reddit.com"]);
 const CONTROL_OR_SPACE_RE = /[\u0000-\u0020\u007F]/;
-const ENTRY_RE = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi;
+const ENTRY_RE = /<entry\b[^>]*>([\s\S]*?)<\/entry\s*>/gi;
 const LINK_HREF_RE = /<link\b[^>]*\bhref=["']([^"']+)["'][^>]*\/?>/i;
+
+function stripXmlCommentsAndCdata(input: string): string {
+  let output = "";
+  let i = 0;
+  while (i < input.length) {
+    if (input.startsWith("<![CDATA[", i)) {
+      const end = input.indexOf("]]>", i + 9);
+      if (end === -1) return output;
+      i = end + 3;
+      continue;
+    }
+    if (input.startsWith("<!--", i)) {
+      const end = input.indexOf("-->", i + 4);
+      if (end === -1) return output;
+      i = end + 3;
+      continue;
+    }
+    output += input[i];
+    i += 1;
+  }
+  return output;
+}
 
 function isValidCodePoint(cp: number): boolean {
   return Number.isInteger(cp) && cp >= 1 && cp <= 0x10ffff && (cp < 0xd800 || cp > 0xdfff);
@@ -91,7 +113,7 @@ function stripHtmlTags(html: string): string {
 }
 
 function readRawXmlTag(block: string, tagName: string): string {
-  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}>`, "i");
+  const re = new RegExp(`<${tagName}\\b[^>]*>([\\s\\S]*?)<\\/${tagName}\\s*>`, "i");
   const match = re.exec(block);
   if (!match?.[1]) return "";
   return match[1].trim().replace(/^<!\[CDATA\[([\s\S]*?)\]\]>$/, "$1").trim();
@@ -178,7 +200,7 @@ export function parseRedditAtomFeedDetailed(xml: string): RedditAtomFeedParseRes
   let rawEntries = 0;
   let rejectedEntries = 0;
 
-  for (const match of xml.matchAll(ENTRY_RE)) {
+  for (const match of stripXmlCommentsAndCdata(xml).matchAll(ENTRY_RE)) {
     rawEntries += 1;
     const block = match[1] ?? "";
     const id = readXmlTag(block, "id");
@@ -240,7 +262,14 @@ export function parseRedditListingPage(payload: unknown): RedditListingPage {
     throw new Error("Reddit listing `data.children` must be an array.");
   }
   const rawAfter = (data as { after?: unknown }).after;
-  const after = typeof rawAfter === "string" && rawAfter.trim().length > 0 ? rawAfter.trim() : null;
+  let after: string | null;
+  if (rawAfter === undefined || rawAfter === null) {
+    after = null;
+  } else if (typeof rawAfter === "string" && rawAfter.trim().length > 0) {
+    after = rawAfter.trim();
+  } else {
+    throw new Error("Reddit listing `data.after` must be a non-empty string or null.");
+  }
 
   const posts: RedditPostItem[] = [];
   const rawEntries = children.length;

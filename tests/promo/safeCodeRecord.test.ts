@@ -70,6 +70,14 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       status: "unknown",
       summary: "unknown",
     });
+    assert.deepEqual(extractOpsEligibility("FRESH26 does not work for Ops 40+"), {
+      status: "unknown",
+      summary: "unknown",
+    });
+    assert.deepEqual(extractOpsEligibility("FRESH26 is not valid for all Ops levels"), {
+      status: "unknown",
+      summary: "unknown",
+    });
     assert.deepEqual(extractOpsEligibility("Ops 10+ / under Ops 20"), {
       status: "unknown",
       summary: "unknown",
@@ -157,6 +165,23 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
       },
     });
     assert.equal(validVerified.success, true);
+
+    const missingAttemptEvidence = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "attempted",
+    });
+    assert.equal(missingAttemptEvidence.success, false);
+
+    const datedAttemptEvidence = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "attempted",
+      redemptionEvidence: {
+        verified: false,
+        outcome: "TRANSIENT",
+        checkedAt: "2026-11-20T13:05:00Z",
+      },
+    });
+    assert.equal(datedAttemptEvidence.success, true);
 
     const impossibleCheckedAt = SafePromoCodeRecordSchema.safeParse({
       ...reported,

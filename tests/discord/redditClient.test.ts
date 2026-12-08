@@ -392,6 +392,59 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.equal(exhausted.sources[0]?.rateLimit.retriesAttempted, 2);
   });
 
+  it("honors Retry-After for transient HTTP 503 responses", async () => {
+    const recoveredDelays: number[] = [];
+    let recoveredAttempts = 0;
+    const recovered = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 2,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        recoveredDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        recoveredAttempts += 1;
+        if (recoveredAttempts === 1) {
+          return new Response("Temporarily unavailable", {
+            status: 503,
+            headers: { "retry-after": "3" },
+          });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(recovered.status, "ok");
+    assert.deepEqual(recoveredDelays, [3000]);
+
+    const overBudgetDelays: number[] = [];
+    let overBudgetCalls = 0;
+    const overBudget = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 2,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        overBudgetDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        overBudgetCalls += 1;
+        return new Response("Temporarily unavailable", {
+          status: 503,
+          headers: { "retry-after": "120" },
+        });
+      },
+    });
+    assert.equal(overBudget.status, "network_error");
+    assert.equal(overBudgetCalls, 1);
+    assert.deepEqual(overBudgetDelays, []);
+  });
+
   it("marks partial failure when one feed succeeds and another fails, and fails closed on partial OAuth config", async () => {
     const partial = await runRedditDiscoveryScan({
       mode: "rss",

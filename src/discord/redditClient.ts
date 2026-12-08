@@ -783,10 +783,24 @@ export async function runRedditDiscoveryScan(
             503,
           );
         }
+        if (retryAfterMs !== undefined && retryAfterMs > maxBackoffMs) {
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + retryAfterMs);
+          throw new RedditNetworkError(
+            `Reddit returned HTTP ${response.status}; server requested ${retryAfterMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
+            response.status,
+          );
+        }
         if (transientRetries < transientRetryCap) {
           transientRetries += 1;
-          await sleep(Math.min(maxBackoffMs, baseBackoffMs * 2 ** (transientRetries - 1)));
+          const delayMs =
+            retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** (transientRetries - 1));
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + delayMs);
+          await sleep(delayMs);
+          nextPermittedRequestAtMs = 0;
           continue;
+        }
+        if (retryAfterMs !== undefined) {
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + retryAfterMs);
         }
         throw new RedditNetworkError(`Reddit returned upstream HTTP ${response.status}.`, response.status);
       }

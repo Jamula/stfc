@@ -138,7 +138,18 @@ export const SafePromoCodeRecordSchema = z
   })
   .strict()
   .superRefine((record, ctx) => {
-    if (record.redemptionStatus === "successful") {
+    if (record.redemptionStatus === "attempted") {
+      if (
+        !record.redemptionEvidence ||
+        !record.redemptionEvidence.outcome ||
+        record.redemptionEvidence.outcome.trim().length === 0
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: "redemptionStatus 'attempted' requires dated redemptionEvidence with a recorded outcome",
+        });
+      }
+    } else if (record.redemptionStatus === "successful") {
       if (
         !record.redemptionEvidence ||
         record.redemptionEvidence.verified !== true ||
@@ -196,6 +207,8 @@ const OPS_MAX_RE =
   /\b(?:under|below|max(?:imum)?)\s+ops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(?:<=|≤)\s*(\d{1,2})\b|\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+and\s+(?:under|below)\b/gi;
 const OPS_EXACT_RE = /\bops(?:\s*(?:level|lvl\.?))?\s*(\d{1,2})\s+only\b/gi;
 const OPS_ALL_RE = /\b(?:all|any)\s+ops(?:\s*(?:levels?|lvls?))?\b/i;
+const NEGATED_OPS_RE =
+  /\b(?:does\s+not|doesn't|do\s+not|don't|is\s+not|isn't|not\s+(?:valid|work|eligible|allowed))\b/i;
 const CONJUNCTIVE_BOUND_CONNECTOR_RE = /^[\s,;()\-–]*(?:and|&|but|while|yet|to|through|thru)?[\s,;()\-–]*$/i;
 
 function parseBoundedOps(raw: string | undefined): number | undefined {
@@ -213,6 +226,12 @@ function parseBoundedOps(raw: string | undefined): number | undefined {
  */
 export function extractOpsEligibility(text: string): OpsEligibility {
   const unknown: OpsEligibility = { status: "unknown", summary: "unknown" };
+  if (
+    NEGATED_OPS_RE.test(text) &&
+    /\b(?:ops|all\s+ops)\b/i.test(text)
+  ) {
+    return unknown;
+  }
   const mins = new Set<number>();
   const maxes = new Set<number>();
   const spans: Array<{ kind: "min" | "max" | "both"; start: number; end: number }> = [];

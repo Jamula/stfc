@@ -48,6 +48,57 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     assert.equal(discovery.candidates[0]?.extractionConfidence, 0.8);
   });
 
+  it("allows whitespace-closing Atom entries and ignores entries inside comments or CDATA", () => {
+    const spacedClosingXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>t3_spaced</id>
+    <title>Promo code SPACED26</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/spaced/code/" />
+    <updated>2026-11-23T10:00:00Z</updated>
+    <content type="html">&lt;p&gt;Claim SPACED26&lt;/p&gt;</content>
+  </entry >
+</feed>`;
+    const spaced = parseRedditAtomFeedDetailed(spacedClosingXml);
+    assert.equal(spaced.rawEntries, 1);
+    assert.equal(spaced.rejectedEntries, 0);
+    assert.equal(spaced.posts[0]?.id, "t3_spaced");
+
+    const commentedXml = `<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <!--
+  <entry>
+    <id>t3_commented</id>
+    <title>Promo code COMMENTED26</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/commented/code/" />
+    <updated>2026-11-23T10:00:00Z</updated>
+    <content type="html">&lt;p&gt;Claim COMMENTED26&lt;/p&gt;</content>
+  </entry>
+  -->
+  <![CDATA[<entry><id>t3_cdata</id><title>Promo code CDATA26</title></entry>]]>
+</feed>`;
+    const commented = parseRedditAtomFeedDetailed(commentedXml);
+    assert.equal(commented.rawEntries, 0);
+    assert.equal(commented.rejectedEntries, 0);
+    assert.deepEqual(commented.posts, []);
+  });
+
+  it("rejects malformed OAuth pagination cursor values", () => {
+    for (const after of [123, [], {}]) {
+      assert.throws(
+        () =>
+          parseRedditListingPage({
+            kind: "Listing",
+            data: {
+              after,
+              children: [],
+            },
+          }),
+        /data\.after.*non-empty string or null/,
+      );
+    }
+  });
+
   it("parses OAuth listing JSON, skips general chatter, drops moderated posts, and preserves earliest provenance", () => {
     const listing = {
       kind: "Listing",
