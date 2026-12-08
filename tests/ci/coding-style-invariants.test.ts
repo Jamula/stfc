@@ -90,6 +90,16 @@ function collectManifests(dir: string, predicate: (fileName: string) => boolean)
 }
 
 describe("coding style & repository manifest invariants", () => {
+  it("persists the owner-approved Dependabot maintenance policy", () => {
+    const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8").replace(/\r\n/g, "\n");
+    assert.match(contributing, /## Dependency maintenance and Dependabot policy/);
+    assert.match(contributing, /owner-approved \[policy in #316\]/);
+    assert.match(contributing, /designates Seven for weekly Dependabot triage/);
+    assert.match(contributing, /minor and patch updates are grouped by[\s\S]*major updates remain separate by dependency/);
+    assert.match(contributing, /Major updates require explicit maintainer review[\s\S]*manual merge/);
+    assert.match(contributing, /must not be blanket auto-merged/);
+  });
+
   it("covers tracked npm manifests and GitHub Actions with weekly routine Dependabot groups", () => {
     const lsFiles = spawnSync("git", ["ls-files", "-z", "--", "*package.json"], {
       cwd: REPO_ROOT,
