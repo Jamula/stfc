@@ -1,4 +1,6 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
 import { promises as fs } from "node:fs";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
@@ -73,7 +75,10 @@ export type OcrOfficerRecord = z.infer<typeof OcrOfficerRecordSchema>;
 export const OcrBenchmarkSampleSchema = z
   .object({
     id: z.string().min(1),
-    screenshotFile: z.string().min(1),
+    screenshotFile: z
+      .string()
+      .min(1)
+      .transform((value) => value.replace(/\\/g, "/")),
     screenType: z.enum(["officers-grid", "officer-detail", "other"]).default("officers-grid"),
     groundTruth: z.array(OcrOfficerRecordSchema).min(1),
     /** Optional operator-measured human review seconds for this screenshot. */
@@ -105,6 +110,20 @@ export const OcrBenchmarkSampleSchema = z
               message: `ground-truth owned officer records must explicitly set '${field}'`,
             });
           }
+        }
+        if (record.level !== undefined && record.level < 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["groundTruth", i, "level"],
+            message: "ground-truth owned officer records must use level >= 1",
+          });
+        }
+        if (record.rank !== undefined && record.rank < 1) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ["groundTruth", i, "rank"],
+            message: "ground-truth owned officer records must use rank >= 1",
+          });
         }
       }
     }
@@ -166,6 +185,7 @@ export const OcrPredictionsFileSchema = z
     label: z.string().min(1),
     strategy: OcrStrategySchema,
     compressedModelWeightMb: z.number().min(0),
+    cpuOnly: z.boolean(),
     runtimeDescription: z.string().min(1),
     /** Optional measured total operator review time for the full batch (seconds). */
     batchReviewSeconds: z.number().min(0).optional(),
@@ -210,6 +230,7 @@ export interface OcrExtractorAdapter {
   readonly label: string;
   readonly strategy: OcrStrategy;
   readonly compressedModelWeightMb: number;
+  readonly cpuOnly: boolean;
   readonly runtimeDescription: string;
   /** Optional measured batch-level review time (seconds) when timed across the whole batch. */
   readonly batchReviewSeconds?: number;
@@ -264,6 +285,7 @@ export interface AcceptanceCriteriaResult {
   fieldAccuracy: boolean;
   batchReviewTime: boolean;
   modelWeight: boolean;
+  cpuOnly: boolean;
   cpuTimePerScreenshot: boolean;
 }
 
@@ -282,6 +304,7 @@ export interface AdapterBenchmarkResult {
   avgReviewSecondsPerScreenshot: number;
   reviewTimeSource: ReviewTimeSource;
   compressedModelWeightMb: number;
+  cpuOnly: boolean;
   totalCpuMs: number;
   avgCpuSecondsPerScreenshot: number;
   p95CpuSecondsPerScreenshot: number;
@@ -453,15 +476,24 @@ function toRosterEntry(card: NormalizedOfficerCard): RosterEntry | undefined {
   if (!card.owned) {
     return { id: card.officerId, owned: false };
   }
-  if (card.level === undefined || card.rank === undefined || card.promotions === undefined) {
+  if (
+    card.level === undefined ||
+    card.level < 1 ||
+    card.level > 100 ||
+    card.rank === undefined ||
+    card.rank < 1 ||
+    card.rank > 5 ||
+    card.promotions === undefined ||
+    card.promotions < 0
+  ) {
     return undefined;
   }
   return {
     id: card.officerId,
     owned: true,
-    level: Math.max(1, Math.min(100, card.level)),
-    rank: Math.max(1, Math.min(5, card.rank)),
-    promotions: Math.max(0, card.promotions),
+    level: card.level,
+    rank: card.rank,
+    promotions: card.promotions,
   };
 }
 
@@ -498,6 +530,16 @@ async function canonicalizePath(targetPath: string): Promise<string> {
       cursor = parent;
     }
   }
+}
+
+async function fingerprintFile(filePath: string): Promise<string> {
+  return await new Promise<string>((resolve, reject) => {
+    const digest = createHash("sha256");
+    const stream = createReadStream(filePath);
+    stream.on("data", (chunk) => digest.update(chunk));
+    stream.once("end", () => resolve(digest.digest("hex")));
+    stream.once("error", reject);
+  });
 }
 
 // ── Guardrails against committing raw screenshots ────────────────────
@@ -629,7 +671,7 @@ export async function assertScreenshotDirectorySafe(
         );
       }
 
-      const probePath = `${relDir.replace(/\/+$/, "")}/probe-screenshot.png`;
+      const probePath = `${relDir.replace(/\/+$/, "")}/`;
       if (!git.checkIgnored(canonicalRepo, probePath)) {
         throw new ScreenshotGuardrailError(
           `Refusing to run on '${relDir}': directory is inside the repository but NOT gitignored. ` +
@@ -675,6 +717,7 @@ export async function assertScreenshotDirectorySafe(
     }
   }
 
+  const seenScreenshotFingerprints = new Map<string, string>();
   for (const sample of samplePaths) {
     if (opts.requireFilesOnDisk) {
       let stat: Awaited<ReturnType<typeof fs.stat>>;
@@ -690,6 +733,21 @@ export async function assertScreenshotDirectorySafe(
           `Screenshot file '${sample.file}' in '${canonicalDir}' is empty or not a regular file.`,
         );
       }
+      let fingerprint: string;
+      try {
+        fingerprint = await fingerprintFile(sample.canonicalPath);
+      } catch (err) {
+        throw new ScreenshotGuardrailError(
+          `Unable to verify screenshot content for '${sample.file}': ${(err as Error).message}`,
+        );
+      }
+      const duplicate = seenScreenshotFingerprints.get(fingerprint);
+      if (duplicate !== undefined) {
+        throw new ScreenshotGuardrailError(
+          `Screenshot file '${sample.file}' duplicates '${duplicate}' byte-for-byte; each real sample must contain a distinct screenshot.`,
+        );
+      }
+      seenScreenshotFingerprints.set(fingerprint, sample.file);
     }
   }
 }
@@ -721,6 +779,16 @@ export function scoreScreenshotSample(args: {
             `Ground-truth sample '${args.sample.id}' owned officer ${index + 1} must explicitly set '${field}'.`,
           );
         }
+      }
+      if (record.level !== undefined && record.level < 1) {
+        throw new OcrBenchmarkError(
+          `Ground-truth sample '${args.sample.id}' owned officer ${index + 1} must use level >= 1.`,
+        );
+      }
+      if (record.rank !== undefined && record.rank < 1) {
+        throw new OcrBenchmarkError(
+          `Ground-truth sample '${args.sample.id}' owned officer ${index + 1} must use rank >= 1.`,
+        );
       }
     }
     const normalized = normalizeOfficerCard(record, lookup);
@@ -1111,6 +1179,7 @@ export async function evaluateOcrAdapter(args: {
       rawTotalReviewSeconds < OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes * 60,
     modelWeight:
       args.adapter.compressedModelWeightMb <= OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb,
+    cpuOnly: args.adapter.cpuOnly,
     cpuTimePerScreenshot:
       maxCpuMs <= OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot * 1000,
   };
@@ -1147,6 +1216,11 @@ export async function evaluateOcrAdapter(args: {
       `Compressed model weight ${args.adapter.compressedModelWeightMb} MB exceeds ${OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb} MB bar.`,
     );
   }
+  if (!criteria.cpuOnly) {
+    unmetCriteria.push(
+      "Runtime provenance does not certify CPU-only extraction; unknown or GPU-capable runs cannot PASS #85.",
+    );
+  }
   if (!criteria.cpuTimePerScreenshot) {
     unmetCriteria.push(
       `Max CPU-only time ${maxCpuSecondsPerScreenshot.toFixed(2)}s/screenshot exceeds ${OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot}s bar.`,
@@ -1177,6 +1251,7 @@ export async function evaluateOcrAdapter(args: {
     avgReviewSecondsPerScreenshot,
     reviewTimeSource,
     compressedModelWeightMb: round2(args.adapter.compressedModelWeightMb),
+    cpuOnly: args.adapter.cpuOnly,
     totalCpuMs: round2(totalCpuMs),
     avgCpuSecondsPerScreenshot,
     p95CpuSecondsPerScreenshot,
@@ -1216,8 +1291,7 @@ export async function runOcrBenchmarkSuite(args: {
     screenshotDir: args.screenshotDir,
     repoRoot: args.repoRoot,
     sampleFiles: parsedManifest.samples.map((s) => s.screenshotFile),
-    requireFilesOnDisk:
-      parsedManifest.datasetKind === "real-screenshots" && (args.requireFilesOnDisk ?? true),
+    requireFilesOnDisk: parsedManifest.datasetKind === "real-screenshots",
     git: args.git,
   });
 
@@ -1285,6 +1359,7 @@ export function createJsonPredictionsAdapter(
     label: validated.label,
     strategy: validated.strategy,
     compressedModelWeightMb: validated.compressedModelWeightMb,
+    cpuOnly: validated.cpuOnly,
     runtimeDescription: validated.runtimeDescription,
     batchReviewSeconds: validated.batchReviewSeconds,
     async extract({ sample }): Promise<OcrExtractionOutput> {
@@ -1367,6 +1442,7 @@ export interface CommandExtractorConfig {
   command: string;
   args?: readonly string[];
   compressedModelWeightMb: number;
+  cpuOnly?: boolean;
   runtimeDescription: string;
   timeoutMs?: number;
   batchReviewSeconds?: number;
@@ -1414,9 +1490,15 @@ export function createCommandExtractorAdapter(
     label: config.label,
     strategy: config.strategy,
     compressedModelWeightMb: config.compressedModelWeightMb,
+    cpuOnly: config.cpuOnly === true,
     runtimeDescription: config.runtimeDescription,
     batchReviewSeconds: config.batchReviewSeconds,
     async extract({ sample, screenshotPath }): Promise<OcrExtractionOutput> {
+      if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(config.command)) {
+        throw new OcrBenchmarkError(
+          `Adapter '${config.id}' cannot use batch command '${config.command}'; configure an executable wrapper so screenshot arguments are passed without shell interpolation.`,
+        );
+      }
       const start = performance.now();
       const childArgs = [...(config.args ?? []), screenshotPath];
 
@@ -1435,7 +1517,6 @@ export function createCommandExtractorAdapter(
             STFC_OCR_SAMPLE_ID: sample.id,
             STFC_OCR_STRATEGY: config.strategy,
           },
-          shell: process.platform === "win32" && /\.(?:cmd|bat)$/i.test(config.command),
         });
 
         let out = "";
@@ -1595,6 +1676,7 @@ export function createSyntheticDryRunBundle(): {
     label: "Crop OCR (synthetic dry-run)",
     strategy: "crop-ocr",
     compressedModelWeightMb: 42,
+    cpuOnly: true,
     runtimeDescription: "crop-grid + template-pips + local-ocr (dry-run simulation)",
     predictions: [
       {
@@ -1637,6 +1719,7 @@ export function createSyntheticDryRunBundle(): {
     label: "Multimodal Vision (synthetic dry-run)",
     strategy: "multimodal-vision",
     compressedModelWeightMb: 380,
+    cpuOnly: true,
     runtimeDescription: "local CPU multimodal-vision model (dry-run simulation)",
     predictions: [
       {
@@ -1764,7 +1847,7 @@ export function formatIssue85MarkdownReport(report: OcrBenchmarkSuiteReport): st
     const reviewCell = `${adapter.batchReviewMinutes.toFixed(2)} min (${adapter.totalReviewSeconds.toFixed(1)}s, ${adapter.reviewTimeSource}) [${formatCheck(adapter.criteria.batchReviewTime)}]`;
     const perShotReviewCell = `${adapter.avgReviewSecondsPerScreenshot.toFixed(1)}s/shot`;
     const weightCell = `${adapter.compressedModelWeightMb.toFixed(1)} MB [${formatCheck(adapter.criteria.modelWeight)}]`;
-    const cpuCell = `${adapter.avgCpuSecondsPerScreenshot.toFixed(2)}s / ${adapter.maxCpuSecondsPerScreenshot.toFixed(2)}s (p95 ${adapter.p95CpuSecondsPerScreenshot.toFixed(2)}s) [${formatCheck(adapter.criteria.cpuTimePerScreenshot)}]`;
+    const cpuCell = `${adapter.avgCpuSecondsPerScreenshot.toFixed(2)}s / ${adapter.maxCpuSecondsPerScreenshot.toFixed(2)}s (p95 ${adapter.p95CpuSecondsPerScreenshot.toFixed(2)}s) [${formatCheck(adapter.criteria.cpuTimePerScreenshot)}, CPU-only ${formatCheck(adapter.criteria.cpuOnly)}]`;
     const samplesCell = `${adapter.sampleCount} [${formatCheck(adapter.criteria.minSamples)}]`;
 
     lines.push(

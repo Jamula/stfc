@@ -70,10 +70,12 @@ interface ParsedCliArgs {
   cropArgs: string[];
   cropModelMb?: number;
   cropReviewSeconds?: number;
+  cropCpuOnly: boolean;
   visionCmd?: string;
   visionArgs: string[];
   visionModelMb?: number;
   visionReviewSeconds?: number;
+  visionCpuOnly: boolean;
 }
 
 const DEFAULT_SCREENSHOT_DIR = "data/crew/poc-screenshots";
@@ -93,10 +95,12 @@ function formatUsage(): string {
     "  --crop-cmd <executable>           Local CPU command for crop-OCR (requires --crop-model-mb)",
     "  --crop-arg <arg>                  Extra argument for --crop-cmd (repeatable)",
     "  --crop-model-mb <number>          Compressed model weight in MB for --crop-cmd",
+    "  --crop-cpu-only                  Certify the crop-OCR command runs only on CPU",
     "  --crop-review-seconds <number>    Measured batch human review seconds for --crop-cmd",
     "  --vision-cmd <executable>         Local CPU command for multimodal-vision (requires --vision-model-mb)",
     "  --vision-arg <arg>                Extra argument for --vision-cmd (repeatable)",
     "  --vision-model-mb <number>        Compressed model weight in MB for --vision-cmd",
+    "  --vision-cpu-only                Certify the vision command runs only on CPU",
     "  --vision-review-seconds <number>  Measured batch human review seconds for --vision-cmd",
     "",
     "Other options:",
@@ -146,6 +150,8 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     officersPath: DEFAULT_OFFICER_DATABASE_PATH,
     cropArgs: [],
     visionArgs: [],
+    cropCpuOnly: false,
+    visionCpuOnly: false,
   };
 
   for (let i = 0; i < argv.length; i++) {
@@ -208,6 +214,9 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       case "--crop-review-seconds":
         parsed.cropReviewSeconds = parseNumberFlag(token, argv[++i]);
         break;
+      case "--crop-cpu-only":
+        parsed.cropCpuOnly = true;
+        break;
       case "--vision-cmd":
         parsed.visionCmd = requireFlagValue(token, argv[++i]);
         break;
@@ -219,6 +228,9 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         break;
       case "--vision-review-seconds":
         parsed.visionReviewSeconds = parseNumberFlag(token, argv[++i]);
+        break;
+      case "--vision-cpu-only":
+        parsed.visionCpuOnly = true;
         break;
       default:
         throw new CliUsageError(`Unknown argument '${token}'. Pass --help for usage.`);
@@ -325,6 +337,7 @@ export async function runOcrBenchmarkCli(
             command: args.cropCmd,
             args: args.cropArgs,
             compressedModelWeightMb: args.cropModelMb,
+            cpuOnly: args.cropCpuOnly,
             runtimeDescription: `local CPU command: ${args.cropCmd}`,
             batchReviewSeconds: args.cropReviewSeconds,
           }),
@@ -342,6 +355,7 @@ export async function runOcrBenchmarkCli(
             command: args.visionCmd,
             args: args.visionArgs,
             compressedModelWeightMb: args.visionModelMb,
+            cpuOnly: args.visionCpuOnly,
             runtimeDescription: `local CPU command: ${args.visionCmd}`,
             batchReviewSeconds: args.visionReviewSeconds,
           }),
@@ -368,7 +382,6 @@ export async function runOcrBenchmarkCli(
         repoRoot,
         confidenceThreshold: args.confidenceThreshold,
         now: opts.now,
-        requireFilesOnDisk: opts.requireFilesOnDisk ?? true,
         git: opts.git,
       });
     }
@@ -380,7 +393,7 @@ export async function runOcrBenchmarkCli(
     if (args.outPath) {
       const resolvedOut = path.resolve(repoRoot, args.outPath);
       await fs.mkdir(path.dirname(resolvedOut), { recursive: true });
-      await fs.writeFile(resolvedOut, rendered, "utf8");
+      await fs.writeFile(resolvedOut, rendered, { encoding: "utf8", flag: "wx" });
     }
 
     writer.stdout(rendered);

@@ -147,7 +147,11 @@ Raw screenshots must stay in gitignored local folders
 and are never committed. Each manifest sample must reference a distinct
 screenshot. Ground-truth owned officers must explicitly provide `owned`,
 `level`, `rank`, and `promotions`; omitted prediction fields are scored as
-missing rather than replaced with roster defaults.
+missing rather than replaced with roster defaults. Prediction files must
+declare `"cpuOnly": true`; local `--crop-cmd` / `--vision-cmd` runs must be
+paired with the matching `--crop-cpu-only` / `--vision-cpu-only`
+attestation or they fail the CPU-only criterion. `--out` is create-only and
+must name a new report file so existing benchmark inputs cannot be replaced.
 
 ### Independent v1.5 review gate
 

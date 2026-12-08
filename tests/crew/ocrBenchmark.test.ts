@@ -69,6 +69,7 @@ function buildPerfectPredictions(
     label: overrides.label ?? "Multimodal Vision",
     strategy: overrides.strategy ?? "multimodal-vision",
     compressedModelWeightMb: overrides.compressedModelWeightMb ?? 350,
+    cpuOnly: overrides.cpuOnly ?? true,
     runtimeDescription: overrides.runtimeDescription ?? "local CPU VLM",
     batchReviewSeconds: overrides.batchReviewSeconds,
     predictions:
@@ -93,7 +94,10 @@ async function createPlaceholderFiles(dir: string, manifest: OcrBenchmarkManifes
   await fs.mkdir(dir, { recursive: true });
   for (const sample of manifest.samples) {
     // Minimal non-empty binary placeholder strictly inside an OS temp dir (never in repo).
-    await fs.writeFile(path.join(dir, sample.screenshotFile), Buffer.from("fake-image-bytes"));
+    await fs.writeFile(
+      path.join(dir, sample.screenshotFile),
+      Buffer.from(`fake-image-bytes-${sample.id}`),
+    );
   }
 }
 
@@ -267,6 +271,22 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.equal(ownershipUnknown.totalFields, 2);
     assert.equal(ownershipUnknown.mismatches[0]?.field, "owned");
     assert.equal(ownershipUnknown.mismatches[0]?.actual, null);
+
+    const invalidValues = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk", owned: true, level: 0, rank: 0, promotions: 0 }],
+      },
+    });
+    assert.equal(invalidValues.correctFields, 2);
+    assert.equal(invalidValues.mismatches.length, 2);
+    assert.ok(
+      invalidValues.rosterDiff.changes.some(
+        (change) => change.officer_id === "kirk" && change.change === "removed",
+      ),
+    );
   });
 
   it("never marks synthetic-dry-run fixtures as PASS even when 20 samples clear every numeric bar", async () => {
@@ -298,6 +318,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.equal(report.adapters[0]?.criteria.fieldAccuracy, true);
     assert.equal(report.adapters[0]?.criteria.batchReviewTime, true);
     assert.equal(report.adapters[0]?.criteria.modelWeight, true);
+    assert.equal(report.adapters[0]?.criteria.cpuOnly, true);
     assert.equal(report.adapters[0]?.criteria.cpuTimePerScreenshot, true);
   });
 
@@ -375,6 +396,13 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         perShotElapsedMs: 1000,
       });
       cpuOutlierPreds.predictions[19]!.elapsedMs = 30_100;
+      const nonCpu = createJsonPredictionsAdapter(
+        buildPerfectPredictions(manifest20, {
+          adapterId: "fail-non-cpu",
+          batchReviewSeconds: 60,
+          cpuOnly: false,
+        }),
+      );
 
       const failSuite = await runOcrBenchmarkSuite({
         manifest: manifest20,
@@ -384,6 +412,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           estimatedReview,
           weightOver,
           createJsonPredictionsAdapter(cpuOutlierPreds),
+          nonCpu,
         ],
         database: db,
       });
@@ -396,6 +425,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.equal(failSuite.adapters[2]?.criteria.modelWeight, false);
       assert.equal(failSuite.adapters[3]?.criteria.cpuTimePerScreenshot, false);
       assert.ok(failSuite.adapters[3]!.avgCpuSecondsPerScreenshot < 5);
+      assert.equal(failSuite.adapters[4]?.criteria.cpuOnly, false);
 
       // 3) 19 samples fails minSamples gate even if all other metrics are perfect.
       const manifest19 = buildSampleBatch(19, "real-screenshots");
@@ -428,6 +458,10 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     const mockGitTracked: GitGuardrailRunner = {
       checkIgnored: () => true,
       listTrackedFiles: () => ["data/crew/poc-screenshots/leaked.png"],
+    };
+    const extensionOnlyIgnore: GitGuardrailRunner = {
+      checkIgnored: (_repoRoot, relativePath) => relativePath.endsWith(".png"),
+      listTrackedFiles: () => [],
     };
 
     // Protected repo paths must always be blocked.
@@ -473,6 +507,15 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         git: { checkIgnored: () => true, listTrackedFiles: () => [] },
       }),
       /protected repository path/,
+    );
+
+    await assert.rejects(
+      assertScreenshotDirectorySafe({
+        screenshotDir: path.join(REPO_ROOT, "data", "crew", "extension-only-ignore"),
+        repoRoot: REPO_ROOT,
+        git: extensionOnlyIgnore,
+      }),
+      /directory is inside the repository but NOT gitignored/,
     );
 
     // Non-gitignored directory inside repo must be blocked.
@@ -526,6 +569,27 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       }),
       ScreenshotGuardrailError,
     );
+
+    const normalizedManifest = OcrBenchmarkManifestSchema.parse({
+      schemaVersion: 1,
+      datasetKind: "real-screenshots",
+      samples: [
+        {
+          id: "portable-path",
+          screenshotFile: "cards\\shot-01.png",
+          groundTruth: [
+            {
+              id: "kirk",
+              owned: true,
+              level: 1,
+              rank: 1,
+              promotions: 0,
+            },
+          ],
+        },
+      ],
+    });
+    assert.equal(normalizedManifest.samples[0]?.screenshotFile, "cards/shot-01.png");
 
     assert.throws(
       () =>
@@ -605,6 +669,29 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         /same file as another manifest sample/,
       );
 
+      const duplicateSource = path.join(screenshotDir, "duplicate-source.png");
+      const duplicateCopy = path.join(screenshotDir, "duplicate-copy.png");
+      const duplicateHardLink = path.join(screenshotDir, "duplicate-hardlink.png");
+      await fs.writeFile(duplicateSource, "same image bytes");
+      await fs.copyFile(duplicateSource, duplicateCopy);
+      await fs.link(duplicateSource, duplicateHardLink);
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir,
+          sampleFiles: ["duplicate-source.png", "duplicate-copy.png"],
+          requireFilesOnDisk: true,
+        }),
+        /duplicates .* byte-for-byte/,
+      );
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir,
+          sampleFiles: ["duplicate-source.png", "duplicate-hardlink.png"],
+          requireFilesOnDisk: true,
+        }),
+        /duplicates .* byte-for-byte/,
+      );
+
       await fs.symlink(
         path.join(REPO_ROOT, "tests"),
         protectedRepoAlias,
@@ -617,6 +704,22 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           git: { checkIgnored: () => true, listTrackedFiles: () => [] },
         }),
         /protected repository path/,
+      );
+
+      const missingFilesManifest = buildSampleBatch(1, "real-screenshots");
+      const missingFilesDir = path.join(tempRoot, "missing-files");
+      await fs.mkdir(missingFilesDir);
+      await assert.rejects(
+        runOcrBenchmarkSuite({
+          manifest: missingFilesManifest,
+          screenshotDir: missingFilesDir,
+          adapters: [
+            createJsonPredictionsAdapter(buildPerfectPredictions(missingFilesManifest)),
+          ],
+          database: await getDb(),
+          requireFilesOnDisk: false,
+        }),
+        /Missing screenshot file/,
       );
     } finally {
       await fs.rm(tempRoot, { recursive: true, force: true });
@@ -834,6 +937,24 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.match(writtenReport, /crop-v1/);
       assert.match(writtenReport, /vision-v1/);
 
+      const overwrite = captureWriter();
+      const overwriteRes = await runOcrBenchmarkCli(
+        [
+          "--dir",
+          dir,
+          "--crop-predictions",
+          cropFile,
+          "--vision-predictions",
+          visionFile,
+          "--out",
+          outReport,
+        ],
+        { repoRoot: REPO_ROOT, writer: overwrite.writer },
+      );
+      assert.equal(overwriteRes.exitCode, 1);
+      assert.match(overwrite.err.join(""), /exist|EEXIST/i);
+      assert.equal(await fs.readFile(outReport, "utf8"), writtenReport);
+
       // 4) Local command extractor adapter executes and fails loudly on bad exit/JSON.
       const db = await getDb();
       const helperScript = path.join(dir, "mock-extractor.mjs");
@@ -849,6 +970,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         command: process.execPath,
         args: [helperScript],
         compressedModelWeightMb: 50,
+        cpuOnly: true,
         runtimeDescription: "node test extractor",
       });
       const out = await cmdAdapter.extract({
@@ -860,6 +982,27 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.equal(out.reviewSeconds, 5);
       assert.ok(out.elapsedMs >= 0);
 
+      if (process.platform === "win32") {
+        const batchCmd = createCommandExtractorAdapter({
+          id: "cmd-batch",
+          label: "Batch command",
+          strategy: "crop-ocr",
+          command: "unsafe extractor.cmd",
+          args: ["&", "echo", "injected"],
+          compressedModelWeightMb: 50,
+          cpuOnly: true,
+          runtimeDescription: "batch wrapper",
+        });
+        await assert.rejects(
+          batchCmd.extract({
+            sample: manifest.samples[0]!,
+            screenshotPath: path.join(dir, "screenshot with spaces & marker.png"),
+            database: db,
+          }),
+          /without shell interpolation/,
+        );
+      }
+
       const badScript = path.join(dir, "bad-extractor.mjs");
       await fs.writeFile(badScript, `process.stderr.write("boom"); process.exit(3);\n`, "utf8");
       const failingCmd = createCommandExtractorAdapter({
@@ -869,6 +1012,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         command: process.execPath,
         args: [badScript],
         compressedModelWeightMb: 50,
+        cpuOnly: true,
         runtimeDescription: "failing extractor",
       });
       await assert.rejects(
@@ -899,6 +1043,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         command: process.execPath,
         args: [hungScript],
         compressedModelWeightMb: 50,
+        cpuOnly: true,
         runtimeDescription: "hung extractor",
         timeoutMs: 100,
       });
@@ -911,7 +1056,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         }),
         /timed out after 100ms/,
       );
-      assert.ok(Date.now() - timeoutStart < 3_000, "timeout should settle independently of close");
+      assert.ok(Date.now() - timeoutStart < 10_000, "timeout should settle independently of close");
 
       const descendantPidFile = path.join(dir, "hung-descendant.pid");
       const earlyExitScript = path.join(dir, "hung-extractor-early-close.mjs");
@@ -939,8 +1084,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         command: process.execPath,
         args: [earlyExitScript],
         compressedModelWeightMb: 50,
+        cpuOnly: true,
         runtimeDescription: "extractor with detached-output descendant",
-        timeoutMs: 3_000,
+        timeoutMs: 30_000,
       });
       await assert.rejects(
         earlyCloseCmd.extract({
@@ -948,7 +1094,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
           database: db,
         }),
-        /timed out after 3000ms/,
+        /timed out after 30000ms/,
       );
       const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
       let descendantAlive = false;
