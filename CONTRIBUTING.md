@@ -14,11 +14,13 @@ wins.
 Product release publication requires a separate, explicit owner approval.
 The release workflow is manually dispatched on `main` with the exact approved
 version and checks the package, lockfile, and dated changelog entry before
-publishing. Prereleases are marked as such and are not promoted to latest.
-It does **not** verify the owner's identity or approval: anyone
-with permission to dispatch the workflow can provide the version. Do not
-dispatch it without the owner's authorization; an enforced owner-approval
-mechanism remains an open decision in [#471](https://github.com/Jamula/stfc/issues/471).
+publishing. The release job is actor-gated to `cyrusjamula`, so only the
+repository owner can execute tag and GitHub Release publication steps.
+Prereleases are marked as such and are not promoted to latest.
+It does **not** verify separate owner approval: anyone with dispatch permission
+can provide the version, but only the owner-actor gate permits publication.
+Dispatch only with the owner's authorization; an additional protected-environment
+approval mechanism remains an open decision in [#471](https://github.com/Jamula/stfc/issues/471).
 
 ---
 
@@ -153,6 +155,34 @@ implementation.
   ([CHANGELOG.md](CHANGELOG.md)), publishing a release, deploying cloud
   services, running live store redemptions, or changing external GitHub/cloud
   settings.
+
+---
+
+## Product versioning and release approval
+
+The authoritative product policy is in [docs/VERSIONING.md](docs/VERSIONING.md).
+The root `package.json` version is currently `0.1.0` and stays there until
+verified STFC MVP acceptance and **separate explicit owner approval** for a
+new product version. Do not bump versions based only on a merged PR, an
+issue's completion marker, a green check or a draft deployment.
+
+Follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) for
+approved releases: `MAJOR.MINOR.PATCH`, `vMAJOR.MINOR.PATCH` tags,
+and [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
+entries. Normal changes go under `[Unreleased]`. When a version change is
+explicitly approved, use a dedicated reviewed PR updating the **root**
+`package.json`, both root version entries in `package-lock.json`, and the
+changelog; keep independent subpackage versions and `.nvmrc` unchanged unless
+there is a separate technical reason. Update the `0.1.0` freeze assertion in
+`tests/workflows/workflow-consolidation.test.ts` and replace freeze-only
+baseline references in this policy documentation. Do not rewrite historical tags: both
+`v1.0.0` and `v0.1.0` exist, and the latter is the current product baseline.
+
+The `Release` GitHub Actions workflow is manually dispatched on reviewed
+`main` with the exact owner-approved version. Merely merging a docs PR must
+not create a tag or GitHub Release. Release dispatch, production deployment,
+issue closure and merge remain separate explicitly approved actions. Draft
+PRs are not eligible for automatic squash merge.
 
 ---
 

@@ -15,6 +15,16 @@ _Tick **at least one**. Multiple selections are allowed._
 - [ ] Chore (dependency bump, config, CI)
 - [ ] Version bump
 
+When **Version bump** is checked, link the explicit owner release approval and
+MVP acceptance evidence. A version bump PR is never preparation-only.
+Preparation-only PRs must leave **Version bump** unchecked and must not change
+the root package version, root lockfile version fields or published release
+changelog entry. The root package and lockfile must agree, the dated changelog
+entry must exist, and the GitHub Release action requires a separately authorized
+manual dispatch. See [the canonical versioning policy](https://github.com/Jamula/stfc/blob/main/docs/VERSIONING.md).
+Do not publish a tag or
+merge merely because this checkbox is checked.
+
 ---
 
 ## Test-first evidence _(REQUIRED when "Bug fix" is ticked above)_
