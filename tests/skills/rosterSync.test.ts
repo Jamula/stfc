@@ -48,6 +48,7 @@ function skillPublicationRunner(args: {
   originalRoster?: string;
   ghUrl?: string;
   failGh?: boolean;
+  rosterStatus?: string;
 }): { runner: CommandRunner; calls: CommandCall[] } {
   let branch = args.branch ?? "main";
   let stagedRoster = false;
@@ -72,7 +73,7 @@ function skillPublicationRunner(args: {
       };
     }
     if (call.args[0] === "status") {
-      return { stdout: "", stderr: "" };
+      return { stdout: args.rosterStatus ?? "", stderr: "" };
     }
     if (call.args[0] === "switch") {
       const previousBranch = branch;
@@ -171,6 +172,8 @@ describe("roster sync PR automation", () => {
             r2_key: key,
             content_type: "image/png",
             captured_at: `${path.posix.dirname(key)}T20:00:00.000Z`,
+            account: "main",
+            classification: "roster",
           }],
         }), "utf8");
       }
@@ -186,6 +189,7 @@ describe("roster sync PR automation", () => {
           "roster",
           "--capture-batch",
           "2026-12-06",
+          "--capture-selection-approved",
           "--mode",
           "overwrite",
           "--dry-run",
@@ -214,6 +218,48 @@ describe("roster sync PR automation", () => {
 
       assert.equal(result.exitCode, 0);
       assert.deepEqual(downloaded, ["2026-12-06/current.png"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects unlabeled producer captures unless the selection is approved", async () => {
+    const dir = await rosterSyncTestDirectory("unapproved-producer-selection");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const batchDir = path.join(dir, "metadata", "2026-12-06");
+      await fs.mkdir(rosterDir, { recursive: true });
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [{
+          r2_bucket: "stfc-captures",
+          r2_key: "2026-12-06/current.png",
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:00:00.000Z",
+        }],
+      }), "utf8");
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          path.join(dir, "metadata"),
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 1);
+      assert.match(
+        JSON.stringify(result.result),
+        /explicit approved capture selection/,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -447,6 +493,51 @@ describe("roster sync PR automation", () => {
       assert.ok(pushIndex < ghIndex);
       assert.deepEqual(calls[ghIndex]?.args.slice(0, 2), ["pr", "create"]);
       assert.ok(calls[ghIndex]?.args.includes("--draft"));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a dirty roster before reading or overwriting it for publication", async () => {
+    const dir = await rosterSyncTestDirectory("dirty-roster");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      await fs.mkdir(rosterDir, { recursive: true });
+      const dirtyRoster = "not: a valid roster\n";
+      await fs.writeFile(rosterPath, dirtyRoster, "utf8");
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "James T. Kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+          confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+        }],
+      }), "utf8");
+      const { runner, calls } = skillPublicationRunner({
+        rosterPath,
+        rosterStatus: ` M ${rosterPath}\n`,
+      });
+
+      const result = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        commandRunner: runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 1);
+      assert.match(
+        JSON.stringify(result.result),
+        /existing roster worktree change/,
+      );
+      assert.equal(await fs.readFile(rosterPath, "utf8"), dirtyRoster);
+      assert.equal(calls.some((call) => call.args[0] === "add"), false);
+      assert.equal(calls.some((call) => call.command === "gh"), false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -794,6 +885,192 @@ describe("roster sync PR automation", () => {
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
       assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 1/);
       assert.match(logs.join("\n"), /found no changes/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes the spocks.club export on a no-change roster sync", async () => {
+    const dir = await rosterSyncTestDirectory("spocks-export");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const exportPath = path.join(dir, "exports", "spocks-club.json");
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-05T00:00:00Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "James T. Kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+          confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+        }],
+      }), "utf8");
+      const logs: string[] = [];
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          fixture,
+          "--dry-run",
+          "--out",
+          exportPath,
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:36Z"),
+        writer: {
+          log: (...parts) => logs.push(parts.join(" ")),
+          error: (...parts) => logs.push(parts.join(" ")),
+        },
+      });
+
+      assert.equal(result.exitCode, 0);
+      const exported = JSON.parse(await fs.readFile(exportPath, "utf8")) as {
+        officers: Array<{ name: string }>;
+      };
+      assert.equal(exported.officers.length, 1);
+      assert.equal(exported.officers[0]?.name, "James T. Kirk");
+      assert.ok(logs.some((line) => line.includes(`to ${exportPath}`)));
+      assert.equal(
+        (result.result as { outFile?: string }).outFile,
+        exportPath,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to write the export over the roster YAML", async () => {
+    const dir = await rosterSyncTestDirectory("export-roster-collision");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({ officers: [] }), "utf8");
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          fixture,
+          "--out",
+          rosterPath,
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(result.result, { error: "invalid-export-output" });
+      await assert.rejects(fs.access(rosterPath));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a Windows case-variant export path for the roster YAML", async (t) => {
+    if (process.platform !== "win32") {
+      t.skip("Windows case-insensitive path regression");
+      return;
+    }
+    const dir = await rosterSyncTestDirectory("export-case-collision");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const fixture = path.join(dir, "capture.json");
+      const rosterPathCaseVariant = path.join(
+        rosterDir,
+        "MAIN.YAML",
+      );
+      await fs.writeFile(fixture, JSON.stringify({ officers: [] }), "utf8");
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          fixture,
+          "--out",
+          rosterPathCaseVariant,
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(result.result, { error: "invalid-export-output" });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects direct and parent symlink aliases for roster export paths", async (t) => {
+    const dir = await rosterSyncTestDirectory("export-symlink-collision");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const fixture = path.join(dir, "capture.json");
+      await fs.mkdir(rosterDir, { recursive: true });
+      await fs.writeFile(rosterPath, "account: main\nlast_updated: 2026-01-01T00:00:00Z\nofficers: []\n", "utf8");
+      await fs.writeFile(fixture, JSON.stringify({ officers: [] }), "utf8");
+
+      const directAlias = path.join(dir, "direct-export.json");
+      const parentAlias = path.join(dir, "roster-alias");
+      const exportAliases: string[] = [];
+      try {
+        await fs.symlink(rosterDir, parentAlias, "junction");
+        exportAliases.push(path.join(parentAlias, "main.yaml"));
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (!["EPERM", "EACCES", "UNKNOWN"].includes(String(code))) throw err;
+      }
+      try {
+        await fs.symlink(rosterPath, directAlias, "file");
+        exportAliases.push(directAlias);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (!["EPERM", "EACCES", "UNKNOWN"].includes(String(code))) throw err;
+      }
+
+      if (exportAliases.length === 0) {
+        t.skip("symlink unavailable");
+        return;
+      }
+      for (const exportPath of exportAliases) {
+        const result = await rosterSync({
+          argv: [
+            "--account",
+            "main",
+            "--screenshots",
+            fixture,
+            "--out",
+            exportPath,
+          ],
+          rosterDir,
+          officerDatabasePath: "data/crew/officers.json",
+          writer: { log: () => undefined, error: () => undefined },
+        });
+        assert.equal(result.exitCode, 2);
+        assert.deepEqual(result.result, { error: "invalid-export-output" });
+      }
+      assert.match(await fs.readFile(rosterPath, "utf8"), /account: main/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

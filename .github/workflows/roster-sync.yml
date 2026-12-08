@@ -11,6 +11,11 @@ on:
         description: "Daily /game-state batch to process (YYYY-MM-DD)"
         required: true
         type: string
+      capture_selection_approved:
+        description: "Confirm every capture in the selected batch is a roster for this account"
+        required: true
+        type: boolean
+        default: false
       mode:
         description: "Observed-field merge mode"
         required: true
@@ -57,12 +62,14 @@ jobs:
           ROSTER_SYNC_POC_APPROVED: ${{ vars.ROSTER_SYNC_POC_APPROVED }}
           ROSTER_SYNC_R2_AUTHORIZED: ${{ vars.ROSTER_SYNC_R2_AUTHORIZED }}
           ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED: ${{ vars.ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED }}
+          ROSTER_SYNC_CAPTURE_SELECTION_APPROVED: ${{ inputs.capture_selection_approved }}
         run: |
           set -euo pipefail
           if [[ "$ROSTER_SYNC_POC_APPROVED" != "true" ||
                 "$ROSTER_SYNC_R2_AUTHORIZED" != "true" ||
-                "$ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED" != "true" ]]; then
-            echo "::error::Roster sync is fail-closed: POC, R2 authorization, and capture-selection gates must all be approved."
+                "$ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED" != "true" ||
+                "$ROSTER_SYNC_CAPTURE_SELECTION_APPROVED" != "true" ]]; then
+            echo "::error::Roster sync is fail-closed: POC, R2 authorization, and this capture selection must all be approved."
             exit 1
           fi
 
@@ -107,6 +114,7 @@ jobs:
             --account "$ROSTER_SYNC_ACCOUNT" \
             --capture-classification roster \
             --capture-batch "$ROSTER_SYNC_CAPTURE_BATCH" \
+            --capture-selection-approved "${{ inputs.capture_selection_approved }}" \
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \
             --open-pr ${{ inputs.open_pr }}

@@ -68,6 +68,10 @@ const ProducerR2CaptureSchema = z
     sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     filename: z.string().optional(),
     filename_stored: z.string().optional(),
+    account: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
+    classification: z.enum(["roster", "other"]).optional(),
+    roster_class: z.boolean().optional(),
+    classes: z.array(z.enum(["roster", "other"])).optional(),
   })
   .passthrough()
   .refine((value) => value.captured_at !== undefined || value.captured_at_utc !== undefined);
@@ -85,20 +89,48 @@ function normalizeProducerCapture(
   selection: {
     account: string;
     classification: R2CaptureClassification;
+    producerSelectionApproved: boolean;
+    sourceFile: string;
   },
-): R2CaptureMetadata | undefined {
-  const producer = ProducerR2CaptureSchema.safeParse(value);
-  if (!producer.success) return undefined;
+): R2CaptureMetadata | null | undefined {
+  const result = ProducerR2CaptureSchema.safeParse(value);
+  if (!result.success) return undefined;
+  const producer = result.data;
+  if (producer.account !== undefined && producer.account !== selection.account) return null;
+  if (
+    producer.classification !== undefined &&
+    producer.classification !== selection.classification
+  ) {
+    return null;
+  }
+  if (producer.roster_class === false) return null;
+  if (producer.classes && !producer.classes.includes(selection.classification)) return null;
+
+  const accountVerified = producer.account === selection.account;
+  const classificationVerified =
+    producer.classification === selection.classification ||
+    producer.roster_class === true ||
+    producer.classes?.includes(selection.classification) === true;
+  if (
+    (!accountVerified || !classificationVerified) &&
+    !selection.producerSelectionApproved
+  ) {
+    throw new R2CaptureError(
+      `Capture metadata file '${selection.sourceFile}' contains an unlabeled producer record; ` +
+      "an explicit approved capture selection is required.",
+    );
+  }
+
   return {
-    capture_id: captureIdFromObjectKey(producer.data.r2_key),
-    object_key: producer.data.r2_key,
-    bucket: producer.data.r2_bucket,
-    mime_type: producer.data.content_type,
-    created_at: producer.data.captured_at ?? producer.data.captured_at_utc!,
+    capture_id: captureIdFromObjectKey(producer.r2_key),
+    object_key: producer.r2_key,
+    bucket: producer.r2_bucket,
+    mime_type: producer.content_type,
+    created_at: producer.captured_at ?? producer.captured_at_utc!,
     account: selection.account,
     roster_class: selection.classification === "roster",
     classes: [selection.classification],
-    ...(producer.data.sha256 ? { checksum_sha256: producer.data.sha256 } : {}),
+    ...(producer.sha256 ? { checksum_sha256: producer.sha256 } : {}),
   };
 }
 
@@ -113,45 +145,75 @@ async function readCaptureFile(
   selection: {
     account: string;
     classification: R2CaptureClassification;
+    producerSelectionApproved: boolean;
   },
 ): Promise<R2CaptureMetadata[]> {
+  const sourceFile = path.basename(filePath);
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf8");
-  } catch {
-    return [];
+  } catch (err) {
+    throw new R2CaptureError(
+      `Could not read capture metadata file '${sourceFile}': ${(err as Error).message}`,
+    );
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
-  } catch {
-    return [];
+  } catch (err) {
+    throw new R2CaptureError(
+      `Malformed capture metadata JSON in '${sourceFile}': ${(err as Error).message}`,
+    );
   }
   const direct = R2CaptureMetadataSchema.safeParse(parsed);
   if (direct.success) {
     return isRosterCapture(direct.data, selection.account) ? [direct.data] : [];
   }
 
-  const normalizedProducer = normalizeProducerCapture(parsed, selection);
+  const normalizedProducer = normalizeProducerCapture(parsed, {
+    ...selection,
+    sourceFile,
+  });
   if (normalizedProducer) return [normalizedProducer];
+  if (normalizedProducer === null) return [];
 
-  if (!parsed || typeof parsed !== "object") return [];
-  const entries =
-    "files" in parsed && Array.isArray(parsed.files)
-      ? parsed.files
-      : "captures" in parsed && Array.isArray(parsed.captures)
-        ? parsed.captures
-        : undefined;
-  if (!entries) return [];
+  if (!parsed || typeof parsed !== "object") {
+    throw new R2CaptureError(
+      `Capture metadata file '${sourceFile}' does not contain a capture document.`,
+    );
+  }
+  const filesPresent = "files" in parsed;
+  const capturesPresent = "captures" in parsed;
+  const entryKind = filesPresent ? "files" : capturesPresent ? "captures" : undefined;
+  const entries = filesPresent
+    ? (parsed as { files?: unknown }).files
+    : capturesPresent
+      ? (parsed as { captures?: unknown }).captures
+      : undefined;
+  if (!entryKind || !Array.isArray(entries)) {
+    throw new R2CaptureError(
+      `Capture metadata file '${sourceFile}' has no valid ${entryKind ?? "files/captures"} array.`,
+    );
+  }
   const normalized: R2CaptureMetadata[] = [];
-  for (const entry of entries) {
+  for (const [index, entry] of entries.entries()) {
     const capture = R2CaptureMetadataSchema.safeParse(entry);
     if (capture.success) {
       if (isRosterCapture(capture.data, selection.account)) normalized.push(capture.data);
       continue;
     }
-    const producerCapture = normalizeProducerCapture(entry, selection);
-    if (producerCapture) normalized.push(producerCapture);
+    const producerCapture = normalizeProducerCapture(entry, {
+      ...selection,
+      sourceFile: `${sourceFile} ${entryKind}[${index}]`,
+    });
+    if (producerCapture) {
+      normalized.push(producerCapture);
+      continue;
+    }
+    if (producerCapture === null) continue;
+    throw new R2CaptureError(
+      `Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`,
+    );
   }
   return normalized;
 }
@@ -161,6 +223,7 @@ export async function loadR2CaptureManifest(args: {
   account: string;
   classification: R2CaptureClassification;
   batch: string;
+  producerSelectionApproved?: boolean;
 }): Promise<R2CaptureMetadata[]> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(args.account)) {
     throw new R2CaptureError(
@@ -191,9 +254,11 @@ export async function loadR2CaptureManifest(args: {
   }
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
+    if (entry.name.toLowerCase() === "_index.json") continue;
     captures.push(...await readCaptureFile(path.join(batchDirectory, entry.name), {
       account: args.account,
       classification: args.classification,
+      producerSelectionApproved: args.producerSelectionApproved === true,
     }));
   }
 

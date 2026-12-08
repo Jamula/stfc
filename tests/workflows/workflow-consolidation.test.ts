@@ -38,7 +38,7 @@ const workflows = workflowSources.map(({ file, source }) => ({
   file,
   workflow: parseYaml(source) as {
     on?: {
-      pull_request?: { branches?: string[]; paths?: string[] };
+      pull_request?: { branches?: string[]; paths?: string[]; types?: string[] };
     };
     jobs?: Record<
       string,
@@ -549,6 +549,19 @@ describe("workflow consolidation", () => {
         .map(({ file }) => file),
       ["test-gate.yml"],
     );
+  });
+
+  it("runs required protected PR checks when a token-created draft is readied", () => {
+    for (const file of ["test-gate.yml", "protected-paths.yml"]) {
+      const workflow = workflows.find((candidate) => candidate.file === file);
+      assert.ok(workflow, `${file} must exist`);
+      const types = workflow.workflow.on?.pull_request?.types;
+      assert.deepEqual(
+        types,
+        ["opened", "reopened", "synchronize", "ready_for_review"],
+        `${file} must preserve standard PR events and add ready_for_review`,
+      );
+    }
   });
 
   it("does not install Node in the shell-only protected-paths workflow", () => {

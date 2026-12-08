@@ -42,6 +42,14 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_CAPTURE_BATCH: \$\{\{ inputs\.capture_batch \}\}/);
     assert.match(source, /--capture-classification roster/);
     assert.match(source, /--capture-batch "\$ROSTER_SYNC_CAPTURE_BATCH"/);
+    assert.match(
+      source,
+      /ROSTER_SYNC_CAPTURE_SELECTION_APPROVED: \$\{\{ inputs\.capture_selection_approved \}\}/,
+    );
+    assert.match(
+      source,
+      /--capture-selection-approved "\$\{\{ inputs\.capture_selection_approved \}\}"/,
+    );
     assert.match(source, /apt-get install .*tesseract-ocr tesseract-ocr-eng/);
     assert.match(source, /tesseract --list-langs \| grep -Fx eng/);
     const syncStep = workflow.jobs.sync?.steps.find((step) =>

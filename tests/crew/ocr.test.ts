@@ -84,6 +84,145 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("parses confidence from combined Tesseract statistic tokens", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-combined-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t50\t20\t95\tSpock",
+              "5\t1\t1\t1\t1\t2\t60\t0\t50\t20\t80\tLv.30",
+              "5\t1\t1\t1\t1\t3\t120\t0\t50\t20\t70\tRank:3",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor,
+      });
+      const spock = extraction.observations[0];
+      assert.equal(spock?.level, 30);
+      assert.equal(spock?.rank, 3);
+      assert.equal(spock?.confidence.level, 0.8);
+      assert.equal(spock?.confidence.rank, 0.7);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not let a low-confidence ownership marker mark an officer unowned", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-owned-confidence-"));
+    try {
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: false,
+          confidence: { name: 0.95, owned: 0.1 },
+        }],
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      assert.deepEqual(
+        extraction.lowConfidenceFields.map((field) => [field.field, field.confidence]),
+        [["owned", 0.1]],
+      );
+      const before: Roster = {
+        account: "main",
+        last_updated: "2026-01-01T00:00:00Z",
+        officers: [
+          { id: "spock", owned: true, level: 30, rank: 3, promotions: 2 },
+          { id: "kirk", owned: true, level: 40, rank: 4, promotions: 3 },
+        ],
+      };
+      const merged = mergeRosterWithOcr({
+        before,
+        observations: [
+          extraction.observations[0]!,
+          {
+            id: "kirk",
+            name: "Kirk",
+            owned: true,
+            level: 40,
+            rank: 4,
+            promotions: 3,
+            confidence: { name: 0.95, level: 0.95, rank: 0.95, promotions: 0.95 },
+            captureRef: "trusted.json",
+          },
+        ],
+        mode: "diff",
+        now: new Date("2026-12-06T20:00:00Z"),
+      });
+      assert.equal(merged.officers.find((entry) => entry.id === "spock")?.owned, true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves low ownership confidence across TSV-style card grouping", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-text-owned-confidence-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor: {
+          async extract() {
+            return {
+              text: "Spock\nLOCKED",
+              lines: [
+                { text: "Spock", confidence: { name: 0.95 } },
+                { text: "LOCKED", confidence: { owned: 0.1 } },
+              ],
+            };
+          },
+        },
+      });
+      assert.equal(extraction.observations[0]?.owned, false);
+      assert.equal(extraction.observations[0]?.confidence.owned, 0.1);
+      assert.deepEqual(
+        extraction.lowConfidenceFields.map((field) => [field.field, field.confidence]),
+        [["owned", 0.1]],
+      );
+
+      const before: Roster = {
+        account: "main",
+        last_updated: "2026-01-01T00:00:00Z",
+        officers: [{
+          id: "spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          promotions: 2,
+        }],
+      };
+      assert.throws(
+        () => mergeRosterWithOcr({
+          before,
+          observations: extraction.observations,
+          mode: "diff",
+          now: new Date("2026-12-06T20:00:00Z"),
+        }),
+        /confidence floor/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("deduplicates overlapping JSON captures and applies diff mode without erasing unobserved officers", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-"));
@@ -227,6 +366,118 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("prevents below-floor identities from contributing deduplicated values in either order", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-identity-floor-"));
+    try {
+      const trusted = {
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          promotions: 2,
+          confidence: { name: 0.95, owned: 0.95, level: 0.95, rank: 0.95, promotions: 0.95 },
+        }],
+      };
+      const untrusted = {
+        officers: [
+          {
+            name: "Spock",
+            owned: true,
+            level: 99,
+            rank: 5,
+            promotions: 8,
+            confidence: { name: 0.2, owned: 0.95, level: 0.99, rank: 0.99, promotions: 0.99 },
+          },
+          {
+            name: "Spock",
+            owned: false,
+            confidence: { name: 0.2, owned: 0.95 },
+          },
+        ],
+      };
+      for (const [label, ordered] of [
+        ["trusted-first", [trusted, untrusted]],
+        ["trusted-last", [untrusted, trusted]],
+      ] as const) {
+        const paths: string[] = [];
+        for (const [index, fixture] of ordered.entries()) {
+          const file = path.join(dir, `${label}-${index}.json`);
+          await fs.writeFile(file, JSON.stringify(fixture), "utf8");
+          paths.push(file);
+        }
+        const extraction = await extractRosterObservations({
+          screenshotPaths: paths,
+          database,
+        });
+        const spock = extraction.observations[0];
+        assert.equal(spock?.owned, true, label);
+        assert.equal(spock?.level, 30, label);
+        assert.equal(spock?.rank, 3, label);
+        assert.equal(spock?.promotions, 2, label);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recovers later complete fields after incomplete and unowned captures", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-dedup-sequence-"));
+    try {
+      const fixtures = [
+        {
+          name: "Spock",
+          owned: true,
+          level: 25,
+          confidence: {
+            name: 0.95,
+            owned: 0.95,
+            level: 0.95,
+            rank: 0,
+            promotions: 0,
+          },
+        },
+        {
+          name: "Spock",
+          owned: false,
+          confidence: { name: 0.95, owned: 0.95 },
+        },
+        {
+          name: "Spock",
+          owned: true,
+          level: 40,
+          rank: 4,
+          promotions: 3,
+          confidence: {
+            name: 0.95,
+            owned: 0.95,
+            level: 0.6,
+            rank: 0.6,
+            promotions: 0.6,
+          },
+        },
+      ];
+      const paths = fixtures.map((officer, index) => {
+        const file = path.join(dir, `capture-${index}.json`);
+        return fs.writeFile(file, JSON.stringify({ officers: [officer] }), "utf8")
+          .then(() => file);
+      });
+      const extraction = await extractRosterObservations({
+        screenshotPaths: await Promise.all(paths),
+        database,
+      });
+      const spock = extraction.observations[0];
+      assert.equal(spock?.owned, true);
+      assert.equal(spock?.level, 40);
+      assert.equal(spock?.rank, 4);
+      assert.equal(spock?.promotions, 3);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("preserves extractor confidence for parsed text observations", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-confidence-"));
@@ -268,7 +519,8 @@ describe("crew OCR extraction", () => {
       const fixture = path.join(dir, "capture.txt");
       await fs.writeFile(
         fixture,
-        "TOS Spock locked\nTotal power 1000\nSNW Spock locked\n",
+        "TOS Spock locked\nTotal power 1000\nSNW Spock locked\n" +
+          "Unknown Admiral | Level 30\n",
         "utf8",
       );
 
@@ -280,7 +532,52 @@ describe("crew OCR extraction", () => {
         extraction.observations.map((item) => item.id),
         ["snw-spock", "tos-spock"],
       );
-      assert.deepEqual(extraction.unmatchedNames, ["Total power 1000"]);
+      assert.deepEqual(extraction.unmatchedNames, ["Unknown Admiral"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("recognizes short uppercase officer lines as cards instead of headings", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-uppercase-"));
+    try {
+      const fixture = path.join(dir, "capture.txt");
+      await fs.writeFile(fixture, "SPOCK\nKIRK LOCKED\n", "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      assert.deepEqual(
+        extraction.observations.map((item) => [item.id, item.owned]),
+        [
+          ["kirk", false],
+          ["spock", true],
+        ],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not append unknown-name stat lines to the prior officer card", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-grouping-"));
+    try {
+      const fixture = path.join(dir, "capture.txt");
+      await fs.writeFile(
+        fixture,
+        "Spock\nLevel 30\nUnknown Admiral Level 40\nRank 3\n",
+        "utf8",
+      );
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      const spock = extraction.observations.find((item) => item.id === "spock");
+      assert.equal(spock?.level, 30);
+      assert.equal(spock?.rank, undefined);
+      assert.deepEqual(extraction.unmatchedNames, ["Unknown Admiral"]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -319,6 +616,46 @@ describe("crew OCR extraction", () => {
       merged.officers[0]?.owned ? merged.officers[0].promotions : undefined,
       2,
     );
+  });
+
+  it("preserves existing promotions in overwrite mode when the reading is untrusted", () => {
+    const before: Roster = {
+      account: "main",
+      last_updated: "2026-01-01T00:00:00Z",
+      officers: [{
+        id: "spock",
+        owned: true,
+        level: 25,
+        rank: 2,
+        promotions: 7,
+      }],
+    };
+    const baseConfidence = {
+      name: 0.95,
+      owned: 0.95,
+      level: 0.95,
+      rank: 0.95,
+      promotions: 0.2,
+    };
+    for (const promotions of [undefined, 1]) {
+      const merged = mergeRosterWithOcr({
+        before,
+        observations: [{
+          id: "spock",
+          name: "Spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          ...(promotions !== undefined ? { promotions } : {}),
+          confidence: baseConfidence,
+          captureRef: "capture.json",
+        }],
+        mode: "overwrite",
+        now: new Date("2026-12-06T20:00:00Z"),
+      });
+      const spock = merged.officers[0];
+      assert.equal(spock?.owned ? spock.promotions : undefined, 7);
+    }
   });
 
   it("refuses overwrite when no observation is trusted even if entries can be preserved", () => {

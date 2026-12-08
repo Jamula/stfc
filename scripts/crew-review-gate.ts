@@ -427,6 +427,14 @@ export function inspectLocalV15Acceptance(root: string = process.cwd()): LocalAc
   if (existsSync(workflowPath)) {
     workflowText = readFileSync(workflowPath, "utf8");
   }
+  const rosterSyncPrPath = path.join(root, "src", "crew", "rosterSync.ts");
+  const rosterSyncSkillPath = path.join(root, "src", "skills", "rosterSync.ts");
+  const rosterSyncPrText = existsSync(rosterSyncPrPath)
+    ? readFileSync(rosterSyncPrPath, "utf8")
+    : "";
+  const rosterSyncSkillText = existsSync(rosterSyncSkillPath)
+    ? readFileSync(rosterSyncSkillPath, "utf8")
+    : "";
 
   const evidence: LocalAcceptanceEvidence = {
     pocEvidenceAvailable: false,
@@ -455,11 +463,15 @@ export function inspectLocalV15Acceptance(root: string = process.cwd()): LocalAc
       existsSync(path.join(root, "src", "crew", "ocr.ts")) &&
       existsSync(path.join(root, "tests", "crew", "ocr.test.ts")),
     hasR2AccessImplementation:
-      existsSync(path.join(root, "src", "crew", "r2.ts")) &&
-      existsSync(path.join(root, "tests", "crew", "r2.test.ts")),
+      existsSync(path.join(root, "src", "crew", "r2Capture.ts")) &&
+      existsSync(path.join(root, "tests", "crew", "r2ImageInput.test.ts")),
     hasRosterSyncWorkflow: existsSync(workflowPath),
     hasPrAutomation:
-      workflowText.includes("gh pr create") &&
+      workflowText.includes("--open-pr") &&
+      rosterSyncPrText.includes('command: "gh"') &&
+      rosterSyncPrText.includes('"create"') &&
+      rosterSyncSkillText.includes("openRosterSyncDraftPr") &&
+      existsSync(path.join(root, "tests", "skills", "rosterSync.test.ts")) &&
       existsSync(path.join(root, "tests", "workflows", "roster-sync-workflow.test.ts")),
     hasReviewGate:
       typeof packageJson.scripts?.["crew:v15-review-gate"] === "string" &&

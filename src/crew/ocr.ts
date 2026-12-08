@@ -12,6 +12,7 @@ export const OCR_MAX_SCREENSHOT_BYTES = 20 * 1024 * 1024;
 
 export const OcrFieldConfidenceSchema = z.object({
   name: z.number().min(0).max(1),
+  owned: z.number().min(0).max(1).optional(),
   level: z.number().min(0).max(1),
   rank: z.number().min(0).max(1),
   promotions: z.number().min(0).max(1),
@@ -42,6 +43,7 @@ export const OcrCaptureTextSchema = z.object({
   confidence: z
     .object({
       name: z.number().min(0).max(1).optional(),
+      owned: z.number().min(0).max(1).optional(),
       level: z.number().min(0).max(1).optional(),
       rank: z.number().min(0).max(1).optional(),
       promotions: z.number().min(0).max(1).optional(),
@@ -62,6 +64,7 @@ export const OcrCaptureObservationSchema = z.object({
       confidence: z
         .object({
           name: z.number().min(0).max(1).optional(),
+          owned: z.number().min(0).max(1).optional(),
           level: z.number().min(0).max(1).optional(),
           rank: z.number().min(0).max(1).optional(),
           promotions: z.number().min(0).max(1).optional(),
@@ -95,7 +98,7 @@ export interface LowConfidenceOcrField {
   captureRef: string;
   officerName: string;
   officerId?: string;
-  field: "name" | "level" | "rank" | "promotions";
+  field: "name" | "owned" | "level" | "rank" | "promotions";
   confidence: number;
 }
 
@@ -258,7 +261,22 @@ function confidenceFromTsvWords(
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, ""),
   }));
+  const isCombinedFieldToken = (text: string): boolean =>
+    /^(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)[\s:=-]*\d+$/i.test(text);
   for (let index = 0; index < normalizedWords.length; index++) {
+    const combined = normalizedWords[index]!.text.match(
+      /^(level|lv\.?|lvl|rank|pips?|promotions?|tiers?)[\s:=-]*(\d+)$/i,
+    );
+    if (combined) {
+      const label = combined[1]!
+        .toLowerCase()
+        .replace(/\.$/, "");
+      const field = labels.get(label);
+      if (field) {
+        confidence[field] = normalizedWords[index]!.confidence / 100;
+        continue;
+      }
+    }
     const field = labels.get(normalizedWords[index]!.normalized);
     if (!field) continue;
     const value = normalizedWords.slice(index + 1, index + 3)
@@ -272,11 +290,18 @@ function confidenceFromTsvWords(
       .filter((word) =>
         word.normalized.length > 0 &&
         !statisticLabels.has(word.normalized) &&
+        !isCombinedFieldToken(word.text) &&
         !/^\d+$/.test(word.normalized) &&
-        !["unowned", "owned", "locked", "missing"].includes(word.normalized),
+        !["unowned", "not", "owned", "locked", "missing"].includes(word.normalized),
       )
       .map((word) => word.confidence),
   );
+  const ownershipWords = normalizedWords.filter((word) =>
+    ["unowned", "owned", "locked", "missing"].includes(word.normalized),
+  );
+  if (ownershipWords.length > 0) {
+    confidence.owned = scored(ownershipWords.map((word) => word.confidence));
+  }
   return confidence;
 }
 
@@ -365,6 +390,25 @@ function parseOwned(text: string): boolean {
   return !/\b(?:unowned|not owned|locked|missing)\b/i.test(text);
 }
 
+function ownershipConfidence(
+  observation: OcrOfficerObservation,
+): number {
+  return observation.confidence.owned ?? observation.confidence.name;
+}
+
+function isOrdinaryUiText(text: string): boolean {
+  return /\d/.test(text) &&
+    !/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?|unowned|not owned|locked|missing)\b/i.test(text);
+}
+
+function isFieldOrStatusContinuation(text: string): boolean {
+  const withoutRecognizedTokens = text
+    .replace(/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)\s*[:=-]?\s*\d{1,3}\b/gi, "")
+    .replace(/\b(?:unowned|not owned|locked|missing)\b/gi, "")
+    .replace(/[\s|,:=-]/g, "");
+  return withoutRecognizedTokens.length === 0;
+}
+
 function textObservationNameCandidates(
   text: string,
 ): string[] {
@@ -398,8 +442,6 @@ function parseTextObservation(
     .replace(/^[\s*•\-|]+/, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (!cleaned || /^[A-Z\s:_-]+$/.test(cleaned) && cleaned.length < 12) return {};
-
   const level = parseInteger(cleaned, /\b(?:level|lv\.?|lvl)\s*[:=-]?\s*(\d{1,3})\b/i);
   const rank = parseInteger(cleaned, /\b(?:rank|pips?)\s*[:=-]?\s*(\d)\b/i);
   const promotionValue = parseInteger(
@@ -421,6 +463,8 @@ function parseTextObservation(
     }
   }
   if (!officer) {
+    if (/^[A-Z\s:_-]+$/.test(cleaned) && cleaned.length < 12) return {};
+    if (isOrdinaryUiText(cleaned)) return {};
     return { unmatchedName: candidates[0] || cleaned };
   }
 
@@ -444,6 +488,9 @@ function parseTextObservation(
 
   const confidence: OcrFieldConfidence = {
     name: suppliedConfidence?.name ?? 0,
+    ...(suppliedConfidence?.owned !== undefined
+      ? { owned: suppliedConfidence.owned }
+      : {}),
     level: suppliedConfidence?.level ?? 0,
     rank: suppliedConfidence?.rank ?? 0,
     promotions: suppliedConfidence?.promotions ?? 0,
@@ -457,7 +504,13 @@ function parseTextObservation(
         rank: undefined,
         promotions: undefined,
         fieldCaptureRefs: { name: captureRef, owned: captureRef },
-        confidence: { name: confidence.name, level: 0, rank: 0, promotions: 0 },
+        confidence: {
+          name: confidence.name,
+          ...(confidence.owned !== undefined ? { owned: confidence.owned } : {}),
+          level: 0,
+          rank: 0,
+          promotions: 0,
+        },
       }),
     };
   }
@@ -496,13 +549,14 @@ function parseTextObservations(
       (candidate) => candidate.length > 0 && findOfficer(candidate, lookup) !== undefined,
     );
     const isOfficerContinuation =
-      /\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)\b/i.test(line) ||
-      /\b(?:unowned|not owned|locked|missing)\b/i.test(line);
+      isFieldOrStatusContinuation(line);
     if (startsOfficer) {
       if (current.length > 0) groups.push(current);
       current = [{ text: line, confidence: sourceLine.confidence }];
-    } else if (current.length > 0 && isOfficerContinuation) {
-      current.push({ text: line, confidence: sourceLine.confidence });
+    } else if (isOfficerContinuation) {
+      if (current.length > 0) {
+        current.push({ text: line, confidence: sourceLine.confidence });
+      }
     } else {
       if (current.length > 0) groups.push(current);
       current = [];
@@ -515,7 +569,7 @@ function parseTextObservations(
   const unmatchedNames: string[] = [];
   for (const group of groups) {
     const confidence: Partial<OcrFieldConfidence> = {};
-    for (const field of ["name", "level", "rank", "promotions"] as const) {
+    for (const field of ["name", "owned", "level", "rank", "promotions"] as const) {
       const values = group
         .map((line) => line.confidence[field])
         .filter((value): value is number => value !== undefined);
@@ -570,6 +624,9 @@ function parseJsonObservation(
         owned: false,
         confidence: {
           name: item.confidence?.name ?? 0,
+          ...(item.confidence?.owned !== undefined
+            ? { owned: item.confidence.owned }
+            : {}),
           level: 0,
           rank: 0,
           promotions: 0,
@@ -590,6 +647,9 @@ function parseJsonObservation(
       promotions: item.promotions,
       confidence: {
         name: item.confidence?.name ?? 0,
+        ...(item.confidence?.owned !== undefined
+          ? { owned: item.confidence.owned }
+          : {}),
         level: item.confidence?.level ?? 0,
         rank: item.confidence?.rank ?? 0,
         promotions: item.confidence?.promotions ?? 0,
@@ -690,10 +750,12 @@ export async function extractRosterObservations(args: {
       ],
     }));
   for (const observation of deduplicated) {
-    for (const field of ["name", "level", "rank", "promotions"] as const) {
+    for (const field of ["name", "owned", "level", "rank", "promotions"] as const) {
       const confidence = observation.confidence[field];
+      if (confidence === undefined) continue;
       const fieldWasObserved =
         field === "name" ||
+        field === "owned" ||
         observation.owned && observation[field] !== undefined;
       if (fieldWasObserved && confidence < OCR_FIELD_CONFIDENCE_FLOOR) {
         lowConfidenceFields.push({
@@ -720,96 +782,116 @@ export async function extractRosterObservations(args: {
 function deduplicateObservations(
   observations: OcrOfficerObservation[],
 ): OcrOfficerObservation[] {
-  const byId = new Map<string, OcrOfficerObservation>();
+  const byId = new Map<string, OcrOfficerObservation[]>();
   for (const observation of observations) {
-    const existing = byId.get(observation.id);
-    if (!existing) {
-      byId.set(observation.id, observation);
-      continue;
+    const values = byId.get(observation.id) ?? [];
+    values.push(observation);
+    byId.set(observation.id, values);
+  }
+
+  const selectNewestHighest = (
+    values: OcrOfficerObservation[],
+    score: (observation: OcrOfficerObservation) => number,
+  ): OcrOfficerObservation | undefined => {
+    let selected: OcrOfficerObservation | undefined;
+    let selectedScore = Number.NEGATIVE_INFINITY;
+    for (const value of values) {
+      const candidateScore = score(value);
+      if (candidateScore >= selectedScore) {
+        selected = value;
+        selectedScore = candidateScore;
+      }
     }
+    return selected;
+  };
+
+  const mergedObservations: OcrOfficerObservation[] = [];
+  for (const values of byId.values()) {
+    const identity = selectNewestHighest(values, (value) => value.confidence.name);
+    if (!identity) continue;
+    const trustedIdentities = values.filter(
+      (value) => value.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR,
+    );
+    const hasTrustedIdentity = trustedIdentities.length > 0;
+    const eligibleIdentities = hasTrustedIdentity
+      ? trustedIdentities
+      : [identity];
+    const ownership = selectNewestHighest(
+      eligibleIdentities.filter(
+        (value) =>
+          !hasTrustedIdentity ||
+          ownershipConfidence(value) >= OCR_FIELD_CONFIDENCE_FLOOR,
+      ),
+      ownershipConfidence,
+    );
     const merged: OcrOfficerObservation = {
-      ...existing,
-      ...(existing.fieldCaptureRefs
-        ? { fieldCaptureRefs: { ...existing.fieldCaptureRefs } }
+      ...identity,
+      confidence: { ...identity.confidence },
+      fieldCaptureRefs: identity.fieldCaptureRefs
+        ? { ...identity.fieldCaptureRefs }
+        : undefined,
+    };
+    merged.owned = ownership?.owned ?? identity.owned;
+    const retainedOwnershipConfidence =
+      ownership?.confidence.owned ?? identity.confidence.owned;
+    if (retainedOwnershipConfidence !== undefined) {
+      merged.confidence.owned = retainedOwnershipConfidence;
+    } else {
+      delete merged.confidence.owned;
+    }
+    merged.fieldCaptureRefs = {
+      ...merged.fieldCaptureRefs,
+      name: identity.fieldCaptureRefs?.name ?? identity.captureRef,
+      ...(ownership
+        ? {
+            owned: ownership.fieldCaptureRefs?.owned ?? ownership.captureRef,
+          }
         : {}),
     };
-    // Captures arrive oldest-to-newest, so the later observation wins ties.
-    if (observation.confidence.name >= existing.confidence.name) {
-      merged.name = observation.name;
-      merged.captureRef = observation.captureRef;
-      merged.fieldCaptureRefs = {
-        ...merged.fieldCaptureRefs,
-        name: observation.fieldCaptureRefs?.name ?? observation.captureRef,
-        owned: observation.fieldCaptureRefs?.owned ?? observation.captureRef,
-      };
-      merged.confidence = {
-        ...merged.confidence,
-        name: observation.confidence.name,
-      };
-      if (observation.owned) {
-        merged.owned = true;
-      } else {
-        merged.owned = false;
-        delete merged.level;
-        delete merged.rank;
-        delete merged.promotions;
-      }
-    }
+
+    delete merged.level;
+    delete merged.rank;
+    delete merged.promotions;
+    delete merged.fieldCaptureRefs?.level;
+    delete merged.fieldCaptureRefs?.rank;
+    delete merged.fieldCaptureRefs?.promotions;
+    const lastTrustedUnownedIndex = values.reduce(
+      (latest, value, index) =>
+        value.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR &&
+        ownershipConfidence(value) >= OCR_FIELD_CONFIDENCE_FLOOR &&
+        !value.owned
+          ? index
+          : latest,
+      -1,
+    );
     for (const field of ["level", "rank", "promotions"] as const) {
-      const candidateConfidence = observation.confidence[field];
-      const existingConfidence = existing.confidence[field];
-      if (
-        observation.owned &&
-        merged.owned &&
-        candidateConfidence >= existingConfidence
-      ) {
-        if (field === "level" && observation.level !== undefined) {
-          merged.level = observation.level;
-          merged.captureRef = observation.captureRef;
-          merged.fieldCaptureRefs = {
-            ...merged.fieldCaptureRefs,
-            level: observation.fieldCaptureRefs?.level ?? observation.captureRef,
-          };
-        }
-        if (field === "rank" && observation.rank !== undefined) {
-          merged.rank = observation.rank;
-          merged.captureRef = observation.captureRef;
-          merged.fieldCaptureRefs = {
-            ...merged.fieldCaptureRefs,
-            rank: observation.fieldCaptureRefs?.rank ?? observation.captureRef,
-          };
-        }
-        if (field === "promotions" && observation.promotions !== undefined) {
-          merged.promotions = observation.promotions;
-          merged.captureRef = observation.captureRef;
-          merged.fieldCaptureRefs = {
-            ...merged.fieldCaptureRefs,
-            promotions: observation.fieldCaptureRefs?.promotions ?? observation.captureRef,
-          };
-        }
-        if (observation[field] !== undefined) {
-          merged.confidence = { ...merged.confidence, [field]: candidateConfidence };
-        }
+      const candidates = eligibleIdentities.filter((value) =>
+        values.indexOf(value) > lastTrustedUnownedIndex &&
+        value.owned &&
+        (
+          !hasTrustedIdentity ||
+          ownershipConfidence(value) >= OCR_FIELD_CONFIDENCE_FLOOR
+        ) &&
+        value[field] !== undefined,
+      );
+      const selected = selectNewestHighest(
+        candidates,
+        (value) => value.confidence[field],
+      );
+      if (!selected || !ownership?.owned) {
+        merged.confidence[field] = 0;
+        continue;
       }
+      if (field === "level") merged.level = selected.level;
+      if (field === "rank") merged.rank = selected.rank;
+      if (field === "promotions") merged.promotions = selected.promotions;
+      merged.confidence[field] = selected.confidence[field];
+      merged.fieldCaptureRefs![field] =
+        selected.fieldCaptureRefs?.[field] ?? selected.captureRef;
     }
-    if (
-      observation.owned === false &&
-      existing.owned === true &&
-      observation.confidence.name >= existing.confidence.name
-    ) {
-      merged.owned = false;
-      delete merged.level;
-      delete merged.rank;
-      delete merged.promotions;
-      if (merged.fieldCaptureRefs) {
-        delete merged.fieldCaptureRefs.level;
-        delete merged.fieldCaptureRefs.rank;
-        delete merged.fieldCaptureRefs.promotions;
-      }
-    }
-    byId.set(observation.id, merged);
+    mergedObservations.push(merged);
   }
-  return [...byId.values()].sort((a, b) => a.id.localeCompare(b.id));
+  return mergedObservations.sort((a, b) => a.id.localeCompare(b.id));
 }
 
 export type OcrMergeMode = "diff" | "overwrite";
@@ -836,6 +918,7 @@ export function mergeRosterWithOcr(args: {
     const officersById = new Map<string, RosterEntry>();
     const trust = (observation: OcrOfficerObservation): boolean =>
       observation.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR &&
+      ownershipConfidence(observation) >= OCR_FIELD_CONFIDENCE_FLOOR &&
       (!observation.owned ||
         observation.level !== undefined &&
         observation.rank !== undefined &&
@@ -865,6 +948,7 @@ export function mergeRosterWithOcr(args: {
         continue;
       }
       if (!observation.owned) continue;
+      const existing = existingById.get(observation.id);
       officersById.set(observation.id, {
         id: observation.id,
         owned: true,
@@ -874,7 +958,9 @@ export function mergeRosterWithOcr(args: {
           observation.promotions !== undefined &&
           observation.confidence.promotions >= OCR_FIELD_CONFIDENCE_FLOOR
             ? observation.promotions
-            : observation.rank! - 1,
+            : existing?.owned
+              ? existing.promotions
+              : observation.rank! - 1,
       });
     }
     const officers = [...officersById.values()]
@@ -899,6 +985,7 @@ export function mergeRosterWithOcr(args: {
   let appliedObservationCount = 0;
   for (const observation of args.observations) {
     if (observation.confidence.name < OCR_FIELD_CONFIDENCE_FLOOR) continue;
+    if (ownershipConfidence(observation) < OCR_FIELD_CONFIDENCE_FLOOR) continue;
     if (
       observation.owned &&
       (

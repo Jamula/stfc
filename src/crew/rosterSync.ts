@@ -128,7 +128,7 @@ export function renderRosterSyncPrBody(args: {
     captureRef: string;
     officerName: string;
     officerId?: string;
-    field: "name" | "level" | "rank" | "promotions";
+    field: "name" | "owned" | "level" | "rank" | "promotions";
     confidence: number;
   }>;
   incompleteOfficerCards?: Array<{

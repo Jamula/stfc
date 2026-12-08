@@ -42,6 +42,7 @@ export interface RosterSyncOptions {
   metadataDir?: string;
   captureBatch?: string;
   captureClassification?: "roster";
+  captureSelectionApproved?: boolean;
   screenshotsDir?: string;
   now?: () => Date;
   writer?: Writer;
@@ -67,7 +68,11 @@ function parseFlags(args: string[]): ParsedFlags {
       const eq = key.indexOf("=");
       const name = key.slice(0, eq);
       const rawValue = key.slice(eq + 1);
-      if (name === "dry-run" || name === "open-pr") {
+      if (
+        name === "dry-run" ||
+        name === "open-pr" ||
+        name === "capture-selection-approved"
+      ) {
         if (rawValue !== "true" && rawValue !== "false") {
           throw new RosterSyncError(`Expected --${name}=true or --${name}=false.`);
         }
@@ -77,7 +82,11 @@ function parseFlags(args: string[]): ParsedFlags {
       }
       continue;
     }
-    if (key === "dry-run" || key === "open-pr") {
+    if (
+      key === "dry-run" ||
+      key === "open-pr" ||
+      key === "capture-selection-approved"
+    ) {
       const next = args[i + 1];
       if (next === "true" || next === "false") {
         bools[key] = next === "true";
@@ -130,6 +139,74 @@ function captureExtension(capture: R2CaptureMetadata): string {
   return ".png";
 }
 
+function normalizeCanonicalPath(targetPath: string): string {
+  const resolved = path.normalize(path.resolve(targetPath));
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+async function canonicalizeExistingPrefix(targetPath: string): Promise<string> {
+  const resolved = path.resolve(targetPath);
+  const suffix: string[] = [];
+  let cursor = resolved;
+
+  while (true) {
+    try {
+      return normalizeCanonicalPath(
+        path.join(await fs.realpath(cursor), ...suffix.reverse()),
+      );
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") throw err;
+      const parent = path.dirname(cursor);
+      if (parent === cursor) throw err;
+      suffix.push(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+}
+
+async function assertSafeExportPath(
+  exportPath: string,
+  rosterPath: string,
+): Promise<void> {
+  const exportResolved = path.resolve(exportPath);
+  let exportStat;
+  try {
+    exportStat = await fs.lstat(exportResolved);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  if (exportStat?.isSymbolicLink()) {
+    throw new RosterSyncError("--out must not be a symbolic link.");
+  }
+
+  let cursor = path.dirname(exportResolved);
+  const root = path.parse(cursor).root;
+  while (true) {
+    let stat;
+    try {
+      stat = await fs.lstat(cursor);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+    if (stat?.isSymbolicLink()) {
+      throw new RosterSyncError("--out must not use a symbolic-link parent.");
+    }
+    if (cursor === root) break;
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+
+  const [canonicalExport, canonicalRoster] = await Promise.all([
+    canonicalizeExistingPrefix(exportResolved),
+    canonicalizeExistingPrefix(rosterPath),
+  ]);
+  if (canonicalExport === canonicalRoster) {
+    throw new RosterSyncError("--out must not overwrite the generated roster YAML.");
+  }
+}
+
 export async function rosterSync(
   opts: RosterSyncOptions = {},
 ): Promise<{ result: unknown; exitCode: number }> {
@@ -163,6 +240,11 @@ export async function rosterSync(
       ?? opts.captureBatch;
     const captureClassification = parsed.values["capture-classification"]?.trim()
       ?? opts.captureClassification;
+    const captureSelectionApproved =
+      parsed.bools["capture-selection-approved"] ??
+      opts.captureSelectionApproved ??
+      false;
+    const exportOutFile = parsed.values.out?.trim();
 
     if (!screenshots && !metadataDir) {
       writer.error("roster-sync requires --screenshots <path> or --metadata-dir <path>");
@@ -180,6 +262,15 @@ export async function rosterSync(
     }
 
     const rosterPath = path.join(rosterDir, `${account}.yaml`);
+    if (exportOutFile) {
+      try {
+        await assertSafeExportPath(exportOutFile, rosterPath);
+      } catch (err) {
+        if (!(err instanceof RosterSyncError)) throw err;
+        writer.error(err.message);
+        return { result: { error: "invalid-export-output" }, exitCode: 2 };
+      }
+    }
     if (openPr && !dryRun) {
       await prepareRosterSyncBaseCheckout({
         account,
@@ -228,6 +319,7 @@ export async function rosterSync(
           account,
           classification: "roster",
           batch: captureBatch!,
+          producerSelectionApproved: captureSelectionApproved,
         });
         if (captures.length === 0) {
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
@@ -279,6 +371,17 @@ export async function rosterSync(
       database,
       now: now(),
     });
+    if (exportOutFile) {
+      await fs.mkdir(path.dirname(exportOutFile), { recursive: true });
+      await fs.writeFile(
+        exportOutFile,
+        `${JSON.stringify(spocksExport, null, 2)}\n`,
+        "utf8",
+      );
+      writer.log(
+        `Exported ${spocksExport.officers.length} officer(s) to ${exportOutFile}.`,
+      );
+    }
 
     if (extraction.unmatchedNames.length > 0) {
       writer.log(
@@ -304,6 +407,9 @@ export async function rosterSync(
           diff,
           extraction,
           spocksExport,
+          ...(exportOutFile
+            ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
+            : {}),
           changed: false,
         },
         exitCode: 0,
@@ -390,6 +496,9 @@ export async function rosterSync(
         diff,
         extraction,
         spocksExport,
+        ...(exportOutFile
+          ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
+          : {}),
         changed: true,
         dryRun,
         pr,
