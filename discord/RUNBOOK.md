@@ -502,7 +502,10 @@ rather than guessing whether it exists. Preserved uploads are written to
 `verification: "preserved"`, and `reconciliation: "required"`; they count against
 the existing 20-file/100 MiB daily quota and block later `/game-state` uploads
 until reconciled. The Discord follow-up includes the complete R2 bucket/key
-and cleanup outcome.
+and cleanup outcome. A date-independent
+`data/discord/game-state/_verification-reservations.json` registry prevents
+midnight rollover from bypassing reconciliation and records safe source context
+needed for lineage reconstruction.
 
 **Reconciliation:** Before retrying, inspect the preserved R2 object through
 approved private-storage access and compare a fresh retrieval to its SHA-256.

@@ -1030,6 +1030,25 @@ async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
   return signedR2Request({ ...options, method: "DELETE" });
 }
 
+async function prepareReservationWorktree(
+  runGit: RunGitLike,
+  ref: string,
+): Promise<boolean> {
+  try {
+    await runGit(["rev-parse", "--verify", "HEAD"]);
+  } catch {
+    return false;
+  }
+  await runGit(["reset", "--mixed", "HEAD"]);
+  try {
+    await runGit(["fetch", "--prune", "origin", ref]);
+  } catch {
+    // Preserve the existing remote handling in the caller; fetch failures
+    // must not hide the R2 object or create a duplicate on push retry.
+  }
+  return true;
+}
+
 async function persistPreservedR2Reservation({
   indexPath,
   r2Bucket,
@@ -1073,8 +1092,14 @@ async function persistPreservedR2Reservation({
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
 }): Promise<string> {
-  await runGit(["reset", "--mixed", "HEAD"]);
-  await runGit(["fetch", "--prune", "origin", ref]);
+  const hasHead = await prepareReservationWorktree(runGit, ref);
+  if (hasHead && runGit === defaultRunGit) {
+    await reconcileAutomationStateImpl({
+      stateDir: process.cwd(),
+      ref,
+      relativePaths: [indexPath, GAME_STATE_RESERVATIONS_PATH],
+    });
+  }
 
   const existingIndex = await readDailyIndex(indexPath, readFileImpl);
   const indexEntry: DailyIndexEntry = {
@@ -1096,7 +1121,12 @@ async function persistPreservedR2Reservation({
     channel_id: channelId ?? null,
     discord_message_id: discordMessageId ?? null,
   };
-  const reservationIndex = appendDailyIndexEntry(existingIndex, indexEntry);
+  const filteredIndex = {
+    files: existingIndex.files.filter(
+      (file) => file.filename !== indexEntry.filename,
+    ),
+  };
+  const reservationIndex = appendDailyIndexEntry(filteredIndex, indexEntry);
   await writeDailyJsonAtomic(indexPath, reservationIndex, writeFileImpl, renameImpl);
 
   const reservations = await readPreservedReservations(readFileImpl);
@@ -1160,28 +1190,25 @@ async function persistPreservedR2Reservation({
     if (publicationConfirmed) {
       return (await runGit(["rev-parse", "HEAD"])).trim();
     }
-    if (!publicationConfirmed) {
-      const message = pushError instanceof Error ? pushError.message : String(pushError);
-      if (/non-fast-forward|fetch first|rejected/i.test(message)) {
-        await reconcileAutomationStateImpl({
-          stateDir: process.cwd(),
-          ref,
-          relativePaths: [indexPath, GAME_STATE_RESERVATIONS_PATH],
-        });
-        await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
-        return (await runGit(["rev-parse", "HEAD"])).trim();
-      } else {
-        throw new R2VerificationFailureError(
-          `R2 reconciliation reservation publication failed; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}; push error: ${message}`,
-          {
-            preserveObject: true,
-            recoveryLocation: `${r2Bucket}/${r2Key}`,
-            cleanupOutcome: "not attempted",
-            cause: pushError,
-          },
-        );
-      }
+    const message = pushError instanceof Error ? pushError.message : String(pushError);
+    if (/non-fast-forward|fetch first|rejected/i.test(message)) {
+      await reconcileAutomationStateImpl({
+        stateDir: process.cwd(),
+        ref,
+        relativePaths: [indexPath, GAME_STATE_RESERVATIONS_PATH],
+      });
+      await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+      return (await runGit(["rev-parse", "HEAD"])).trim();
     }
+    throw new R2VerificationFailureError(
+      `R2 reconciliation reservation publication failed; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}; push error: ${message}`,
+      {
+        preserveObject: true,
+        recoveryLocation: `${r2Bucket}/${r2Key}`,
+        cleanupOutcome: "not attempted",
+        cause: pushError,
+      },
+    );
   }
   throw new R2VerificationFailureError(
     `R2 reconciliation reservation publication could not be confirmed; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}`,
@@ -1230,8 +1257,7 @@ async function persistPreUploadReservation({
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
 }): Promise<string> {
-  await runGit(["reset", "--mixed", "HEAD"]);
-  await runGit(["fetch", "--prune", "origin", ref]);
+  await prepareReservationWorktree(runGit, ref);
 
   const existing = await readPreservedReservations(readFileImpl);
   const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
@@ -1307,9 +1333,81 @@ async function clearPreUploadReservation({
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
 }): Promise<string> {
-  await runGit(["reset", "--mixed", "HEAD"]);
+  await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
   const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
+  const matchingReservation = existing.find((entry) => entry.r2_key === r2Key);
+  if (matchingReservation?.verification === "preserved") {
+    const date = r2Key.split("/")[0] || "unknown";
+    const indexPath = `${GAME_STATE_BASE_DIR}/${date}/_index.json`;
+    try {
+      const existingIndex = await readDailyIndex(indexPath, readFileImpl);
+      const filename =
+        typeof matchingReservation.filename === "string"
+          ? matchingReservation.filename
+          : r2Key.split("/").at(-1) || "upload.bin";
+      const converted = existingIndex.files.filter(
+        (entry) => entry.filename !== filename,
+      );
+      converted.push({
+        filename,
+        size_bytes: typeof matchingReservation.size_bytes === "number"
+          ? matchingReservation.size_bytes
+          : 0,
+        captured_at: typeof matchingReservation.captured_at === "string"
+          ? matchingReservation.captured_at
+          : "unknown",
+        uploader: typeof matchingReservation.uploader === "string"
+          ? matchingReservation.uploader
+          : "unknown",
+        note: typeof matchingReservation.note === "string"
+          ? matchingReservation.note
+          : "no note",
+        status: "verification-preserved",
+        r2_key: r2Key,
+        r2_bucket: typeof matchingReservation.r2_bucket === "string"
+          ? matchingReservation.r2_bucket
+          : "stfc-game-state",
+        sha256: typeof matchingReservation.sha256 === "string"
+          ? matchingReservation.sha256
+          : "",
+        verification: "retrieved-byte-match",
+        reconciliation: "satisfied",
+      });
+      await writeDailyJsonAtomic(
+        indexPath,
+        { files: converted },
+        writeFileImpl,
+        renameImpl,
+      );
+      await runGit(["add", "--", indexPath]);
+    } catch (error: unknown) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  } else {
+    const date = r2Key.split("/")[0] || "unknown";
+    const indexPath = `${GAME_STATE_BASE_DIR}/${date}/_index.json`;
+    try {
+      const existingIndex = await readDailyIndex(indexPath, readFileImpl);
+      const filename = r2Key.split("/").at(-1) || "upload.bin";
+      const filteredIndex = existingIndex.files.filter(
+        (entry) => entry.filename !== filename,
+      );
+      await writeDailyJsonAtomic(
+        indexPath,
+        { files: filteredIndex },
+        writeFileImpl,
+        renameImpl,
+      );
+      await runGit(["add", "--", indexPath]);
+    } catch (error: unknown) {
+      if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") {
+        throw error;
+      }
+    }
+  }
   await writeDailyJsonAtomic(
     GAME_STATE_RESERVATIONS_PATH,
     { version: 1, reservations: filtered },
