@@ -148,8 +148,12 @@ function messageAttributesReviewer(comment: ReviewComment, reviewer: string): bo
   }
 
   const body = comment.body ?? "";
-  const roleMention = new RegExp(`(^|[^A-Za-z])${reviewer}([^A-Za-z]|$)`, "iu").test(body);
-  return SHARED_REVIEWER_AUTHORS.has(login) && roleMention;
+  if (!SHARED_REVIEWER_AUTHORS.has(login)) return false;
+
+  const mentionedRoles = REQUIRED_V15_REVIEWERS.filter((role) =>
+    new RegExp(`(^|[^A-Za-z])${role}([^A-Za-z]|$)`, "iu").test(body),
+  );
+  return mentionedRoles.length === 1 && mentionedRoles[0] === reviewer;
 }
 
 function reviewerEvent(comment: ReviewComment, reviewer: string): ReviewerEvent | undefined {
@@ -187,12 +191,19 @@ function latestReviewerEvent(
   return [...comments, ...reviews]
     .map((comment) => reviewerEvent(comment, reviewer))
     .filter((event): event is ReviewerEvent => event !== undefined)
-    .sort((left, right) => right.timestamp - left.timestamp)[0];
+    .sort((left, right) => {
+      const timestampDifference = right.timestamp - left.timestamp;
+      if (timestampDifference !== 0) return timestampDifference;
+      if (left.verdict === "CHANGES_REQUESTED" && right.verdict !== "CHANGES_REQUESTED") return -1;
+      if (right.verdict === "CHANGES_REQUESTED" && left.verdict !== "CHANGES_REQUESTED") return 1;
+      return 0;
+    })[0];
 }
 
 export function evaluatePullRequestReviewGate(
   pullRequest: PullRequestReviewGateInput,
   requiredReviewers: readonly string[] = REQUIRED_V15_REVIEWERS,
+  allowPreMerge = false,
 ): PullRequestGateVerdict {
   const reasons: string[] = [];
   if (pullRequest.isDraft) {
@@ -201,6 +212,9 @@ export function evaluatePullRequestReviewGate(
   const mergedAtValid = isValidRfc3339Timestamp(pullRequest.mergedAt);
   const state = pullRequest.state.toUpperCase();
   if (state === "OPEN") {
+    if (!allowPreMerge) {
+      reasons.push("pull request is OPEN; issue #90 acceptance requires MERGED");
+    }
     if (pullRequest.mergedAt !== null && pullRequest.mergedAt !== undefined) {
       reasons.push("open pull request has conflicting mergedAt metadata");
     }
@@ -243,9 +257,10 @@ export function evaluatePullRequestReviewGate(
 export function evaluateReviewGate(
   pullRequests: readonly PullRequestReviewGateInput[],
   requiredReviewers: readonly string[] = REQUIRED_V15_REVIEWERS,
+  allowPreMerge = false,
 ): ReviewGateResult {
   const verdicts = pullRequests.map((pullRequest) =>
-    evaluatePullRequestReviewGate(pullRequest, requiredReviewers),
+    evaluatePullRequestReviewGate(pullRequest, requiredReviewers, allowPreMerge),
   );
   return {
     ready: pullRequests.length > 0 && verdicts.every((verdict) => verdict.ready),
@@ -472,10 +487,12 @@ function parseArguments(argv: readonly string[]): {
   repo: string;
   pullRequestNumbers: number[];
   local: boolean;
+  preMerge: boolean;
 } {
   let repo = "Jamula/stfc";
   let pullRequestNumbers: number[] = [];
   let local = false;
+  let preMerge = false;
 
   for (let index = 0; index < argv.length; index++) {
     const argument = argv[index];
@@ -489,6 +506,8 @@ function parseArguments(argv: readonly string[]): {
       pullRequestNumbers = parsePullRequestNumbers(argument.slice("--prs=".length));
     } else if (argument === "--local") {
       local = true;
+    } else if (argument === "--premerge") {
+      preMerge = true;
     } else if (argument === "--help" || argument === "-h") {
       throw new Error("usage");
     } else {
@@ -496,7 +515,7 @@ function parseArguments(argv: readonly string[]): {
     }
   }
 
-  return { repo, pullRequestNumbers, local };
+  return { repo, pullRequestNumbers, local, preMerge };
 }
 
 export function parsePullRequestNumbers(raw: string): number[] {
@@ -512,14 +531,15 @@ export function parsePullRequestNumbers(raw: string): number[] {
 }
 
 function main(): void {
-  let args: { repo: string; pullRequestNumbers: number[]; local: boolean };
+  let args: { repo: string; pullRequestNumbers: number[]; local: boolean; preMerge: boolean };
   try {
     args = parseArguments(process.argv.slice(2));
   } catch (error: unknown) {
     if (error instanceof Error && error.message === "usage") {
       console.log(
         "Usage: node scripts/crew-review-gate.ts --local\n" +
-        "       node scripts/crew-review-gate.ts --repo Jamula/stfc --prs 396,490",
+        "       node scripts/crew-review-gate.ts --repo Jamula/stfc --prs 396,490\n" +
+        "       node scripts/crew-review-gate.ts --repo Jamula/stfc --prs 510 --premerge",
       );
       return;
     }
@@ -544,7 +564,7 @@ function main(): void {
   const pullRequests = args.pullRequestNumbers.map((number) =>
     fetchPullRequestReviewGateInput(args.repo, number),
   );
-  const result = evaluateReviewGate(pullRequests);
+  const result = evaluateReviewGate(pullRequests, REQUIRED_V15_REVIEWERS, args.preMerge);
   console.log(formatReviewGateReport(result));
   if (!result.ready) {
     process.exitCode = 1;

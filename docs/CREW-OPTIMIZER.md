@@ -138,6 +138,15 @@ open PRs remain blocked. This report verifies GitHub-visible state only; it
 does not enable merge, establish live R2 access, or claim that a roster sync
 succeeded.
 
+For a pre-merge independent review, use the explicit opt-in mode:
+
+```bash
+npm run crew:v15-review-gate -- --repo Jamula/stfc --prs <pr-number,...> --premerge
+```
+
+Pre-merge mode allows an approved, non-draft open PR; default issue #90
+acceptance still requires `MERGED`.
+
 The deterministic local acceptance matrix is available with:
 
 ```bash

@@ -50,8 +50,18 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       state: "OPEN",
       mergedAt: null,
-    });
+    }, undefined, true);
     assert.equal(verdict.ready, true);
+  });
+
+  it("requires MERGED for issue 90 acceptance by default", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      state: "OPEN",
+      mergedAt: null,
+    });
+    assert.equal(verdict.ready, false);
+    assert.ok(verdict.reasons.some((reason) => reason.includes("requires MERGED")));
   });
 
   it("rejects inconsistent merged state and mergedAt metadata", () => {
@@ -117,6 +127,19 @@ describe("crew review gate", () => {
     assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
   });
 
+  it("fails closed on equal-timestamp approval and CHANGES_REQUESTED events", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T12:00:00Z" },
+      ],
+      reviews: [
+        { author: { login: "garak" }, state: "CHANGES_REQUESTED", body: "**CHANGES_REQUESTED**\nGarak found a blocker.", submittedAt: "2026-12-06T12:00:00Z" },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+  });
+
   it("requires the approval header to be the first non-empty line", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
@@ -137,6 +160,20 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
     assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Kirk")?.approved, false);
     assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Picard")?.approved, true);
+  });
+
+  it("rejects a shared-author comment that names multiple roles", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: "**APPROVE**\nGarak independently reviewed this PR. Kirk and Picard reviews are still pending.",
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.every((item) => item.approved === false), true);
   });
 
   it("requires exact APPROVE header text", () => {
