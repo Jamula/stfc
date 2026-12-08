@@ -809,6 +809,7 @@ export function scoreScreenshotSample(args: {
   const predictedById = new Map<string, NormalizedOfficerCard>();
   const duplicatePredictions: NormalizedOfficerCard[] = [];
   const unmatchedOfficers: string[] = [];
+  const unmatchedPredictionLabels: string[] = [];
   const seenUnmatched = new Set<string>();
   let lowConfidenceCount = 0;
 
@@ -823,6 +824,7 @@ export function scoreScreenshotSample(args: {
     const normalized = normalizeOfficerCard(record, lookup, true);
     if (!normalized.card) {
       const label = normalized.unmatchedLabel ?? "(unnamed)";
+      unmatchedPredictionLabels.push(label);
       const key = normalizeLookupKey(label) || label.toLowerCase();
       if (!seenUnmatched.has(key)) {
         seenUnmatched.add(key);
@@ -1021,8 +1023,8 @@ export function scoreScreenshotSample(args: {
     });
   }
 
-  // Penalize unmatched officer names so garbage OCR strings hurt accuracy.
-  for (const label of unmatchedOfficers) {
+  // Penalize every unmatched prediction even when its diagnostic label is duplicated.
+  for (const label of unmatchedPredictionLabels) {
     addFieldResult(breakdown, "officerId", false);
     mismatches.push({
       sampleId: args.sample.id,

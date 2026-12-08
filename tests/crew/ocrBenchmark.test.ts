@@ -180,6 +180,25 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "kirk" && c.change === "changed"));
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "byr-chkelrer" && c.change === "removed"));
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "chen" && c.change === "added"));
+
+    const repeatedGarbage = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [
+          ...sample.groundTruth,
+          { name: "GARBAGE OCR", owned: true, level: 1, rank: 1, promotions: 0 },
+          { name: "GARBAGE OCR", owned: true, level: 1, rank: 1, promotions: 0 },
+        ],
+      },
+    });
+    assert.deepEqual(repeatedGarbage.unmatchedOfficers, ["GARBAGE OCR"]);
+    assert.equal(
+      repeatedGarbage.mismatches.filter((mismatch) => mismatch.officerId === "GARBAGE OCR").length,
+      2,
+    );
+    assert.equal(repeatedGarbage.totalFields, 16);
   });
 
   it("rejects unknown ground-truth officer IDs loudly", async () => {
