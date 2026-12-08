@@ -81,7 +81,7 @@ export interface SpocksClubImportResult {
   unmatchedOfficers: string[];
 }
 
-function normalizeLookupKey(raw: string): string {
+export function normalizeLookupKey(raw: string): string {
   return raw
     .normalize("NFKD")
     .replace(/[\u0300-\u036f]/g, "")
@@ -91,18 +91,18 @@ function normalizeLookupKey(raw: string): string {
     .replace(/^-+|-+$/g, "");
 }
 
-function normalizeCompactApostropheKey(raw: string): string {
+export function normalizeCompactApostropheKey(raw: string): string {
   return normalizeLookupKey(raw.replace(/['’`]/g, ""));
 }
 
-function registerLookupKey(map: Map<string, Officer>, key: string, officer: Officer, overwrite: boolean): void {
+export function registerLookupKey(map: Map<string, Officer>, key: string, officer: Officer, overwrite: boolean): void {
   if (!key) return;
   if (overwrite || !map.has(key)) {
     map.set(key, officer);
   }
 }
 
-function buildOfficerLookup(database: OfficerDatabase): Map<string, Officer> {
+export function buildOfficerLookup(database: OfficerDatabase): Map<string, Officer> {
   const map = new Map<string, Officer>();
   for (const officer of database.officers) {
     registerLookupKey(map, officer.id, officer, true);
@@ -140,6 +140,22 @@ function toTrimmedKey(value: string | number | undefined): string | undefined {
   if (value === undefined) return undefined;
   const text = String(value).trim();
   return text.length > 0 ? text : undefined;
+}
+
+export function resolveOfficerFromLookup(
+  lookup: ReadonlyMap<string, Officer>,
+  candidates: readonly (string | undefined)[],
+): Officer | undefined {
+  for (const raw of candidates) {
+    const key = raw?.trim();
+    if (!key) continue;
+    const matched =
+      lookup.get(key) ??
+      lookup.get(normalizeLookupKey(key)) ??
+      lookup.get(normalizeCompactApostropheKey(key));
+    if (matched) return matched;
+  }
+  return undefined;
 }
 
 /**
@@ -189,14 +205,7 @@ export function importSpocksClubRoster(args: {
       }
       continue;
     }
-    let matched: Officer | undefined;
-    for (const key of candidateKeys) {
-      matched =
-        lookup.get(key) ??
-        lookup.get(normalizeLookupKey(key)) ??
-        lookup.get(normalizeCompactApostropheKey(key));
-      if (matched) break;
-    }
+    const matched = resolveOfficerFromLookup(lookup, candidateKeys);
     if (!matched) {
       const label = displayName || candidateKeys[0]!;
       const dedupKey = normalizeLookupKey(label) || label.toLowerCase();

@@ -71,6 +71,7 @@ import "./crew/schemas.test.ts";
 import "./crew/database.test.ts";
 import "./crew/roster.test.ts";
 import "./crew/spocksClub.test.ts";
+import "./crew/ocrBenchmark.test.ts";
 import "./crew/tasks.test.ts";
 import "./crew/realdata.test.ts";
 import "./crew/optimizer.test.ts";
