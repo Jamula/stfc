@@ -51,7 +51,10 @@ export interface HistoricalMigrationExecution {
   threshold_exceeded: boolean;
   rolled_back: boolean;
   repository_applied: boolean;
+  apply_state: "idle" | "applying" | "applied" | "restored";
+  backup_dir: string | undefined;
   attempted_r2_keys: string[];
+  unresolved_r2_keys: string[];
   cleanup_failures: string[];
   plan_sha256: string;
   uploaded_sha256: string;
@@ -713,6 +716,10 @@ export async function executeHistoricalMigrationUpload({
   const uploaded: HistoricalMigrationExecution["uploaded"] = [];
   const attempted_r2_keys: string[] = [];
   const cleanup_failures: string[] = [];
+  const unresolved_r2_keys: string[] = [];
+  const journaledUploadedKeys = new Set<string>();
+  let currentUploadKey: string | undefined;
+  let journalFailureAfterSuccess = false;
   const makeExecution = (): HistoricalMigrationExecution => {
     const execution: HistoricalMigrationExecution = {
       version: 1,
@@ -720,7 +727,10 @@ export async function executeHistoricalMigrationUpload({
       threshold_exceeded: thresholdExceeded,
       rolled_back: false,
       repository_applied: false,
+      apply_state: "idle",
+      backup_dir: undefined,
       attempted_r2_keys: [...attempted_r2_keys],
+      unresolved_r2_keys: [...unresolved_r2_keys],
       cleanup_failures: [...cleanup_failures],
       plan_sha256: hashHistoricalMigrationPlan(plan),
       uploaded_sha256: hashHistoricalMigrationUploads(uploaded),
@@ -739,10 +749,7 @@ export async function executeHistoricalMigrationUpload({
       if (buffer.length !== file.size_bytes || sha256Hex(buffer) !== file.sha256) {
         throw new Error(`historical blob changed during migration: ${file.relative_path}`);
       }
-      attempted_r2_keys.push(file.r2_key);
-      if (onExecutionUpdate) {
-        await onExecutionUpdate(makeExecution());
-      }
+      currentUploadKey = file.r2_key;
       const result = await uploadImpl({
         config,
         key: file.r2_key,
@@ -760,21 +767,37 @@ export async function executeHistoricalMigrationUpload({
         sha256: result.sha256,
         size_bytes: result.size,
       });
+      attempted_r2_keys.push(file.r2_key);
       if (result.sha256 !== file.sha256 || result.size !== file.size_bytes) {
         throw new Error(`R2 upload verification failed: ${file.r2_key}`);
       }
+      journalFailureAfterSuccess = true;
       if (onExecutionUpdate) {
         await onExecutionUpdate(makeExecution());
       }
+      journalFailureAfterSuccess = false;
+      journaledUploadedKeys.add(file.r2_key);
     }
   } catch (error: unknown) {
     const cleanupFailures: string[] = [];
-    const cleanupKeys = new Set([
-      ...uploaded.map((upload) => upload.r2_key),
-      ...(!(error instanceof Error && /rejected existing object/.test(error.message))
-        ? attempted_r2_keys
-        : []),
-    ]);
+    const existingObjectRejection =
+      error instanceof Error && /rejected existing object/.test(error.message);
+    if (journalFailureAfterSuccess && currentUploadKey) {
+      const journalFailure = `post-upload journal write failed for ${currentUploadKey}`;
+      cleanup_failures.push(journalFailure);
+      cleanupFailures.push(journalFailure);
+    }
+    if (
+      currentUploadKey &&
+      !existingObjectRejection &&
+      !journalFailureAfterSuccess &&
+      !unresolved_r2_keys.includes(currentUploadKey)
+    ) {
+      unresolved_r2_keys.push(currentUploadKey);
+    }
+    const cleanupKeys = journalFailureAfterSuccess
+      ? new Set<string>()
+      : new Set([...journaledUploadedKeys]);
     for (const key of cleanupKeys) {
       try {
         await deleteImpl({ config, key, fetchImpl });
@@ -829,6 +852,15 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
   if (!Array.isArray(execution.cleanup_failures)) {
     throw new Error("migration execution cleanup failure list is invalid");
   }
+  if (!Array.isArray(execution.unresolved_r2_keys)) {
+    throw new Error("migration execution unresolved key list is invalid");
+  }
+  if (
+    !["idle", "applying", "applied", "restored"].includes(execution.apply_state) ||
+    (execution.backup_dir !== undefined && typeof execution.backup_dir !== "string")
+  ) {
+    throw new Error("migration execution apply state is invalid");
+  }
   if (execution.execution_sha256 !== hashHistoricalMigrationExecution(execution)) {
     throw new Error("migration execution integrity hash mismatch");
   }
@@ -876,6 +908,7 @@ export async function rollbackHistoricalMigrationUpload({
   deleteImpl?: DeleteImpl;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<void> {
+  return withMigrationLifecycleLock(`execution:${execution.execution_sha256}`, async () => {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
     throw new Error("historical migration rollback is not owner-authorized");
   }
@@ -909,13 +942,20 @@ export async function rollbackHistoricalMigrationUpload({
     }
   }
   if (deleteFailures.length > 0) {
+    execution.cleanup_failures = deleteFailures;
+    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    if (onExecutionUpdate) {
+      await onExecutionUpdate(execution);
+    }
     throw new Error(`R2 rollback delete failures: ${deleteFailures.join("; ")}`);
   }
+  execution.cleanup_failures = [];
   execution.rolled_back = true;
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
   }
+  });
 }
 
 export async function applyHistoricalMigrationRepository({
@@ -931,6 +971,7 @@ export async function applyHistoricalMigrationRepository({
   execution: HistoricalMigrationExecution;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ backupDir: string }> {
+  return withMigrationLifecycleLock(`execution:${execution.execution_sha256}`, async () => {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
     throw new Error("historical migration repository application is not owner-authorized");
   }
@@ -942,7 +983,11 @@ export async function applyHistoricalMigrationRepository({
   if (execution.repository_applied) {
     throw new Error("migration execution has already been applied");
   }
-  if (execution.uploaded.length !== execution.plan.files.length || execution.cleanup_failures.length > 0) {
+  if (
+    execution.uploaded.length !== execution.plan.files.length ||
+    execution.cleanup_failures.length > 0 ||
+    execution.unresolved_r2_keys.length > 0
+  ) {
     throw new Error("cannot apply an incomplete or cleanup-failed migration execution");
   }
   if (execution.plan_sha256 !== hashHistoricalMigrationPlan(plan) ||
@@ -953,9 +998,20 @@ export async function applyHistoricalMigrationRepository({
   for (const file of plan.files) {
     await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
   }
+  execution.apply_state = "applying";
+  execution.backup_dir = undefined;
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  if (onExecutionUpdate) {
+    await onExecutionUpdate(execution);
+  }
   const backupDir = await mkdtemp(
     path.join(tmpdir(), "stfc-game-state-migration-"),
   );
+  execution.backup_dir = backupDir;
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  if (onExecutionUpdate) {
+    await onExecutionUpdate(execution);
+  }
   const existingMetadata: string[] = [];
   const missingMetadata: string[] = [];
   const metadataPaths = new Set<string>();
@@ -1008,6 +1064,7 @@ export async function applyHistoricalMigrationRepository({
       }
     }
     execution.repository_applied = true;
+    execution.apply_state = "applied";
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
@@ -1072,9 +1129,59 @@ export async function applyHistoricalMigrationRepository({
         { cause: error },
       );
     }
+    execution.repository_applied = false;
+    execution.apply_state = "restored";
+    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    if (onExecutionUpdate) {
+      await onExecutionUpdate(execution);
+    }
     throw error;
   }
   return { backupDir };
+  });
+}
+
+const migrationLifecycleLocks = new Map<string, Promise<void>>();
+
+async function withMigrationLifecycleLock<T>(
+  key: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const previous = migrationLifecycleLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  migrationLifecycleLocks.set(key, gate);
+  await previous;
+  try {
+    return await operation();
+  } finally {
+    release();
+    if (migrationLifecycleLocks.get(key) === gate) {
+      migrationLifecycleLocks.delete(key);
+    }
+  }
+}
+
+async function withExecutionFileLock<T>(
+  executionPath: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const lockPath = `${executionPath}.lock`;
+  let lockHandle: Awaited<ReturnType<typeof open>>;
+  try {
+    lockHandle = await open(lockPath, "wx", 0o600);
+  } catch (error: unknown) {
+    if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
+      throw new Error(`migration lifecycle operation already in progress: ${executionPath}`);
+    }
+    throw error;
+  }
+  try {
+    return await operation();
+  } finally {
+    await lockHandle.close();
+    await rm(lockPath, { force: true });
+  }
 }
 
 function pathsOverlap(left: string, right: string): boolean {
@@ -1265,7 +1372,10 @@ export async function runHistoricalMigrationCli({
       threshold_exceeded: args.thresholdExceeded,
       rolled_back: false,
       repository_applied: false,
+      apply_state: "idle",
+      backup_dir: undefined,
       attempted_r2_keys: [],
+      unresolved_r2_keys: [],
       cleanup_failures: [],
       plan_sha256: hashHistoricalMigrationPlan(plan),
       uploaded_sha256: hashHistoricalMigrationUploads([]),
@@ -1310,20 +1420,26 @@ export async function runHistoricalMigrationCli({
       sourceDir: args.sourceDir,
       bucket: effectiveMigrationBucket(args, env),
     });
-    if (execution.plan.source_dir !== plan.source_dir) {
-      throw new Error("execution file source inventory differs from the current source");
-    }
-    if (JSON.stringify(execution.plan.files) !== JSON.stringify(plan.files)) {
-      throw new Error("execution file inventory differs from the current source");
-    }
-    const { backupDir } = await applyHistoricalMigrationRepository({
-      sourceDir: args.sourceDir,
-      plan: execution.plan,
-      authorization,
-      execution,
-      onExecutionUpdate: async (updatedExecution) => {
-        await writeJsonAtomic(path.resolve(args.executionFile!), updatedExecution);
-      },
+    const executionPath = path.resolve(args.executionFile!);
+    const { backupDir } = await withExecutionFileLock(executionPath, async () => {
+      const lockedExecution = await readExistingJson(executionPath) as HistoricalMigrationExecution | undefined;
+      if (!lockedExecution) throw new Error(`execution file not found: ${args.executionFile}`);
+      validateHistoricalMigrationExecution(lockedExecution);
+      if (lockedExecution.plan.source_dir !== plan.source_dir) {
+        throw new Error("execution file source inventory differs from the current source");
+      }
+      if (JSON.stringify(lockedExecution.plan.files) !== JSON.stringify(plan.files)) {
+        throw new Error("execution file inventory differs from the current source");
+      }
+      return applyHistoricalMigrationRepository({
+        sourceDir: args.sourceDir,
+        plan: lockedExecution.plan,
+        authorization,
+        execution: lockedExecution,
+        onExecutionUpdate: async (updatedExecution) => {
+          await writeJsonAtomic(executionPath, updatedExecution);
+        },
+      });
     });
     stdout.write(
       stableJson({
@@ -1340,18 +1456,24 @@ export async function runHistoricalMigrationCli({
   if (!accountId || !accessKeyId || !secretAccessKey) {
     throw new Error("R2 rollback requires Cloudflare account ID and R2 access credentials");
   }
-  await rollbackHistoricalMigrationUpload({
-    execution,
-    authorization,
-    config: {
-      accountId,
-      accessKeyId,
-      secretAccessKey,
-      bucket: execution.plan.bucket,
-    },
-    onExecutionUpdate: async (updatedExecution) => {
-      await writeJsonAtomic(path.resolve(args.executionFile!), updatedExecution);
-    },
+  const executionPath = path.resolve(args.executionFile!);
+  await withExecutionFileLock(executionPath, async () => {
+    const lockedExecution = await readExistingJson(executionPath) as HistoricalMigrationExecution | undefined;
+    if (!lockedExecution) throw new Error(`execution file not found: ${args.executionFile}`);
+    validateHistoricalMigrationExecution(lockedExecution);
+    await rollbackHistoricalMigrationUpload({
+      execution: lockedExecution,
+      authorization,
+      config: {
+        accountId,
+        accessKeyId,
+        secretAccessKey,
+        bucket: lockedExecution.plan.bucket,
+      },
+      onExecutionUpdate: async (updatedExecution) => {
+        await writeJsonAtomic(executionPath, updatedExecution);
+      },
+    });
   });
   stdout.write(stableJson({ rolled_back: execution.uploaded.length }));
   return 0;

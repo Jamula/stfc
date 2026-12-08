@@ -418,6 +418,49 @@ describe("historical game-state migration", () => {
     }
   });
 
+  it("does not delete a confirmed PUT when its post-upload journal write fails", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const deletedKeys: string[] = [];
+      await assert.rejects(
+        executeHistoricalMigrationUpload({
+          plan,
+          authorization: authorizeHistoricalMigrationMutation({
+            ownerAuthorized: true,
+            env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+          }),
+          config: {
+            accountId: "account",
+            accessKeyId: "access",
+            secretAccessKey: "secret",
+            bucket: "stfc-game-state",
+          },
+          uploadImpl: async ({ key, buffer }) => ({
+            bucket: "stfc-game-state",
+            key,
+            sha256: plan.files[0]?.sha256 ?? "",
+            size: buffer.length,
+          }),
+          deleteImpl: async ({ key }) => {
+            deletedKeys.push(key);
+            return { bucket: "stfc-game-state", key, sha256: "", size: 0 };
+          },
+          onExecutionUpdate: async () => {
+            throw new Error("synthetic execution journal failure");
+          },
+        }),
+        /synthetic execution journal failure|post-upload journal write failed/,
+      );
+      assert.deepEqual(deletedKeys, []);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it("does not delete a key rejected as already existing", async () => {
     const fixture = await makeMigrationFixture();
     try {
