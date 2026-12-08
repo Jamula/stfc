@@ -3,10 +3,10 @@
 // can never leak a Bearer token.
 
 const JWT_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-// Matches both HTTP-style `Authorization: Bearer <tok>` and JSON-style
-// `"authorization":"Bearer <tok>"`. The optional `"?` between the field
-// name and `:` lets us catch the JSON form.
-const AUTH_HEADER_RE = /(authorization\s*"?\s*[:=]\s*"?)(Bearer\s+)?[^",\s}]+/gi;
+// Matches both HTTP-style `Authorization: Bearer/Basic/Bot <tok>` and JSON-style
+// `"authorization":"Bearer/Basic/Bot <tok>"`. The optional `"?` between the
+// field name and `:` lets us catch the JSON form.
+const AUTH_HEADER_RE = /(authorization\s*"?\s*[:=]\s*"?)(?:(?:Bearer|Basic|Bot)\s+)?[^",\s}]+/gi;
 
 export function redactString(input: string): string {
   return input.replace(AUTH_HEADER_RE, "$1[REDACTED]").replace(JWT_RE, "[REDACTED-JWT]");

@@ -225,6 +225,34 @@ servers, use Discord's built-in **Announcement Channel Follow** feature:
 Published announcements automatically syndicate into `#stfc-promo-feed`, where
 `discord-monitor` reads them with standard REST permissions.
 
+### Verifying Announcement Channel Follow end-to-end
+
+1. **Confirm syndication in Discord:** open `#stfc-promo-feed` in your private
+   server and confirm that a real announcement published in the source server
+   appears as a crossposted webhook message (carrying the source server's
+   **APP / SERVER** badge).
+2. **Confirm least-privilege bot access:** verify the bot has only
+   `VIEW_CHANNEL` + `READ_MESSAGE_HISTORY` (`66560`) on `#stfc-promo-feed`
+   and that `config/discord-allowlist.json` lists the matching `serverId` and
+   `channelId` with `"enabled": true`.
+3. **Keep passive verification separate:** steps 1 and 2 confirm syndication
+   and bot read access without running `discord-monitor`.
+4. **Authorization-required side effects:** `discord-monitor` can redeem fresh
+   promo codes when accounts are configured and can write operational state.
+   Trigger it or run `npm run skill:discord-monitor` locally only after the
+   operator explicitly authorizes those actions. After authorization, verify
+   the job summary reports:
+   - `discord bot authenticated` (confirms `getMe()` succeeded), and
+   - `COMPLETE — successfully read <N>/<N> promo-code channels` (confirms the
+     followed channel was actually read; `FAILED` or `NOT RUN` means no
+     conclusion can be drawn about code availability).
+4. **Confirm safe dedup:** codes already in `promo-codes.txt` or
+   `data/promo-code-dead.json` are counted as `already-known` or
+   `suppressed-dead-code` and are never re-submitted.
+
+For the companion Reddit RSS/OAuth discovery setup and verification steps, see
+[`docs/REDDIT-DISCOVERY-SETUP.md`](REDDIT-DISCOVERY-SETUP.md).
+
 The monitor restores the shared `data/promo-code-dead.json` cache from
 `automation-state` for read-only filtering. Codes already marked invalid or
 expired are not submitted again, and repeated reports in one run are submitted
