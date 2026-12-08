@@ -83,7 +83,12 @@ const DISCOVERY_SOURCES = new Set<DiscoverySource>([
   "manual",
 ]);
 
-function parseInstant(raw: string): number | undefined {
+interface ParsedInstant {
+  epochSecond: number;
+  fraction: string;
+}
+
+function parseInstant(raw: string): ParsedInstant | undefined {
   const match = ISO_UTC_RE.exec(raw);
   if (!match) return undefined;
   const year = Number(match[1]);
@@ -93,18 +98,60 @@ function parseInstant(raw: string): number | undefined {
   const minute = Number(match[5]);
   const second = Number(match[6]);
   const fraction = match[7] ?? "";
-  const fractionMs = fraction
-    ? Number(fraction.padEnd(3, "0").slice(0, 3))
-    : 0;
-  const baseMs = Date.UTC(year, month - 1, day, hour, minute, second);
-  const ms = baseMs + fractionMs;
-  const parsed = Date.parse(raw);
-  return Number.isFinite(parsed) && parsed === ms ? ms : undefined;
+  if (
+    month < 1 || month > 12 ||
+    day < 1 || day > 31 ||
+    hour < 0 || hour > 23 ||
+    minute < 0 || minute > 59 ||
+    second < 0 || second > 59
+  ) {
+    return undefined;
+  }
+
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, 0);
+  if (
+    date.getUTCFullYear() !== year ||
+    date.getUTCMonth() !== month - 1 ||
+    date.getUTCDate() !== day ||
+    date.getUTCHours() !== hour ||
+    date.getUTCMinutes() !== minute ||
+    date.getUTCSeconds() !== second
+  ) {
+    return undefined;
+  }
+  return { epochSecond: date.getTime() / 1000, fraction };
 }
 
 function normalizeTimestamp(raw: string): string | undefined {
-  const ms = parseInstant(raw);
-  return ms === undefined ? undefined : new Date(ms).toISOString();
+  const parsed = parseInstant(raw);
+  if (!parsed) return undefined;
+  const match = ISO_UTC_RE.exec(raw);
+  if (!match) return undefined;
+  const fraction = match[7];
+  return `${match[1]}-${match[2]}-${match[3]}T${match[4]}:${match[5]}:${match[6]}${fraction === undefined ? ".000" : `.${fraction}`}Z`;
+}
+
+function compareFractions(a: string, b: string): number {
+  const width = Math.max(a.length, b.length);
+  const left = a.padEnd(width, "0");
+  const right = b.padEnd(width, "0");
+  return left === right ? 0 : left < right ? -1 : 1;
+}
+
+function compareParsedInstants(a: ParsedInstant, b: ParsedInstant): number {
+  if (a.epochSecond !== b.epochSecond) {
+    return a.epochSecond < b.epochSecond ? -1 : 1;
+  }
+  return compareFractions(a.fraction, b.fraction);
+}
+
+function compareIsoInstants(a: string, b: string): number {
+  const left = parseInstant(a);
+  const right = parseInstant(b);
+  if (left && right) return compareParsedInstants(left, right);
+  return a.localeCompare(b);
 }
 
 function normalizePermalink(raw: string, source: DiscoverySource): string | undefined {
@@ -165,7 +212,11 @@ export function mergeDiscoverySightings(
   ) {
     throw new Error("Discovery merge window timestamps must be valid ISO timestamps.");
   }
-  if (windowStart !== undefined && windowEnd !== undefined && windowStart > windowEnd) {
+  if (
+    windowStart !== undefined &&
+    windowEnd !== undefined &&
+    compareParsedInstants(windowStart, windowEnd) > 0
+  ) {
     throw new Error("Discovery merge window start must not follow window end.");
   }
 
@@ -181,14 +232,14 @@ export function mergeDiscoverySightings(
     const code = sighting.code.trim().toUpperCase();
     const permalink = normalizePermalink(sighting.permalink, sighting.source);
     const timestamp = normalizeTimestamp(sighting.timestamp);
-    const timestampMs = parseInstant(sighting.timestamp);
-    if (!CORE_CODE_REGEX.test(code) || !permalink || timestamp === undefined || timestampMs === undefined) {
+    const timestampInstant = parseInstant(sighting.timestamp);
+    if (!CORE_CODE_REGEX.test(code) || !permalink || timestamp === undefined || timestampInstant === undefined) {
       invalidSightings += 1;
       continue;
     }
     if (
-      (windowStart !== undefined && timestampMs < windowStart) ||
-      (windowEnd !== undefined && timestampMs > windowEnd)
+      (windowStart !== undefined && compareParsedInstants(timestampInstant, windowStart) < 0) ||
+      (windowEnd !== undefined && compareParsedInstants(timestampInstant, windowEnd) > 0)
     ) {
       outOfWindow += 1;
       continue;
@@ -220,8 +271,9 @@ export function mergeDiscoverySightings(
       continue;
     }
 
-    const existingMs = parseInstant(existing.firstSeenAt)!;
-    if (timestampMs < existingMs || (timestampMs === existingMs && permalink < existing.sourcePermalink)) {
+    const existingInstant = parseInstant(existing.firstSeenAt)!;
+    const timestampCmp = compareParsedInstants(timestampInstant, existingInstant);
+    if (timestampCmp < 0 || (timestampCmp === 0 && permalink < existing.sourcePermalink)) {
       existing.source = sighting.source;
       existing.sourcePermalink = permalink;
       existing.sourceTimestamp = timestamp;
@@ -231,11 +283,12 @@ export function mergeDiscoverySightings(
       if (evidenceSnippet) existing.evidenceSnippet = evidenceSnippet;
       else delete existing.evidenceSnippet;
     }
-    if (timestampMs < parseInstant(existing.firstSeenAt)!) {
+    if (compareIsoInstants(timestamp, existing.firstSeenAt) < 0) {
       existing.firstSeenAt = timestamp;
     }
-    const lastSeenMs = parseInstant(existing.lastSeenAt)!;
-    if (timestampMs > lastSeenMs) existing.lastSeenAt = timestamp;
+    if (compareIsoInstants(timestamp, existing.lastSeenAt) > 0) {
+      existing.lastSeenAt = timestamp;
+    }
 
     const provenanceKey = `${provenance.source}|${provenance.permalink}`;
     const existingProvenance = existing.provenance.find(
@@ -243,7 +296,7 @@ export function mergeDiscoverySightings(
     );
     if (!existingProvenance) {
       existing.provenance.push(provenance);
-    } else if (timestampMs < parseInstant(existingProvenance.timestamp)!) {
+    } else if (compareIsoInstants(timestamp, existingProvenance.timestamp) < 0) {
       existingProvenance.timestamp = timestamp;
       if (provenance.postId) existingProvenance.postId = provenance.postId;
     } else if (!existingProvenance.postId && provenance.postId) {
@@ -252,14 +305,14 @@ export function mergeDiscoverySightings(
   }
 
   const candidates = [...byCode.values()].sort((a, b) => {
-    const timestampDiff = (parseInstant(a.sourceTimestamp) ?? 0) - (parseInstant(b.sourceTimestamp) ?? 0);
+    const timestampDiff = compareIsoInstants(a.sourceTimestamp, b.sourceTimestamp);
     if (timestampDiff !== 0) return timestampDiff;
     return `${a.source}|${a.sourcePermalink}`.localeCompare(`${b.source}|${b.sourcePermalink}`);
   });
 
   for (const candidate of candidates) {
     candidate.provenance.sort((a, b) => {
-      const timestampDiff = (parseInstant(a.timestamp) ?? 0) - (parseInstant(b.timestamp) ?? 0);
+      const timestampDiff = compareIsoInstants(a.timestamp, b.timestamp);
       if (timestampDiff !== 0) return timestampDiff;
       return `${a.source}|${a.permalink}`.localeCompare(`${b.source}|${b.permalink}`);
     });

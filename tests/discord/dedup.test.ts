@@ -437,4 +437,68 @@ describe("cross-source discovery merge", () => {
 
     assert.equal(merged.candidates[0]?.provenance[0]?.postId, "t3_post");
   });
+
+  it("rejects impossible calendar dates in sightings and window bounds", () => {
+    assert.throws(
+      () => mergeDiscoverySightings([], {
+        windowStart: "2026-02-30T10:00:00Z",
+      }),
+      /valid ISO timestamps/,
+    );
+
+    const merged = mergeDiscoverySightings([
+      {
+        code: "CAL26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/5",
+        timestamp: "2026-02-30T10:00:00Z",
+      },
+    ], {
+      windowStart: "2026-03-01T00:00:00Z",
+      windowEnd: "2026-03-03T00:00:00Z",
+    });
+
+    assert.equal(merged.invalidSightings, 1);
+    assert.equal(merged.outOfWindow, 0);
+    assert.equal(merged.candidates.length, 0);
+  });
+
+  it("preserves sub-millisecond timestamp precision in window and provenance ordering", () => {
+    const outside = mergeDiscoverySightings([
+      {
+        code: "SUB26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/6",
+        timestamp: "2026-11-20T10:00:00.000900Z",
+      },
+    ], {
+      windowEnd: "2026-11-20T10:00:00.000100Z",
+    });
+
+    assert.equal(outside.outOfWindow, 1);
+    assert.equal(outside.candidates.length, 0);
+
+    const merged = mergeDiscoverySightings([
+      {
+        code: "SUB26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/subms/",
+        timestamp: "2026-11-20T10:00:00.000900Z",
+      },
+      {
+        code: "SUB26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/7",
+        timestamp: "2026-11-20T10:00:00.000100Z",
+      },
+    ], {
+      windowStart: "2026-11-20T10:00:00.000100Z",
+      windowEnd: "2026-11-20T10:00:00.000900Z",
+    });
+
+    assert.equal(merged.candidates.length, 1);
+    assert.equal(merged.candidates[0]?.firstSeenAt, "2026-11-20T10:00:00.000100Z");
+    assert.equal(merged.candidates[0]?.lastSeenAt, "2026-11-20T10:00:00.000900Z");
+    assert.equal(merged.candidates[0]?.provenance[0]?.timestamp, "2026-11-20T10:00:00.000100Z");
+  });
 });
