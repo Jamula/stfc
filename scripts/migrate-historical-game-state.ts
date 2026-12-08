@@ -274,14 +274,16 @@ export async function buildHistoricalMigrationPlan({
         continue;
       }
       if (relativePath.endsWith(".lineage.json")) {
+        let ownCompanion = false;
         try {
-          const ownCompanion = await lstat(`${absolute}.lineage.json`);
-          if (ownCompanion.isFile()) continue;
+          const ownCompanionInfo = await lstat(`${absolute}.lineage.json`);
+          ownCompanion = ownCompanionInfo.isFile();
         } catch (error: unknown) {
           if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
             throw error;
           }
         }
+        if (!ownCompanion) {
         const blobPath = absolute.slice(0, -".lineage.json".length);
         try {
           const blobInfo = await lstat(blobPath);
@@ -309,6 +311,7 @@ export async function buildHistoricalMigrationPlan({
         );
         if (hasSiblingManifestEntry || hasSiblingIndexEntry) continue;
         throw new Error(`orphaned lineage metadata is not a historical blob: ${relativePath}`);
+        }
       }
       assertCanonicalMigrationPath(relativePath);
 
