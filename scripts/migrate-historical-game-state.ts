@@ -53,7 +53,7 @@ export interface HistoricalMigrationExecution {
   threshold_exceeded: boolean;
   rolled_back: boolean;
   repository_applied: boolean;
-  apply_state: "idle" | "applying" | "applied" | "restored";
+  apply_state: "idle" | "applying" | "applied" | "restored" | "rolling-back";
   backup_dir: string | undefined;
   attempted_r2_keys: string[];
   unresolved_r2_keys: string[];
@@ -158,7 +158,7 @@ function contentTypeForFilename(filename: string): string {
 async function readExistingJson(filePath: string): Promise<Record<string, unknown> | undefined> {
   let raw: string;
   try {
-    raw = await readFile(filePath, "utf8");
+    raw = (await readRegularMigrationFile(filePath)).toString("utf8");
   } catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
       return undefined;
@@ -764,6 +764,9 @@ export async function executeHistoricalMigrationUpload({
         throw new Error(`historical blob changed during migration: ${file.relative_path}`);
       }
       currentUploadKey = file.r2_key;
+      if (onExecutionUpdate) {
+        await onExecutionUpdate(makeExecution());
+      }
       const result = await uploadImpl({
         config,
         key: file.r2_key,
@@ -791,6 +794,7 @@ export async function executeHistoricalMigrationUpload({
       }
       journalFailureAfterSuccess = false;
       journaledUploadedKeys.add(file.r2_key);
+      currentUploadKey = undefined;
     }
   } catch (error: unknown) {
     const cleanupFailures: string[] = [];
@@ -870,7 +874,7 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
     throw new Error("migration execution unresolved key list is invalid");
   }
   if (
-    !["idle", "applying", "applied", "restored"].includes(execution.apply_state) ||
+    !["idle", "applying", "applied", "restored", "rolling-back"].includes(execution.apply_state) ||
     (execution.backup_dir !== undefined && typeof execution.backup_dir !== "string")
   ) {
     throw new Error("migration execution apply state is invalid");
@@ -941,6 +945,14 @@ export async function rollbackHistoricalMigrationUpload({
   if (execution.repository_applied) {
     throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
   }
+  if (execution.apply_state === "applying" || execution.apply_state === "restored") {
+    throw new Error("cannot rollback while repository application recovery is in progress");
+  }
+  execution.apply_state = "rolling-back";
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  if (onExecutionUpdate) {
+    await onExecutionUpdate(execution);
+  }
   const deleteFailures: string[] = [];
   for (const upload of execution.uploaded) {
     try {
@@ -965,6 +977,7 @@ export async function rollbackHistoricalMigrationUpload({
   }
   execution.cleanup_failures = [];
   execution.rolled_back = true;
+  execution.apply_state = "idle";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
@@ -997,6 +1010,9 @@ export async function applyHistoricalMigrationRepository({
   }
   verifyHistoricalMigrationPlan(plan);
   validateHistoricalMigrationExecution(execution);
+  if (execution.apply_state === "applying" || execution.apply_state === "rolling-back") {
+    throw new Error("migration lifecycle operation is already in progress");
+  }
   if (execution.rolled_back) {
     throw new Error("cannot apply a rolled-back migration execution");
   }
@@ -1051,6 +1067,10 @@ export async function applyHistoricalMigrationRepository({
     const relativeMetadata = normalizeRelativePath(path.relative(resolvedSource, metadataPath));
     const snapshotPath = path.join(snapshotRoot, ...relativeMetadata.split("/"));
     try {
+      const metadataInfo = await lstat(metadataPath);
+      if (!metadataInfo.isFile() || metadataInfo.isSymbolicLink()) {
+        throw new Error(`historical migration metadata is not a regular file: ${relativeMetadata}`);
+      }
       await mkdir(path.dirname(snapshotPath), { recursive: true });
       await copyFile(metadataPath, snapshotPath);
       existingMetadata.push(relativeMetadata);
@@ -1408,6 +1428,8 @@ export async function runHistoricalMigrationCli({
         throw error;
       }
     }
+    let execution: HistoricalMigrationExecution | undefined;
+    await withExecutionFileLock(executionPath, async () => {
     const provisionalExecution: HistoricalMigrationExecution = {
       version: 1,
       account_id: accountId,
@@ -1427,7 +1449,7 @@ export async function runHistoricalMigrationCli({
     };
     provisionalExecution.execution_sha256 = hashHistoricalMigrationExecution(provisionalExecution);
     await writeJsonAtomic(executionPath, provisionalExecution);
-    const execution = await executeHistoricalMigrationUpload({
+    execution = await executeHistoricalMigrationUpload({
       plan,
       authorization,
       config: {
@@ -1441,6 +1463,8 @@ export async function runHistoricalMigrationCli({
         await writeJsonAtomic(executionPath, updatedExecution);
       },
     });
+    });
+    if (!execution) throw new Error("historical migration upload did not produce an execution record");
     stdout.write(
       stableJson({
         uploaded: execution.uploaded.length,
