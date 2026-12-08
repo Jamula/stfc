@@ -20,6 +20,8 @@
     "skill:progression": "tsx src/cli.ts progression",
     "mcp:stdio": "tsx src/mcp/main.ts --transport=stdio",
     "mcp:http": "tsx src/mcp/main.ts --transport=http",
+    "skill:bootstrap-roster": "tsx src/cli.ts bootstrap-roster",
+    "skill:roster-sync": "tsx src/cli.ts roster-sync",
     "crew:knowledge:rebuild": "tsx src/crew/knowledge.ts rebuild",
     "crew:v15-review-gate": "node scripts/crew-review-gate.ts",
     "crew:ocr-benchmark": "node scripts/ocr-benchmark.ts",

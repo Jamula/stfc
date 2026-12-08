@@ -17,6 +17,8 @@ import { redditDiscover } from "./skills/redditDiscover.ts";
 import { roster } from "./skills/roster.ts";
 import { optimizeCrew } from "./skills/optimizeCrew.ts";
 import { progression } from "./skills/progression.ts";
+import { bootstrapRoster } from "./skills/bootstrapRoster.ts";
+import { rosterSync } from "./skills/rosterSync.ts";
 
 const log = createLogger("cli");
 
@@ -35,6 +37,8 @@ const SKILLS = [
   "roster",
   "optimize-crew",
   "progression",
+  "bootstrap-roster",
+  "roster-sync",
 ] as const;
 type SkillName = (typeof SKILLS)[number];
 
@@ -59,6 +63,8 @@ const SKILL_FNS: Record<SkillName, SkillFn> = {
   "roster": () => roster(),
   "optimize-crew": () => optimizeCrew(),
   "progression": () => progression(),
+  "bootstrap-roster": (o) => bootstrapRoster(),
+  "roster-sync": (o) => rosterSync(),
 };
 
 // Skills that do not require STFC API accounts.
@@ -67,6 +73,8 @@ const ACCOUNT_FREE_SKILLS: ReadonlySet<SkillName> = new Set([
   "roster",
   "optimize-crew",
   "progression",
+  "bootstrap-roster",
+  "roster-sync",
 ]);
 
 async function main(): Promise<number> {

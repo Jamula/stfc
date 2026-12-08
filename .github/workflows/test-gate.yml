@@ -12,6 +12,7 @@ name: Test Gate
 on:
   pull_request:
     branches: ["**"]
+    types: [opened, reopened, synchronize, ready_for_review]
 
 permissions:
   contents: read

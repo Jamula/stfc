@@ -153,7 +153,7 @@ All `118` tracked code files across `src/`, `scripts/`, `api/`, `worker/`, `web/
 
 ## 6. GitHub Actions Workflow Audit (18 Workflows)
 
-All `18` workflows under `.github/workflows/` were inspected for trigger overlap, duplicate checks, and dead steps:
+All `19` workflows under `.github/workflows/` were inspected for trigger overlap, duplicate checks, and dead steps:
 
 | Workflow | Triggers | Jobs | Assessment |
 |---|---|---|---|
@@ -175,6 +175,7 @@ All `18` workflows under `.github/workflows/` were inspected for trigger overlap
 | `cleanup-old-runs.yml` | `workflow_dispatch` | `cleanup` | **Keep** — manual Actions run cleanup. |
 | `release.yml` | `workflow_dispatch` | `release` | **Keep** — manual release tagging/validation. |
 | `secrets-check.yml` | `workflow_dispatch` | `check` | **Keep** — manual secret/config verification. |
+| `roster-sync.yml` | `workflow_dispatch` | `sync` | **Keep** — fail-closed, manual R2 OCR roster sync that opens draft PRs only. |
 
 **Conclusion:** Zero duplicate PR workflows remain. All 5 PR-triggered workflows have distinct, non-overlapping responsibilities or explicitly pinned defense-in-depth separation.
 

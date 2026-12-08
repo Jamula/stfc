@@ -93,6 +93,7 @@ flowchart LR
 | **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Authenticated SWA gateway (`/api/token-session/*`) | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay |
 | **Discord Monitor** | `src/discord/`, `src/digest/` | `discord-monitor.yml` (`15 */4 * * *`) | Configured-channel ingest, promo codes, digests, `!crew` commands |
 | **Crew Optimizer & RAG** | `src/crew/`, `src/skills/` | Local CLI and Discord monitor | Roster, optimization scoring, progression, local embedding RAG |
+| **Roster Screenshot Sync** | `src/crew/ocr.ts`, `src/crew/r2Capture.ts`, `src/skills/rosterSync.ts` | Manual `roster-sync.yml` | R2-backed OCR extraction, roster diff/overwrite, and draft-only PR creation |
 | **Discord Interaction Bridge** | `worker/`, `scripts/discord-handler.ts`, `discord/` | Discord interactions → `repository_dispatch` | Signature verification, slash-command handling, R2 game-state uploads |
 | **Web Control Panel** | `api/`, `web/`, `shared/contracts/` | Azure SWA HTTPS requests | Authenticated operator dashboard |
 | **CI/CD** | `.github/workflows/`, `scripts/` | Git events, schedules, manual dispatch | Tests, typecheck, deploy, release, hygiene gates |

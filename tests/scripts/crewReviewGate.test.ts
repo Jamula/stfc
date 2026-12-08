@@ -366,8 +366,10 @@ describe("crew review gate", () => {
     try {
       fs.mkdirSync(path.join(root, "specs", "004-crew-optimizer"), { recursive: true });
       fs.mkdirSync(path.join(root, "src", "crew"), { recursive: true });
+      fs.mkdirSync(path.join(root, "src", "skills"), { recursive: true });
       fs.mkdirSync(path.join(root, "tests", "crew"), { recursive: true });
       fs.mkdirSync(path.join(root, "tests", "ci"), { recursive: true });
+      fs.mkdirSync(path.join(root, "tests", "skills"), { recursive: true });
       fs.mkdirSync(path.join(root, "tests", "scripts"), { recursive: true });
       fs.mkdirSync(path.join(root, "tests", "workflows"), { recursive: true });
       fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true });
@@ -394,16 +396,27 @@ describe("crew review gate", () => {
         ["tests", "ci", "coding-style-invariants.test.ts"],
         ["src", "crew", "ocr.ts"],
         ["tests", "crew", "ocr.test.ts"],
-        ["src", "crew", "r2.ts"],
-        ["tests", "crew", "r2.test.ts"],
+        ["src", "crew", "r2Capture.ts"],
+        ["tests", "crew", "r2ImageInput.test.ts"],
+        ["tests", "skills", "rosterSync.test.ts"],
         ["tests", "scripts", "crewReviewGate.test.ts"],
         ["tests", "workflows", "roster-sync-workflow.test.ts"],
       ]) {
         fs.writeFileSync(path.join(root, ...relative), "", "utf8");
       }
       fs.writeFileSync(
+        path.join(root, "src", "crew", "rosterSync.ts"),
+        'command: "gh"; args: ["pr", "create"]',
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(root, "src", "skills", "rosterSync.ts"),
+        "openRosterSyncDraftPr",
+        "utf8",
+      );
+      fs.writeFileSync(
         path.join(root, ".github", "workflows", "roster-sync.yml"),
-        "steps:\n  - run: gh pr create",
+        "steps:\n  - run: roster-sync --open-pr",
         "utf8",
       );
 
@@ -418,6 +431,14 @@ describe("crew review gate", () => {
       );
       assert.equal(
         result.items.find((item) => item.gate === "Roster-sync workflow and PR automation")?.status,
+        "PASS",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "Authorized R2 access")?.status,
+        "PASS",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "OCR pipeline")?.status,
         "PASS",
       );
     } finally {

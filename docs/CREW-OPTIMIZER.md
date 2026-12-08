@@ -115,12 +115,14 @@ new officer entry is needed.
 
 ---
 
-## OCR roster import (planned)
+## OCR roster import
 
-Automated screenshot-to-roster OCR is planned for `v0.3.0` and tracked under
-[#85](https://github.com/Jamula/stfc/issues/85) (the earlier crop-only
-synthetic bitmap experiment was removed during `0.1.0` cleanup). Until `#85`
-passes on 20 real operator-provided iPhone screenshots, maintain rosters via
+Automated screenshot-to-roster OCR is implemented through `skill:roster-sync`,
+including authorized R2 capture input and draft-only PR creation. The
+implementation remains fail-closed behind its approval gates; the 20-real-image
+acceptance evidence for [#85](https://github.com/Jamula/stfc/issues/85) is still
+external and must pass before the OCR path is treated as operationally
+accepted. Manual roster maintenance remains available through
 `npm run skill:roster` or direct edits to `data/crew/roster/{account}.yaml`.
 
 To run the local `#85` multimodal-vision vs. crop-OCR benchmark spike once
@@ -192,9 +194,9 @@ npm run crew:v15-review-gate -- --local
 | Roster diff and local import | PASS — diff, roster, and spocks.club implementation/tests exist | None |
 | Screenshot privacy | PASS — staging paths are ignored and invariant tests guard tracked media | Operator screenshots were not inspected in this checkout |
 | OCR POC real-data evidence | BLOCKED — no repository-visible 20-real-screenshot measurement table | Real screenshots and measurements remain operator-provided external evidence |
-| OCR pipeline | BLOCKED — `src/crew/ocr.ts` is absent | Implementation not live |
-| Authorized R2 access | BLOCKED — no verified implementation | Live R2 access remains unverified |
-| Roster-sync workflow and PR automation | BLOCKED — no `roster-sync.yml` or PR-opening implementation | End-to-end live sync remains unverified |
+| OCR pipeline | PASS — OCR extraction, parsing, and focused tests exist | 20-real-image acceptance evidence remains external |
+| Authorized R2 access | PASS — capture selection and signed R2 access implementation/tests exist | Live R2 access remains operator-unverified |
+| Roster-sync workflow and PR automation | PASS — fail-closed workflow and CLI draft-PR wiring exist | End-to-end live sync remains operator-unverified |
 
 ---
 
