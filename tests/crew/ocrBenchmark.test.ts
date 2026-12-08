@@ -963,6 +963,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         `process.stdout.write(JSON.stringify({ officers: [{ name: "KIRK", owned: true, level: 45, rank: 4, promotions: 3 }], reviewSeconds: 5 }));\n`,
         "utf8",
       );
+      const commandClock = [0, 30_000.004];
       const cmdAdapter = createCommandExtractorAdapter({
         id: "cmd-test",
         label: "Cmd Test",
@@ -972,6 +973,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         compressedModelWeightMb: 50,
         cpuOnly: true,
         runtimeDescription: "node test extractor",
+        now: () => commandClock.shift()!,
       });
       const out = await cmdAdapter.extract({
         sample: manifest.samples[0]!,
@@ -980,7 +982,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       });
       assert.equal(out.officers.length, 1);
       assert.equal(out.reviewSeconds, 5);
-      assert.ok(out.elapsedMs >= 0);
+      assert.equal(out.elapsedMs, 30_000.004);
 
       if (process.platform === "win32") {
         const batchCmd = createCommandExtractorAdapter({

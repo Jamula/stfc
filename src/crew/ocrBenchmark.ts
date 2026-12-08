@@ -1446,6 +1446,7 @@ export interface CommandExtractorConfig {
   runtimeDescription: string;
   timeoutMs?: number;
   batchReviewSeconds?: number;
+  now?: () => number;
 }
 
 function terminateExtractorProcess(
@@ -1499,7 +1500,8 @@ export function createCommandExtractorAdapter(
           `Adapter '${config.id}' cannot use batch command '${config.command}'; configure an executable wrapper so screenshot arguments are passed without shell interpolation.`,
         );
       }
-      const start = performance.now();
+      const now = config.now ?? (() => performance.now());
+      const start = now();
       const childArgs = [...(config.args ?? []), screenshotPath];
 
       const { stdout, stderr, exitCode, timedOut } = await new Promise<{
@@ -1576,7 +1578,7 @@ export function createCommandExtractorAdapter(
         });
       });
 
-      const elapsedMs = round2(performance.now() - start);
+      const elapsedMs = now() - start;
       if (timedOut) {
         throw new OcrBenchmarkError(
           `Adapter '${config.id}' timed out after ${timeoutMs}ms on sample '${sample.id}'.`,
