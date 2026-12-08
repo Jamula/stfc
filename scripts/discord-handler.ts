@@ -1212,6 +1212,7 @@ export async function persistPreservedR2Reservation({
     captured_at: capturedAt,
     index_path: indexPath,
   };
+  // lgtm[js/http-to-file-access] - Explicitly validated, reconciliation-gated game-state metadata.
   await writeDailyJsonAtomic(
     GAME_STATE_RESERVATIONS_PATH,
     {
