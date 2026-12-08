@@ -847,9 +847,10 @@ until MVP acceptance and a separate owner-approved release decision.
 The `.github/workflows/release.yml` pipeline is **manual dispatch only**:
 reviewed `main` plus an exact approved version input, independent build/tests,
 root metadata/lockfile/changelog validation, and a `v<version>` tag and GitHub
-Release only if that tag does not already exist. The workflow does not approve
-its own invocation, and any release or production deployment remains a
-separately authorized action. Historical `v1.0.0` predates the agreed
+Release only if that tag does not already exist. The release job is actor-gated
+to `cyrusjamula`, so other actors cannot execute publication steps. The workflow
+does not approve its own invocation, and any release or production deployment
+remains a separately authorized action. Historical `v1.0.0` predates the agreed
 `v0.1.0` product baseline and is preserved, not silently reinterpreted.
 
 ---

@@ -14,8 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Describe the root package, lockfile and changelog version contract,
   independently versioned components, historical tags and controlled
   release procedure in `docs/VERSIONING.md`.
-- Prepare the release workflow to require an explicit, manually dispatched
-  approved version rather than creating tags on routine `main` pushes.
+- Clarify owner-gated manual release dispatch on reviewed `main` and add
+  regression assertions for the `0.1.0` baseline, exact package/lockfile
+  consistency and dated changelog entries.
 
 ## [0.1.0] - 2026-11-08
 

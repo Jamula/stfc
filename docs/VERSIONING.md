@@ -41,12 +41,19 @@ and the repository owner explicitly approves the next product version.
    `package.json`, both root lockfile version fields, `CHANGELOG.md`,
    and any directly affected documentation. Document the SemVer rationale
    and release scope, run `npm ci`, `npm run typecheck`, `npm test`
-   and relevant subpackage tests, and preserve required checks.
+   and relevant subpackage tests, and preserve required checks. Update the
+   `0.1.0` freeze assertion in
+   `tests/workflows/workflow-consolidation.test.ts` and replace freeze-only
+   baseline references in `CONTRIBUTING.md` and directly related documentation.
 5. **Publish only after separate approval:** `.github/workflows/release.yml`
    is a manually dispatched release workflow. Dispatch it on `main`
    with the **exact approved version**; it verifies the input against
    root metadata, lockfile and changelog before creating the `v` tag
-   and GitHub Release. A non-existent tag is not itself release approval.
+   and GitHub Release. The release job is actor-gated to `cyrusjamula`, so
+   other GitHub actors cannot execute publication steps. The actor gate
+   proves who dispatches publication, not separate approval of scope or
+   production impact; that remains a procedural owner authorization.
+   A non-existent tag is not itself release approval.
 6. **Verify:** confirm published tag SHA, changelog entry and GitHub Release;
    record links in the release PR/issue. No release workflow, issue closure,
    merge or deployment is authorized merely by editing this policy.
@@ -73,7 +80,9 @@ future version against the full published-tag history before approval.
 
 - Ordinary pushes and PRs must never create a new product tag just because
   `package.json` was edited. The release pipeline's manual dispatch is a
-  publication action, not a substitute for an approved PR.
+  publication action, not a substitute for an approved PR. The release job
+  is additionally gated to the repository owner's GitHub actor
+  (`cyrusjamula`); other actors cannot execute tag or release publication.
 - Keep code changes and product release actions separate. A draft PR remains
   in review and is not permission to activate the repository's auto-merge.
 - Do not expose STFC login tokens, private account data, Discord credentials

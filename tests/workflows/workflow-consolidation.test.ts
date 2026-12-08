@@ -1107,6 +1107,11 @@ describe("workflow consolidation", () => {
   it("requires an owner-approved manual release and freezes the 0.1.0 baseline", () => {
     const release = workflows.find(({ file }) => file === "release.yml");
     assert.ok(release, "release.yml must exist");
+    assert.equal(
+      release.workflow.jobs?.release?.if,
+      "github.actor == 'cyrusjamula'",
+      "release publication must be job-gated to the repository owner",
+    );
     const triggers = (release.workflow.on ?? {}) as Record<string, unknown>;
     assert.deepEqual(Object.keys(triggers), ["workflow_dispatch"]);
     const dispatch = triggers.workflow_dispatch as {
