@@ -71,6 +71,21 @@ describe("redactString", () => {
       "https://example.com/callback?code=[REDACTED]&view=1",
     );
   });
+
+  it("redacts refresh and other sensitive token fields", () => {
+    assert.equal(
+      redactString("refresh_token=secret123"),
+      "refresh_token=[REDACTED]",
+    );
+    assert.equal(
+      redactString('{"refresh_token":"secret123"}'),
+      '{"refresh_token":"[REDACTED]"}',
+    );
+    assert.equal(
+      redactString('{"id_token":"id-secret","player_token":"player-secret","session_token":"session-secret"}'),
+      '{"id_token":"[REDACTED]","player_token":"[REDACTED]","session_token":"[REDACTED]"}',
+    );
+  });
 });
 
 describe("redactValue", () => {
