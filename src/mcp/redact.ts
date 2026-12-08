@@ -30,7 +30,7 @@ const PRIVATE_BLOB_URL_RE = /https?:\/\/[^\s"'<>]*\.blob\.core\.windows\.net[^\s
 const RAW_TOKEN_FIELD_RE =
   /"(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer)"\s*:\s*"[^"]+"/gi;
 const SENSITIVE_ASSIGN_KEY_RE =
-  /\b(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer|authorization|api[_-]?key|apikey|password|secret|cookie|set-cookie)(?:\\*["'])?\s*[:=]\s*/gi;
+  /\b(token|access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer|authorization|api[_-]?key|apikey|password|secret|cookie|set-cookie)(?:\\*["'])?\s*[:=]\s*/gi;
 const SNOWFLAKE_RE = /\b\d{17,20}\b/g;
 
 const REDACTED_KEYS_RE =

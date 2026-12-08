@@ -17,7 +17,7 @@
 import { z } from "zod";
 import { assertAccountAccess, type AuthenticatedPrincipal } from "../auth.ts";
 import type { McpDataSource, WorkflowRunSnapshot } from "../dataSource.ts";
-import { sanitizeGiftTitle } from "../redact.ts";
+import { redactMcpString, sanitizeGiftTitle } from "../redact.ts";
 import {
   MCP_SCHEMA_VERSION,
   type McpToolDescriptor,
@@ -206,7 +206,7 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
       continue;
     }
 
-    const giftsClaimed = rawGifts
+    const giftsClaimed = redactMcpString(rawGifts)
       .split(",")
       .map((item) => item.trim())
       .filter((item) => item.length > 0);

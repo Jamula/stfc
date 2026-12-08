@@ -1768,7 +1768,7 @@ describe("MCP tool: get_redeem_history", () => {
           "",
           "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
           "| --- | --- | --- | --- |",
-          `| 2026-12-06 | 22:30 | Main | Daily Chest ${fakeToken}, Officer \\| Pack player_id=999888777 |`,
+          `| 2026-12-06 | 22:30 | Main | Daily Chest ${fakeToken}, Officer \\| Pack player_id=999888777, Daily Chest password="prefix,private-suffix" |`,
           "| 2026-12-05 | 10:15 | Alt | Secret Alt Gift |",
           "",
         ].join("\r\n"),
@@ -1809,6 +1809,7 @@ describe("MCP tool: get_redeem_history", () => {
       const joined = scoped.entries[0]!.giftsClaimed.join(" ");
       assert.doesNotMatch(joined, /eyJhbGciOi/);
       assert.doesNotMatch(joined, /999888777/);
+      assert.doesNotMatch(joined, /private-suffix/);
       assert.match(joined, /Officer \| Pack/);
 
       // Requesting another account explicitly is denied with 403 ACCOUNT_SCOPE_DENIED.

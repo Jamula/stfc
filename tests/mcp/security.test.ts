@@ -406,6 +406,8 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     const redactedNestedJson = redactMcpString(nestedEmbeddedJson);
     assert.doesNotMatch(redactedNestedJson, /7654321|nestedCredential|nestedSession=abc/);
     const tokenForms = [
+      "token=opaqueGenericToken",
+      JSON.stringify(JSON.stringify({ token: "nestedGenericToken" })),
       "access_token=opaqueCredentialValue",
       'refresh_token="refresh credential with \\"quoted\\" text"',
       JSON.stringify(
@@ -423,7 +425,7 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       });
       assert.doesNotMatch(
         bounded.json,
-        /opaqueCredentialValue|refresh credential|quoted|nestedAccessToken|nestedRefreshToken|nested client secret/,
+        /opaqueGenericToken|nestedGenericToken|opaqueCredentialValue|refresh credential|quoted|nestedAccessToken|nestedRefreshToken|nested client secret/,
       );
       assert.match(bounded.json, /\[REDACTED\]/);
     }
