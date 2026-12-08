@@ -576,6 +576,59 @@ async function downloadDiscordAttachment({
       responseContentType: response.headers?.get?.("content-type") || "application/octet-stream",
     };
   } catch (error: unknown) {
+    if (error instanceof R2VerificationFailureError && error.preserveObject) {
+      try {
+        const reservationCommit = await persistPreservedR2Reservation({
+          indexPath,
+          r2Bucket: r2Config.bucket,
+          r2Key,
+          sha256: upload.sha256,
+          size: upload.size,
+          capturedAt: capturedAtUtc,
+          uploader: safeUploaderHandle,
+          note: safeNote,
+          sourceUrl,
+          filenameOriginal: String(attachment.filename),
+          contentType,
+          guildId: payload.guild_id,
+          channelId: payload.channel_id,
+          discordMessageId: payload.discord_message_id,
+          ref,
+          runGit,
+          reconcileAutomationStateImpl,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+        });
+        throw new R2VerificationFailureError(
+          `${error.message}; recovery reservation: ${indexPath} @ ${reservationCommit}; reconciliation required before another capture`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "not attempted",
+            cause: error,
+          },
+        );
+      } catch (reservationError: unknown) {
+        throw combineReservationPublicationError(
+          error,
+          reservationError instanceof R2VerificationFailureError
+            ? reservationError
+            : new R2VerificationFailureError(
+                `${reservationError instanceof Error ? reservationError.message : String(reservationError)}; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted`,
+                {
+                  preserveObject: true,
+                  recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+                  cleanupOutcome: "not attempted",
+                  cause: reservationError,
+                },
+              ),
+          r2Config.bucket,
+          r2Key,
+          "not attempted",
+        );
+      }
+    }
     if (
       error instanceof Error &&
       /R2 verification failed/.test(error.message) &&
