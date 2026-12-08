@@ -104,3 +104,6 @@ import "./api/discord-command.test.ts";
 import "./scripts/validateTokenAccounts.test.ts";
 import "./ci/check-api-auth.test.ts";
 import "./dashboard.test.ts";
+import "./mcp/security.test.ts";
+import "./mcp/tools.test.ts";
+import "./mcp/protocol.test.ts";

@@ -17,6 +17,8 @@
     "skill:roster": "tsx src/cli.ts roster",
     "skill:optimize-crew": "tsx src/cli.ts optimize-crew",
     "skill:progression": "tsx src/cli.ts progression",
+    "mcp:stdio": "tsx src/mcp/main.ts --transport=stdio",
+    "mcp:http": "tsx src/mcp/main.ts --transport=http",
     "crew:knowledge:rebuild": "tsx src/crew/knowledge.ts rebuild",
     "crew:v15-review-gate": "node scripts/crew-review-gate.ts",
     "test": "node --import tsx --test tests/index.test.ts",

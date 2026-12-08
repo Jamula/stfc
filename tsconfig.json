@@ -32,6 +32,7 @@
     "src/api/**/*.ts",
     "src/discord/**/*.ts",
     "src/lib/**/*.ts",
+    "src/mcp/**/*.ts",
     "src/skills/**/*.ts",
     "scripts/**/*.ts",
     "tests/**/*.ts",
