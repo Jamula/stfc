@@ -912,13 +912,29 @@ export async function runGetRedeemCodes(
         latestAttempt = obs;
         continue;
       }
-      const prevEvidenceMs = latestAttempt.evidenceOrderAt
-        ? Date.parse(latestAttempt.evidenceOrderAt)
+      const latestAttemptMs = latestAttempt.attemptedAt
+        ? Date.parse(latestAttempt.attemptedAt)
         : -Infinity;
-      const nextEvidenceMs = obs.evidenceOrderAt ? Date.parse(obs.evidenceOrderAt) : -Infinity;
+      const nextAttemptMs = obs.attemptedAt ? Date.parse(obs.attemptedAt) : -Infinity;
+      const latestHasAttemptTime = Number.isFinite(latestAttemptMs);
+      const nextHasAttemptTime = Number.isFinite(nextAttemptMs);
+      if (nextHasAttemptTime !== latestHasAttemptTime) {
+        if (nextHasAttemptTime) latestAttempt = obs;
+        continue;
+      }
+
+      const orderFieldMs = nextHasAttemptTime
+        ? [latestAttemptMs, nextAttemptMs] as const
+        : [
+            latestAttempt.evidenceOrderAt
+              ? Date.parse(latestAttempt.evidenceOrderAt)
+              : -Infinity,
+            obs.evidenceOrderAt ? Date.parse(obs.evidenceOrderAt) : -Infinity,
+          ] as const;
       if (
-        nextEvidenceMs > prevEvidenceMs ||
-        (nextEvidenceMs === prevEvidenceMs && obs.specificity > latestAttempt.specificity)
+        orderFieldMs[1] > orderFieldMs[0] ||
+        (orderFieldMs[1] === orderFieldMs[0] &&
+          obs.specificity > latestAttempt.specificity)
       ) {
         latestAttempt = obs;
       }

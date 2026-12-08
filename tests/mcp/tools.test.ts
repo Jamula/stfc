@@ -1095,6 +1095,16 @@ describe("MCP tool: get_redeem_codes", () => {
                   "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111111",
               },
             },
+            {
+              code: "DIGESTRETAINED",
+              accounts: ["Main"],
+              source: {
+                channelLabel: "promo-codes",
+                timestamp: "2026-12-06T09:00:00.000Z",
+                jumpLink:
+                  "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111115",
+              },
+            },
           ],
           failed: [
             {
@@ -1162,6 +1172,16 @@ describe("MCP tool: get_redeem_codes", () => {
           ],
         }) + "\n",
       );
+      writeFileSync(
+        path.join(fx.dir, "data", "promo-code-dead.json"),
+        JSON.stringify({
+          DIGESTRETAINED: {
+            marked_dead_at: "2026-12-06T10:00:00.000Z",
+            first_seen_outcome: "CODE_INVALID_OR_EXPIRED",
+            accounts_tried: ["Main"],
+          },
+        }),
+      );
 
       const result = await runGetRedeemCodes(
         {},
@@ -1184,9 +1204,14 @@ describe("MCP tool: get_redeem_codes", () => {
         ),
       );
       const mixedSources = byCode.get("DIGESTORDER")!;
-      assert.equal(mixedSources.lastKnownAttempt.attemptedAt, null);
-      assert.equal(mixedSources.lastKnownAttempt.outcome, "TRANSIENT");
-      assert.equal(mixedSources.lifecycleState, "attempted_not_redeemed");
+      assert.equal(mixedSources.lastKnownAttempt.attemptedAt, "2026-12-01T09:00:00.000Z");
+      assert.equal(mixedSources.lastKnownAttempt.outcome, "CODE_REDEEMED");
+      assert.equal(mixedSources.lifecycleState, "successfully_redeemed");
+      const retained = byCode.get("DIGESTRETAINED")!;
+      assert.equal(retained.successfullyRedeemed, true);
+      assert.equal(retained.lastKnownAttempt.outcome, "CODE_INVALID_OR_EXPIRED");
+      assert.equal(retained.lastKnownAttempt.attemptedAt, "2026-12-06T10:00:00.000Z");
+      assert.equal(retained.lifecycleState, "dead_invalid_or_expired");
       const deferredCap = byCode.get("DEFERREDCAP")!;
       assert.equal(deferredCap.attempted, true);
       assert.equal(deferredCap.successfullyRedeemed, true);
