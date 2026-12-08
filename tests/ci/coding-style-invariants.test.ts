@@ -91,6 +91,18 @@ function collectManifests(dir: string, predicate: (fileName: string) => boolean)
 
 describe("coding style & repository manifest invariants", () => {
   it("persists the owner-approved Dependabot maintenance policy", () => {
+    const trackedPolicyArtifacts = spawnSync(
+      "git",
+      ["ls-files", "--error-unmatch", "--", ".github/dependabot.yml", "CONTRIBUTING.md"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    assert.ifError(trackedPolicyArtifacts.error);
+    assert.equal(
+      trackedPolicyArtifacts.status,
+      0,
+      `expected Dependabot policy artifacts to be tracked: ${trackedPolicyArtifacts.stderr}`,
+    );
+
     const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8").replace(/\r\n/g, "\n");
     assert.match(contributing, /## Dependency maintenance and Dependabot policy/);
     assert.match(contributing, /owner-approved \[policy in #316\]/);
@@ -160,29 +172,6 @@ describe("coding style & repository manifest invariants", () => {
         assert.ok(!group["update-types"].includes("major"), `${ecosystem} ${directory} group ${name} includes majors`);
       }
     }
-  });
-
-  it("preserves the owner-approved Dependabot maintenance policy", () => {
-    const trackedPolicyArtifacts = spawnSync(
-      "git",
-      ["ls-files", "--error-unmatch", "--", ".github/dependabot.yml", "CONTRIBUTING.md"],
-      { cwd: REPO_ROOT, encoding: "utf8" },
-    );
-    assert.ifError(trackedPolicyArtifacts.error);
-    assert.equal(
-      trackedPolicyArtifacts.status,
-      0,
-      `expected Dependabot policy artifacts to be tracked: ${trackedPolicyArtifacts.stderr}`,
-    );
-
-    const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8");
-    assert.match(contributing, /owner-approved \[policy in #316\]/);
-    assert.match(contributing, /designates Seven for weekly Dependabot triage/);
-    assert.match(contributing, /minor and patch updates are grouped/i);
-    assert.match(contributing, /Major updates require explicit maintainer review/);
-    assert.match(contributing, /passing required checks/);
-    assert.match(contributing, /before a \*\*manual merge\*\*/);
-    assert.match(contributing, /must not be blanket auto-merged/);
   });
 
   it("keeps the root and browser relay Playwright lockfiles aligned", () => {
