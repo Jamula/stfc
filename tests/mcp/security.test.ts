@@ -427,6 +427,29 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       );
       assert.match(bounded.json, /\[REDACTED\]/);
     }
+    const broaderForms = [
+      'password="password value with \\"escaped quotes\\" suffix"',
+      "authorization: Bearer opaqueAuthorizationValue",
+      JSON.stringify(
+        JSON.stringify({
+          authorization: "Bearer nestedAuthorizationValue",
+          api_key: "nested api key value",
+          password: "nested password value",
+          secret: "nestedSecretValue",
+        }),
+      ),
+    ];
+    for (const credentialForm of broaderForms) {
+      const bounded = serializeBoundedPayload({
+        schemaVersion: "1.0.0",
+        note: credentialForm,
+      });
+      assert.doesNotMatch(
+        bounded.json,
+        /password value|escaped quotes|suffix|opaqueAuthorizationValue|nestedAuthorizationValue|nested api key value|nested password value|nestedSecretValue/,
+      );
+      assert.match(bounded.json, /\[REDACTED\]/);
+    }
   });
 
   it("enforces hard byte ceilings across the complete MCP response envelope via deterministic list truncation", () => {

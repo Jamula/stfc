@@ -29,8 +29,8 @@ const GAME_STATE_PATH_RE = /\bdata\/discord\/game-state\/[^\s"'<>]+/gi;
 const PRIVATE_BLOB_URL_RE = /https?:\/\/[^\s"'<>]*\.blob\.core\.windows\.net[^\s"'<>]*/gi;
 const RAW_TOKEN_FIELD_RE =
   /"(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer)"\s*:\s*"[^"]+"/gi;
-const TOKEN_ASSIGN_KEY_RE =
-  /\b(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer)(?:\\*["'])?\s*[:=]\s*/gi;
+const SENSITIVE_ASSIGN_KEY_RE =
+  /\b(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer|authorization|api[_-]?key|apikey|password|secret|cookie|set-cookie)(?:\\*["'])?\s*[:=]\s*/gi;
 const SNOWFLAKE_RE = /\b\d{17,20}\b/g;
 
 const REDACTED_KEYS_RE =
@@ -63,7 +63,7 @@ function containsSensitiveUrlPath(pathname: string): boolean {
   return SENSITIVE_URL_PATH_RE.test(candidate);
 }
 
-function assignmentValueEnd(input: string, start: number): number {
+function assignmentValueEnd(input: string, start: number, key: string): number {
   let cursor = start;
   let openingEscapeDepth = 0;
   while (input[cursor] === "\\") {
@@ -72,6 +72,10 @@ function assignmentValueEnd(input: string, start: number): number {
   }
   const quote = input[cursor];
   if (quote !== "\"" && quote !== "'") {
+    if (key.toLowerCase() === "authorization") {
+      const bearer = /^bearer\s+[^\s,}\]]+/i.exec(input.slice(cursor));
+      if (bearer?.[0]) return cursor + bearer[0].length;
+    }
     while (cursor < input.length && !/[\s,}\]]/.test(input[cursor]!)) cursor += 1;
     return cursor;
   }
@@ -92,17 +96,20 @@ function assignmentValueEnd(input: string, start: number): number {
   return cursor;
 }
 
-function redactTokenAssignments(input: string): string {
-  TOKEN_ASSIGN_KEY_RE.lastIndex = 0;
+function redactSensitiveAssignments(input: string): string {
+  SENSITIVE_ASSIGN_KEY_RE.lastIndex = 0;
   let out = "";
   let lastEnd = 0;
   let match: RegExpExecArray | null;
-  while ((match = TOKEN_ASSIGN_KEY_RE.exec(input)) !== null) {
-    const valueEnd = assignmentValueEnd(input, TOKEN_ASSIGN_KEY_RE.lastIndex);
+  while ((match = SENSITIVE_ASSIGN_KEY_RE.exec(input)) !== null) {
+    const key = match[1]!;
+    const valueEnd = assignmentValueEnd(input, SENSITIVE_ASSIGN_KEY_RE.lastIndex, key);
     out += input.slice(lastEnd, match.index);
-    out += `${match[1]}=[REDACTED]`;
+    out += /^(authorization|cookie|set-cookie)$/i.test(key)
+      ? `${key}: [REDACTED]`
+      : `${key}=[REDACTED]`;
     lastEnd = valueEnd;
-    TOKEN_ASSIGN_KEY_RE.lastIndex = valueEnd;
+    SENSITIVE_ASSIGN_KEY_RE.lastIndex = valueEnd;
   }
   return out + input.slice(lastEnd);
 }
@@ -112,7 +119,7 @@ function redactTokenAssignments(input: string): string {
  * store tokens from arbitrary text.
  */
 export function redactMcpString(input: string, opts?: { preserveProvenanceUrl?: boolean }): string {
-  let out = baseRedactString(input)
+  let out = baseRedactString(redactSensitiveAssignments(input))
     .replace(RAW_TOKEN_FIELD_RE, '"$1":"[REDACTED]"')
     .replace(GITHUB_TOKEN_RE, "[REDACTED-GH-TOKEN]")
     .replace(AWS_KEY_RE, "[REDACTED-AWS-KEY]")
@@ -122,8 +129,6 @@ export function redactMcpString(input: string, opts?: { preserveProvenanceUrl?: 
     .replace(R2_URL_RE, "[REDACTED-PRIVATE-R2-URL]")
     .replace(PRIVATE_BLOB_URL_RE, "[REDACTED-PRIVATE-BLOB-URL]")
     .replace(GAME_STATE_PATH_RE, "[REDACTED-GAME-STATE-PATH]");
-  out = redactTokenAssignments(out);
-
   if (!opts?.preserveProvenanceUrl) {
     out = out.replace(SNOWFLAKE_RE, "[REDACTED-ID]");
   }

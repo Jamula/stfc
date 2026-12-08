@@ -1048,9 +1048,10 @@ export async function runGetRedeemCodes(
         return true;
       case "active_candidates":
         return (
-          rec.lifecycleState === "reported_only" ||
-          rec.lifecycleState === "attempted_not_redeemed" ||
-          rec.lifecycleState === "successfully_redeemed"
+          !rec.dedup.suppressedByOperator &&
+          (rec.lifecycleState === "reported_only" ||
+            rec.lifecycleState === "attempted_not_redeemed" ||
+            rec.lifecycleState === "successfully_redeemed")
         );
       default:
         return rec.lifecycleState === statusFilter;

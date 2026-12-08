@@ -929,6 +929,72 @@ describe("MCP tool: get_redeem_codes", () => {
     assert.deepEqual(res.codes, []);
   });
 
+  it("excludes operator-denied redeemed codes from active candidates", async () => {
+    const fx = makeTempFixture();
+    try {
+      writeFileSync(
+        path.join(fx.dir, "data", "discord", "candidates.jsonl"),
+        JSON.stringify({
+          value: "DENIEDREDEEMED",
+          firstSeen: "2026-12-05T08:00:00.000Z",
+          lastAttempted: "2026-12-05T09:00:00.000Z",
+          suppressedUntil: null,
+          extractionConfidence: 0.95,
+          status: "redeemed",
+          source: {
+            messageId: "111111111111111111",
+            channelId: "222222222222222222",
+            channelLabel: "promo-codes",
+            timestamp: "2026-12-05T08:00:00.000Z",
+            jumpLink:
+              "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111111",
+          },
+          perAccountOutcome: [
+            {
+              accountName: "Main",
+              runId: "run-denied",
+              outcome: "CODE_REDEEMED",
+              attemptedAt: "2026-12-05T09:00:00.000Z",
+            },
+          ],
+        }) + "\n",
+      );
+      writeFileSync(
+        path.join(fx.dir, "data", "discord", "suppression.json"),
+        JSON.stringify({
+          DENIEDREDEEMED: {
+            action: "deny",
+            reason: "Retired by operator",
+            addedAt: "2026-12-06T00:00:00.000Z",
+            addedBy: "cyrusjamula",
+          },
+        }),
+      );
+      const dataSource = new LocalFilesystemDataSource({ repoRoot: fx.dir });
+      const all = await runGetRedeemCodes(
+        {},
+        {
+          dataSource,
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(all.codes[0]!.successfullyRedeemed, true);
+      assert.equal(all.codes[0]!.dedup.suppressedByOperator, true);
+
+      const active = await runGetRedeemCodes(
+        { status: "active_candidates" },
+        {
+          dataSource,
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(active.totalMatched, 0);
+      assert.deepEqual(active.codes, []);
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   it("marks partial data for malformed candidates/digests while preserving usable promo codes", async () => {
     const fx = makeTempFixture();
     try {
