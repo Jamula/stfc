@@ -981,13 +981,24 @@ export async function rollbackHistoricalMigrationUpload({
     await onExecutionUpdate(execution);
   }
   const deleteFailures: string[] = [];
-  for (const upload of execution.uploaded) {
+  const retryKeys =
+    execution.cleanup_failures.length > 0
+      ? execution.uploaded.filter((upload) =>
+          execution.cleanup_failures.some((failure) =>
+            failure.startsWith(`${upload.r2_key}:`)
+          )
+        )
+      : execution.uploaded;
+  for (const upload of retryKeys) {
     try {
       await deleteImpl({
         config,
         key: upload.r2_key,
         fetchImpl,
       });
+      execution.cleanup_failures = execution.cleanup_failures.filter(
+        (failure) => !failure.startsWith(`${upload.r2_key}:`)
+      );
     } catch (deleteError: unknown) {
       deleteFailures.push(
         `${upload.r2_key}: ${deleteError instanceof Error ? deleteError.message : String(deleteError)}`,
@@ -995,7 +1006,10 @@ export async function rollbackHistoricalMigrationUpload({
     }
   }
   if (deleteFailures.length > 0) {
-    execution.cleanup_failures = deleteFailures;
+    execution.cleanup_failures = [
+      ...execution.cleanup_failures,
+      ...deleteFailures,
+    ];
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
@@ -1020,6 +1034,7 @@ export async function applyHistoricalMigrationRepository({
   remoteConfig,
   fetchImpl,
   remoteVerifyImpl = getR2Object,
+  backupDir: ownerBackupDir,
   onExecutionUpdate,
 }: {
   sourceDir: string;
@@ -1029,6 +1044,7 @@ export async function applyHistoricalMigrationRepository({
   remoteConfig: R2Config;
   fetchImpl?: SignedR2FetchImpl;
   remoteVerifyImpl?: RemoteVerifyImpl;
+  backupDir?: string;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ backupDir: string }> {
   return withMigrationLifecycleLock(
@@ -1059,6 +1075,12 @@ export async function applyHistoricalMigrationRepository({
       JSON.stringify(execution.plan.files) !== JSON.stringify(plan.files)) {
     throw new Error("migration execution does not match the current repository plan");
   }
+  const plannedSourceDir = normalizeRelativePath(
+    path.relative(process.cwd(), path.resolve(sourceDir)),
+  );
+  if (execution.plan.source_dir !== plannedSourceDir) {
+    throw new Error("migration execution source directory differs from the apply source");
+  }
   if (remoteConfig.accountId !== execution.account_id) {
     throw new Error(
       `R2 account mismatch for migration apply: execution=${execution.account_id}, requested=${remoteConfig.accountId}`,
@@ -1086,9 +1108,31 @@ export async function applyHistoricalMigrationRepository({
   for (const file of plan.files) {
     await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
   }
+  const backupParent = ownerBackupDir ? path.resolve(ownerBackupDir) : tmpdir();
+  await mkdir(backupParent, { recursive: true });
+  const realBackupParent = await realpath(backupParent);
+  const realResolvedSource = await realpath(resolvedSource);
+  if (ownerBackupDir) {
+    const parentRelative = path.relative(realResolvedSource, realBackupParent);
+    if (
+      parentRelative === "" ||
+      (!parentRelative.startsWith("..") && !path.isAbsolute(parentRelative))
+    ) {
+      throw new Error("backup directory must not be inside the migration source worktree");
+    }
+  }
   const backupDir = await mkdtemp(
-    path.join(tmpdir(), "stfc-game-state-migration-"),
+    path.join(realBackupParent, "stfc-game-state-migration-"),
   );
+  const realBackupDir = await realpath(backupDir);
+  const backupRelative = path.relative(realResolvedSource, realBackupDir);
+  if (
+    backupRelative === "" ||
+    (!backupRelative.startsWith("..") && !path.isAbsolute(backupRelative))
+  ) {
+    await rm(backupDir, { recursive: true, force: true });
+    throw new Error("backup directory must not be inside the migration source worktree");
+  }
   execution.backup_dir = backupDir;
   const existingMetadata: string[] = [];
   const missingMetadata: string[] = [];
@@ -1195,6 +1239,12 @@ export async function applyHistoricalMigrationRepository({
       const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
       try {
         await lstat(absolute);
+        const existingBuffer = await readRegularMigrationFile(absolute);
+        if (existingBuffer.length !== file.size_bytes || sha256Hex(existingBuffer) !== file.sha256) {
+          restoreFailures.push(
+            `existing blob changed during recovery ${file.relative_path}; retained backup: ${backupDir}`,
+          );
+        }
       } catch (restoreError: unknown) {
         if (restoreError && typeof restoreError === "object" && "code" in restoreError && restoreError.code === "ENOENT") {
           try {
@@ -1297,6 +1347,7 @@ interface ParsedMigrationArgs {
   bucket: string;
   bucketExplicit: boolean;
   outDir: string | undefined;
+  backupDir: string | undefined;
   executionFile: string | undefined;
   ownerAuthorized: boolean;
   thresholdExceeded: boolean;
@@ -1311,6 +1362,7 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
     bucket: "stfc-game-state",
     bucketExplicit: false,
     outDir: undefined,
+    backupDir: undefined,
     executionFile: undefined,
     ownerAuthorized: false,
     thresholdExceeded: false,
@@ -1338,6 +1390,8 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
       out.bucketExplicit = true;
     } else if (arg === "--out-dir") {
       out.outDir = argv[++index] ?? "";
+    } else if (arg === "--backup-dir") {
+      out.backupDir = argv[++index] ?? "";
     } else if (arg === "--execution-file") {
       out.executionFile = argv[++index] ?? "";
     } else {
@@ -1364,7 +1418,7 @@ function printMigrationUsage(write: (value: string) => unknown): void {
   write(
     [
       "Usage:",
-      "  node scripts/migrate-historical-game-state.ts [--source-dir <path>] [--bucket <bucket>] [--out-dir <path>] [--owner-authorized]",
+      "  node scripts/migrate-historical-game-state.ts [--source-dir <path>] [--bucket <bucket>] [--out-dir <path>] [--backup-dir <path>] [--owner-authorized]",
       "",
       "Modes:",
       "  (default)               Print a dry-run migration plan; no files or R2 objects change.",
@@ -1555,6 +1609,7 @@ export async function runHistoricalMigrationCli({
           secretAccessKey,
           bucket: lockedExecution.plan.bucket,
         },
+        backupDir: args.backupDir,
         onExecutionUpdate: async (updatedExecution) => {
           await writeJsonAtomic(executionPath, updatedExecution);
         },
