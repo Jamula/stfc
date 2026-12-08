@@ -1746,7 +1746,9 @@ describe("scripts/discord-handler.ts", () => {
       nowFn: () => new Date("2026-06-02T06:48:00Z"),
       readFileImpl: createMemFs().readFile,
       writeFileImpl: async (filePath) => {
-        if (filePath.endsWith(".lineage.json")) throw fsError("EIO", "disk write failed");
+        if (filePath.endsWith(".lineage.json")) {
+          throw fsError("EIO", `disk write failed ${"m".repeat(2400)}`);
+        }
       },
       mkdirImpl: async () => {},
       runGit: async () => "",
@@ -1771,7 +1773,7 @@ describe("scripts/discord-handler.ts", () => {
             };
           }
           return init.method === "DELETE"
-            ? { ok: false, status: 403, text: async () => `delete denied ${"x".repeat(2400)}` }
+            ? { ok: false, status: 403, text: async () => "delete denied" }
             : { ok: true, status: 200, text: async () => "" };
         }
         discordPatch = String(init.body ?? "");
