@@ -16,6 +16,11 @@ on:
         required: true
         type: boolean
         default: false
+      restore_history:
+        description: "Explicitly allow captures older than the current roster"
+        required: true
+        type: boolean
+        default: false
       mode:
         description: "Observed-field merge mode"
         required: true
@@ -115,6 +120,7 @@ jobs:
             --capture-classification roster \
             --capture-batch "$ROSTER_SYNC_CAPTURE_BATCH" \
             --capture-selection-approved "${{ inputs.capture_selection_approved }}" \
+            --restore-history "${{ inputs.restore_history }}" \
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \
             --open-pr ${{ inputs.open_pr }}

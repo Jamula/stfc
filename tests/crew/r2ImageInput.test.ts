@@ -126,6 +126,47 @@ describe("crew R2 image input", () => {
     }
   });
 
+  it("sorts captures by parsed timestamp across fractional precision", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-timestamp-order-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/fractional.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:00:00.1Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/whole-second.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:00:00Z",
+            account: "main",
+            classification: "roster",
+          },
+        ],
+      }), "utf8");
+
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+      });
+      assert.deepEqual(
+        captures.map((capture) => capture.capture_id),
+        ["whole-second", "fractional"],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("requires verified labels or an explicit approved producer selection", async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-selection-"));
     try {

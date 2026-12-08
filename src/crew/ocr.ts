@@ -58,8 +58,8 @@ export const OcrCaptureObservationSchema = z.object({
       id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/).optional(),
       name: z.string().min(1).optional(),
       owned: z.boolean().optional(),
-      level: z.number().int().min(1).max(100).optional(),
-      rank: z.number().int().min(1).max(5).optional(),
+      level: z.number().int().optional(),
+      rank: z.number().int().optional(),
       promotions: z.number().int().min(0).optional(),
       confidence: z
         .object({
@@ -78,10 +78,16 @@ export const OcrCaptureObservationSchema = z.object({
 export interface OcrTextResult {
   text: string;
   confidence?: Partial<OcrFieldConfidence>;
-  lines?: Array<{
-    text: string;
-    confidence: Partial<OcrFieldConfidence>;
-  }>;
+  lines?: OcrTextLine[];
+}
+
+interface OcrTextLine {
+  text: string;
+  confidence: Partial<OcrFieldConfidence>;
+  left?: number;
+  top?: number;
+  width?: number;
+  height?: number;
 }
 
 export interface OcrScreenshotInput {
@@ -308,7 +314,14 @@ function confidenceFromTsvWords(
 function parseTesseractTsv(
   raw: string,
 ): OcrTextResult {
-  const lines = new Map<string, Array<{ text: string; confidence: number }>>();
+  const lines = new Map<string, Array<{
+    text: string;
+    confidence: number;
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  }>>();
   for (const row of raw.split(/\r?\n/).slice(1)) {
     const columns = row.split("\t");
     if (columns.length < 12) continue;
@@ -317,13 +330,50 @@ function parseTesseractTsv(
     const key = columns.slice(2, 5).join(":");
     const confidence = Number(columns[10]);
     const values = lines.get(key) ?? [];
-    values.push({ text, confidence });
+    values.push({
+      text,
+      confidence,
+      left: Number(columns[6]),
+      top: Number(columns[7]),
+      width: Number(columns[8]),
+      height: Number(columns[9]),
+    });
     lines.set(key, values);
   }
-  const reconstructedLines = [...lines.values()].map((words) => ({
-    text: words.map((word) => word.text).join(" "),
-    confidence: confidenceFromTsvWords(words),
-  }));
+  const reconstructedLines = [...lines.values()].flatMap((words) => {
+    const sorted = [...words].sort((a, b) => a.left - b.left);
+    const runs: Array<typeof words> = [];
+    let run: typeof words = [];
+    for (const word of sorted) {
+      const previous = run.at(-1);
+      const gap = previous
+        ? word.left - (previous.left + previous.width)
+        : 0;
+      const threshold = previous
+        ? Math.max(previous.height, word.height) * 2
+        : 0;
+      if (previous && gap > threshold) {
+        runs.push(run);
+        run = [];
+      }
+      run.push(word);
+    }
+    if (run.length > 0) runs.push(run);
+    return runs;
+  }).map((words) => {
+    const left = Math.min(...words.map((word) => word.left));
+    const top = Math.min(...words.map((word) => word.top));
+    const right = Math.max(...words.map((word) => word.left + word.width));
+    const bottom = Math.max(...words.map((word) => word.top + word.height));
+    return {
+      text: words.map((word) => word.text).join(" "),
+      confidence: confidenceFromTsvWords(words),
+      left,
+      top,
+      width: right - left,
+      height: bottom - top,
+    };
+  });
   return {
     text: reconstructedLines.map((line) => line.text).join("\n"),
     lines: reconstructedLines,
@@ -403,10 +453,17 @@ function isOrdinaryUiText(text: string): boolean {
 
 function isFieldOrStatusContinuation(text: string): boolean {
   const withoutRecognizedTokens = text
-    .replace(/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)\s*[:=-]?\s*\d{1,3}\b/gi, "")
+    .replace(/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)\s*[:=-]?\s*\d+\b/gi, "")
     .replace(/\b(?:unowned|not owned|locked|missing)\b/gi, "")
     .replace(/[\s|,:=-]/g, "");
   return withoutRecognizedTokens.length === 0;
+}
+
+function hasLineCoordinates(
+  line: { left?: number; top?: number; width?: number; height?: number },
+): boolean {
+  return [line.left, line.top, line.width, line.height]
+    .every((value) => typeof value === "number" && Number.isFinite(value));
 }
 
 function textObservationNameCandidates(
@@ -415,10 +472,10 @@ function textObservationNameCandidates(
   const nameCandidates = text
     .replace(/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?)\b[^|]*$/gi, "")
     .replace(/[|,:]+/g, " ")
-    .replace(/\b(?:level|lv\.?|lvl)\s*[:=-]?\s*\d{1,3}\b/gi, "")
-    .replace(/\b(?:rank|pips?|promotions?|tiers?)\s*[:=-]?\s*\d\b/gi, "")
-    .replace(/\b\d{1,3}\s*\/\s*\d\b/g, "")
-    .replace(/\b\d{1,3}\b/g, "")
+    .replace(/\b(?:level|lv\.?|lvl)\s*[:=-]?\s*\d+\b/gi, "")
+    .replace(/\b(?:rank|pips?|promotions?|tiers?)\s*[:=-]?\s*\d+\b/gi, "")
+    .replace(/\b\d+\s*\/\s*\d+\b/g, "")
+    .replace(/\b\d+\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
   return [
@@ -443,13 +500,19 @@ function parseTextObservation(
     .replace(/\s+/g, " ")
     .trim();
   const level = parseInteger(cleaned, /\b(?:level|lv\.?|lvl)\s*[:=-]?\s*(\d{1,3})\b/i);
-  const rank = parseInteger(cleaned, /\b(?:rank|pips?)\s*[:=-]?\s*(\d)\b/i);
+  const rank = parseInteger(cleaned, /\b(?:rank|pips?)\s*[:=-]?\s*(\d+)\b/i);
   const promotionValue = parseInteger(
     cleaned,
     /\bpromotions?\s*[:=-]?\s*(\d+)\b/i,
   );
   const tier = parseInteger(cleaned, /\btiers?\s*[:=-]?\s*(\d+)\b/i);
   const promotions = promotionValue ?? (tier !== undefined && tier > 0 ? tier - 1 : undefined);
+  const validLevel = level !== undefined && level >= 1 && level <= 100
+    ? level
+    : undefined;
+  const validRank = rank !== undefined && rank >= 1 && rank <= 5
+    ? rank
+    : undefined;
   const candidates = textObservationNameCandidates(cleaned);
   let officer: OfficerDatabase["officers"][number] | undefined;
   let rawName = "";
@@ -473,15 +536,15 @@ function parseTextObservation(
     id: officer.id,
     name: rawName || officer.name,
     owned,
-    ...(level !== undefined ? { level } : {}),
-    ...(rank !== undefined ? { rank } : {}),
+    ...(validLevel !== undefined ? { level: validLevel } : {}),
+    ...(validRank !== undefined ? { rank: validRank } : {}),
     ...(promotions !== undefined ? { promotions } : {}),
     captureRef,
     fieldCaptureRefs: {
       name: captureRef,
       owned: captureRef,
-      ...(level !== undefined ? { level: captureRef } : {}),
-      ...(rank !== undefined ? { rank: captureRef } : {}),
+      ...(validLevel !== undefined ? { level: captureRef } : {}),
+      ...(validRank !== undefined ? { rank: captureRef } : {}),
       ...(promotions !== undefined ? { promotions: captureRef } : {}),
     },
   };
@@ -528,21 +591,88 @@ function parseTextObservations(
   observations: OcrOfficerObservation[];
   unmatchedNames: string[];
 } {
-  const sourceLines = textResult.lines?.map((line) => ({
+  const sourceLines: OcrTextLine[] = textResult.lines?.map((line) => ({
     ...line,
     confidence: { ...textResult.confidence, ...line.confidence },
   })) ?? textResult.text
     .split(/\r?\n/)
     .map((text) => ({ text, confidence: textResult.confidence ?? {} }));
-  const groups: Array<Array<{
-    text: string;
-    confidence: Partial<OcrFieldConfidence>;
-  }>> = [];
-  let current: Array<{
-    text: string;
-    confidence: Partial<OcrFieldConfidence>;
-  }> = [];
-  for (const sourceLine of sourceLines) {
+  type SourceLine = typeof sourceLines[number];
+  const groups: OcrTextLine[][] = [];
+  let current: OcrTextLine[] = [];
+  const isRecognizedOfficerLine = (sourceLine: SourceLine): boolean =>
+    textObservationNameCandidates(sourceLine.text.trim()).some(
+      (candidate) => candidate.length > 0 && findOfficer(candidate, lookup) !== undefined,
+    );
+  const officerAnchors = sourceLines.filter((sourceLine) =>
+    isRecognizedOfficerLine(sourceLine) ||
+    (
+      hasLineCoordinates(sourceLine) &&
+      !isFieldOrStatusContinuation(sourceLine.text.trim()) &&
+      !isOrdinaryUiText(sourceLine.text.trim())
+    ),
+  );
+  const recognizedAnchorCount = officerAnchors
+    .filter(isRecognizedOfficerLine)
+    .length;
+  const useSpatialGrouping =
+    recognizedAnchorCount > 1 &&
+    officerAnchors.every(hasLineCoordinates);
+
+  const spatialGroups = new Map<SourceLine, SourceLine[]>();
+  for (const anchor of officerAnchors) spatialGroups.set(anchor, [anchor]);
+  for (const sourceLine of useSpatialGrouping ? sourceLines : []) {
+    if (spatialGroups.has(sourceLine)) continue;
+    if (!isFieldOrStatusContinuation(sourceLine.text.trim()) ||
+        !hasLineCoordinates(sourceLine)) {
+      spatialGroups.set(sourceLine, [sourceLine]);
+      continue;
+    }
+    const lineCenter = sourceLine.left! + sourceLine.width! / 2;
+    const precedingAnchors = officerAnchors
+      .filter((anchor) => anchor.top! <= sourceLine.top!);
+    const latestAnchorTop = Math.max(
+      ...precedingAnchors.map((anchor) => anchor.top!),
+    );
+    const latestRowAnchors = precedingAnchors.filter((anchor) =>
+      Math.abs(anchor.top! - latestAnchorTop) <=
+        Math.max(anchor.height!, sourceLine.height!),
+    );
+    const candidates = latestRowAnchors
+      .map((anchor) => ({
+        anchor,
+        distance: Math.abs(
+          lineCenter - (anchor.left! + anchor.width! / 2),
+        ),
+      }))
+      .sort((a, b) => a.distance - b.distance);
+    const nearestDistance = candidates[0]?.distance;
+    const candidateTolerance = Math.max(
+      sourceLine.height! * 2,
+      sourceLine.width! * 0.5,
+    );
+    const alignedCandidates = nearestDistance === undefined
+      ? []
+      : candidates
+          .filter((candidate) =>
+            candidate.distance <=
+              nearestDistance + candidateTolerance,
+          )
+          .sort((a, b) => a.distance - b.distance);
+    if (
+      alignedCandidates.length === 0 ||
+      alignedCandidates.length > 1
+    ) {
+      throw new OcrError(
+        `Ambiguous OCR layout for capture '${captureRef}'; cannot safely associate fields.`,
+      );
+    }
+    spatialGroups.get(alignedCandidates[0]!.anchor)!.push(sourceLine);
+  }
+  if (useSpatialGrouping) {
+    groups.push(...spatialGroups.values());
+  }
+  for (const sourceLine of useSpatialGrouping ? [] : sourceLines) {
     const line = sourceLine.text.trim();
     if (!line) continue;
     const startsOfficer = textObservationNameCandidates(line).some(
@@ -552,15 +682,15 @@ function parseTextObservations(
       isFieldOrStatusContinuation(line);
     if (startsOfficer) {
       if (current.length > 0) groups.push(current);
-      current = [{ text: line, confidence: sourceLine.confidence }];
+      current = [sourceLine];
     } else if (isOfficerContinuation) {
       if (current.length > 0) {
-        current.push({ text: line, confidence: sourceLine.confidence });
+        current.push(sourceLine);
       }
     } else {
       if (current.length > 0) groups.push(current);
       current = [];
-      groups.push([{ text: line, confidence: sourceLine.confidence }]);
+      groups.push([sourceLine]);
     }
   }
   if (current.length > 0) groups.push(current);
@@ -636,8 +766,16 @@ function parseJsonObservation(
       }));
       continue;
     }
-    const level = item.level;
-    const rank = item.rank;
+    const level = item.level !== undefined &&
+      item.level >= 1 &&
+      item.level <= 100
+      ? item.level
+      : undefined;
+    const rank = item.rank !== undefined &&
+      item.rank >= 1 &&
+      item.rank <= 5
+      ? item.rank
+      : undefined;
     observations.push(OcrOfficerObservationSchema.parse({
       id: officer.id,
       name: officer.name,

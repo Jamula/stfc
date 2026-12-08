@@ -13,6 +13,7 @@ import {
   type CommandRunner,
 } from "../../src/crew/rosterSync.ts";
 import { loadRoster, saveRoster } from "../../src/crew/roster.ts";
+import type { R2CaptureSource } from "../../src/crew/r2Capture.ts";
 import { rosterSync } from "../../src/skills/rosterSync.ts";
 
 type CommandCall = Parameters<CommandRunner["run"]>[0];
@@ -265,6 +266,195 @@ describe("roster sync PR automation", () => {
     }
   });
 
+  it("rejects stale R2 replay unless restore-history is explicit", async () => {
+    const dir = await rosterSyncTestDirectory("stale-capture");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-05");
+      await fs.mkdir(batchDir, { recursive: true });
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-06T20:00:00.000Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-05/historical.png",
+            content_type: "image/png",
+            captured_at: "2026-12-05T20:00:00.250Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-05/fresh-unrelated.png",
+            content_type: "image/png",
+            captured_at: "2026-12-07T20:00:00.250Z",
+            account: "main",
+            classification: "roster",
+          },
+        ],
+      }), "utf8");
+
+      const baseArgs = [
+        "--account",
+        "main",
+        "--metadata-dir",
+        metadataDir,
+        "--capture-classification",
+        "roster",
+        "--capture-batch",
+        "2026-12-05",
+        "--mode",
+        "overwrite",
+      ];
+      const r2Source: R2CaptureSource = {
+        async download(_capture, outputPath) {
+          await fs.writeFile(outputPath, Buffer.from([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+          ]));
+        },
+      };
+      const extractor = {
+        async extract() {
+          return {
+            text: "James T. Kirk Level 40 Rank 3 Promotions 2",
+            confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+          };
+        },
+      };
+
+      const rejected = await rosterSync({
+        argv: baseArgs,
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+        r2Source,
+        extractor,
+      });
+      assert.equal(rejected.exitCode, 1);
+      assert.match(JSON.stringify(rejected.result), /older than roster 'main'/);
+
+      const restored = await rosterSync({
+        argv: [...baseArgs, "--restore-history"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-08T12:00:00Z"),
+        writer: { log: () => undefined, error: () => undefined },
+        r2Source,
+        extractor,
+      });
+      assert.equal(restored.exitCode, 0);
+      const roster = await loadRoster(rosterPath);
+      assert.equal(roster.last_updated, "2026-12-07T20:00:00.250Z");
+      assert.deepEqual(roster.officers, [{
+        id: "kirk",
+        owned: true,
+        level: 40,
+        rank: 3,
+        promotions: 2,
+      }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("persists accepted R2 freshness through a timestamp-only PR", async () => {
+    const dir = await rosterSyncTestDirectory("r2-timestamp-only");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-07");
+      await fs.mkdir(batchDir, { recursive: true });
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-06T20:00:00.000Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [{
+          r2_bucket: "stfc-captures",
+          r2_key: "2026-12-07/current.png",
+          content_type: "image/png",
+          captured_at: "2026-12-07T20:00:00.250Z",
+          account: "main",
+          classification: "roster",
+        }],
+      }), "utf8");
+      const { runner, calls } = skillPublicationRunner({ rosterPath });
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-07",
+          "--mode",
+          "overwrite",
+          "--open-pr",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-08T12:00:00Z"),
+        writer: { log: () => undefined, error: () => undefined },
+        commandRunner: runner,
+        r2Source: {
+          async download(_capture, outputPath) {
+            await fs.writeFile(outputPath, Buffer.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            ]));
+          },
+        },
+        extractor: {
+          async extract() {
+            return {
+              text: "James T. Kirk Level 45 Rank 4 Promotions 3",
+              confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+            };
+          },
+        },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.equal((result.result as { changed: boolean }).changed, true);
+      assert.equal((result.result as { timestampOnly?: boolean }).timestampOnly, true);
+      assert.equal(
+        (await loadRoster(rosterPath)).last_updated,
+        "2026-12-07T20:00:00.250Z",
+      );
+      assert.equal(calls.some((call) => call.args[0] === "add"), true);
+      assert.equal(calls.some((call) => call.args.includes("commit")), true);
+      assert.equal(calls.some((call) => call.command === "gh"), true);
+      assert.equal(
+        (result.result as { pr?: { url?: string } }).pr?.url,
+        "https://github.com/Jamula/stfc/pull/499",
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("creates a safe branch and timestamp", () => {
     const now = new Date("2026-12-06T20:38:36.045Z");
     assert.equal(createSafeRosterSyncTimestamp(now), "2026-12-06T20-38-36Z");
@@ -456,6 +646,7 @@ describe("roster sync PR automation", () => {
         }],
       }), "utf8");
       const { runner, calls } = skillPublicationRunner({ rosterPath });
+      const logs: string[] = [];
 
       const result = await rosterSync({
         argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
@@ -463,7 +654,10 @@ describe("roster sync PR automation", () => {
         officerDatabasePath: "data/crew/officers.json",
         now: () => new Date("2026-12-06T20:38:36Z"),
         commandRunner: runner,
-        writer: { log: () => undefined, error: () => undefined },
+        writer: {
+          log: (...parts) => logs.push(parts.join(" ")),
+          error: () => undefined,
+        },
       });
 
       assert.equal(result.exitCode, 0);
@@ -493,6 +687,10 @@ describe("roster sync PR automation", () => {
       assert.ok(pushIndex < ghIndex);
       assert.deepEqual(calls[ghIndex]?.args.slice(0, 2), ["pr", "create"]);
       assert.ok(calls[ghIndex]?.args.includes("--draft"));
+      assert.ok(logs.some((line) =>
+        line.includes("https://github.com/Jamula/stfc/pull/499") &&
+        line.includes("roster-sync/main-2026-12-06T20-38-36Z")
+      ));
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -885,6 +1083,66 @@ describe("roster sync PR automation", () => {
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
       assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 1/);
       assert.match(logs.join("\n"), /found no changes/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("logs extraction diagnostics before a merge failure", async () => {
+    const dir = await rosterSyncTestDirectory("diagnostics-before-merge");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [
+          {
+            name: "James T. Kirk",
+            owned: true,
+            level: 45,
+            rank: 4,
+            promotions: 3,
+            confidence: {
+              name: 0.4,
+              level: 0.4,
+              rank: 0.4,
+              promotions: 0.4,
+            },
+          },
+          {
+            name: "Unknown Officer",
+            owned: true,
+            level: 10,
+            rank: 1,
+            promotions: 0,
+          },
+        ],
+      }), "utf8");
+      const logs: string[] = [];
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          fixture,
+          "--mode",
+          "overwrite",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: {
+          log: (...parts) => logs.push(parts.join(" ")),
+          error: (...parts) => logs.push(parts.join(" ")),
+        },
+      });
+
+      assert.equal(result.exitCode, 1);
+      assert.match(
+        JSON.stringify(result.result),
+        /Refusing overwrite: OCR contains unmatched officer cards/,
+      );
+      assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
+      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 4/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

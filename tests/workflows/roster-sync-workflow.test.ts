@@ -50,6 +50,10 @@ describe("roster-sync workflow guardrails", () => {
       source,
       /--capture-selection-approved "\$\{\{ inputs\.capture_selection_approved \}\}"/,
     );
+    assert.match(
+      source,
+      /--restore-history "\$\{\{ inputs\.restore_history \}\}"/,
+    );
     assert.match(source, /apt-get install .*tesseract-ocr tesseract-ocr-eng/);
     assert.match(source, /tesseract --list-langs \| grep -Fx eng/);
     const syncStep = workflow.jobs.sync?.steps.find((step) =>

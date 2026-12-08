@@ -282,7 +282,7 @@ export async function loadR2CaptureManifest(args: {
     );
   }
   return [...unique.values()].sort((a, b) =>
-    a.created_at.localeCompare(b.created_at) ||
+    Date.parse(a.created_at) - Date.parse(b.created_at) ||
     a.capture_id.localeCompare(b.capture_id),
   );
 }

@@ -84,6 +84,128 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("uses TSV coordinates to associate multi-column card fields", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-columns-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t50\t20\t95\tSpock",
+              "5\t1\t1\t1\t1\t2\t400\t0\t40\t20\t95\tKirk",
+              "5\t1\t1\t1\t2\t1\t0\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t2\t2\t70\t30\t20\t20\t90\t30",
+              "5\t1\t1\t1\t3\t1\t400\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t3\t2\t470\t30\t20\t20\t90\t40",
+              "5\t1\t1\t1\t4\t1\t0\t60\t40\t20\t90\tRank",
+              "5\t1\t1\t1\t4\t2\t50\t60\t10\t20\t90\t3",
+              "5\t1\t1\t1\t5\t1\t400\t60\t40\t20\t90\tRank",
+              "5\t1\t1\t1\t5\t2\t450\t60\t10\t20\t90\t4",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor,
+      });
+      const spock = extraction.observations.find((item) => item.id === "spock");
+      const kirk = extraction.observations.find((item) => item.id === "kirk");
+      assert.deepEqual(
+        spock && { level: spock.level, rank: spock.rank },
+        { level: 30, rank: 3 },
+      );
+      assert.deepEqual(
+        kirk && { level: kirk.level, rank: kirk.rank },
+        { level: 40, rank: 4 },
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects TSV fields centered between same-row officer anchors", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-ambiguous-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t80\t20\t95\tSpock",
+              "5\t1\t1\t1\t1\t2\t200\t0\t60\t20\t95\tKirk",
+              "5\t1\t1\t1\t2\t1\t100\t30\t80\t20\t90\tLevel30",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+
+      await assert.rejects(
+        extractRosterObservations({
+          screenshotPaths: [png],
+          database,
+          extractor,
+        }),
+        /Ambiguous OCR layout/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("isolates unknown TSV card fields between recognized columns", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-unknown-column-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t50\t20\t95\tSpock",
+              "5\t1\t1\t1\t1\t2\t200\t0\t80\t20\t80\tUnknown",
+              "5\t1\t1\t1\t1\t3\t290\t0\t60\t20\t80\tAdmiral",
+              "5\t1\t1\t1\t1\t4\t400\t0\t40\t20\t95\tKirk",
+              "5\t1\t1\t1\t2\t1\t0\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t2\t2\t70\t30\t20\t20\t90\t30",
+              "5\t1\t1\t1\t3\t1\t200\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t3\t2\t270\t30\t20\t20\t90\t50",
+              "5\t1\t1\t1\t4\t1\t400\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t4\t2\t470\t30\t20\t20\t90\t40",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor,
+      });
+      const spock = extraction.observations.find((item) => item.id === "spock");
+      const kirk = extraction.observations.find((item) => item.id === "kirk");
+      assert.equal(spock?.level, 30);
+      assert.equal(kirk?.level, 40);
+      assert.deepEqual(extraction.unmatchedNames, ["Unknown Admiral"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses confidence from combined Tesseract statistic tokens", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-combined-"));
@@ -833,6 +955,63 @@ describe("crew OCR extraction", () => {
         officerId: "kirk",
         missingFields: ["rank"],
       }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats out-of-range text readings as incomplete instead of throwing", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-out-of-range-"));
+    try {
+      const fixture = path.join(dir, "capture.png");
+      await fs.writeFile(fixture, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+        extractor: {
+          async extract() {
+            return {
+              text: "Spock | Level 450 | Rank 8",
+              confidence: { name: 0.9, level: 0.9, rank: 0.9 },
+            };
+          },
+        },
+      });
+      assert.equal(extraction.observations[0]?.level, undefined);
+      assert.equal(extraction.observations[0]?.rank, undefined);
+      assert.deepEqual(extraction.incompleteOfficerCards, [{
+        captureRef: "capture.png",
+        officerName: "Spock",
+        officerId: "spock",
+        missingFields: ["level", "rank"],
+      }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps recognition for multi-digit out-of-range ranks", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-multidigit-rank-"));
+    try {
+      const fixture = path.join(dir, "capture.txt");
+      await fs.writeFile(
+        fixture,
+        "Spock | Level 30 | Rank 10\n",
+        "utf8",
+      );
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      assert.equal(extraction.observations[0]?.id, "spock");
+      assert.equal(extraction.observations[0]?.level, 30);
+      assert.equal(extraction.observations[0]?.rank, undefined);
+      assert.deepEqual(
+        extraction.incompleteOfficerCards[0]?.missingFields,
+        ["rank"],
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

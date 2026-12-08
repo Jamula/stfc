@@ -43,6 +43,7 @@ export interface RosterSyncOptions {
   captureBatch?: string;
   captureClassification?: "roster";
   captureSelectionApproved?: boolean;
+  restoreHistory?: boolean;
   screenshotsDir?: string;
   now?: () => Date;
   writer?: Writer;
@@ -71,7 +72,8 @@ function parseFlags(args: string[]): ParsedFlags {
       if (
         name === "dry-run" ||
         name === "open-pr" ||
-        name === "capture-selection-approved"
+        name === "capture-selection-approved" ||
+        name === "restore-history"
       ) {
         if (rawValue !== "true" && rawValue !== "false") {
           throw new RosterSyncError(`Expected --${name}=true or --${name}=false.`);
@@ -85,7 +87,8 @@ function parseFlags(args: string[]): ParsedFlags {
     if (
       key === "dry-run" ||
       key === "open-pr" ||
-      key === "capture-selection-approved"
+      key === "capture-selection-approved" ||
+      key === "restore-history"
     ) {
       const next = args[i + 1];
       if (next === "true" || next === "false") {
@@ -244,6 +247,10 @@ export async function rosterSync(
       parsed.bools["capture-selection-approved"] ??
       opts.captureSelectionApproved ??
       false;
+    const restoreHistory =
+      parsed.bools["restore-history"] ??
+      opts.restoreHistory ??
+      false;
     const exportOutFile = parsed.values.out?.trim();
 
     if (!screenshots && !metadataDir) {
@@ -287,6 +294,7 @@ export async function rosterSync(
       }
     }
     let existingRoster;
+    let rosterExists = true;
     try {
       existingRoster = await loadRoster(rosterPath);
     } catch (err) {
@@ -294,6 +302,7 @@ export async function rosterSync(
         err instanceof RosterFileError &&
         /\bENOENT\b/.test(err.message)
       ) {
+        rosterExists = false;
         existingRoster = {
           account,
           last_updated: now().toISOString(),
@@ -324,6 +333,22 @@ export async function rosterSync(
         if (captures.length === 0) {
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
           return { result: { error: "no-captures" }, exitCode: 1 };
+        }
+        const captureTimestamps = captures.map((capture) =>
+          Date.parse(capture.created_at)
+        );
+        const oldestCaptureTimestamp = Math.min(...captureTimestamps);
+        const rosterFreshness = Date.parse(existingRoster.last_updated);
+        if (
+          rosterExists &&
+          !restoreHistory &&
+          oldestCaptureTimestamp < rosterFreshness
+        ) {
+          throw new RosterSyncError(
+            `R2 capture batch '${captureBatch}' contains a capture older than roster ` +
+            `'${account}' updated at ${existingRoster.last_updated}; use --restore-history ` +
+            "to approve the rollback.",
+          );
         }
         temporaryDirectory = await fs.mkdtemp(path.join(tmpdir(), "stfc-roster-sync-r2-"));
         const r2Source =
@@ -358,11 +383,29 @@ export async function rosterSync(
       }
     }
 
+    if (extraction.unmatchedNames.length > 0) {
+      writer.log(
+        `WARNING unmatched OCR names: ${extraction.unmatchedNames.join(", ")}`,
+      );
+    }
+    if (extraction.lowConfidenceFields.length > 0) {
+      writer.log(
+        `WARNING low-confidence OCR fields: ${extraction.lowConfidenceFields.length}`,
+      );
+    }
+    if (extraction.incompleteOfficerCards.length > 0) {
+      writer.log(
+        `WARNING incomplete OCR officer cards: ${extraction.incompleteOfficerCards.length}`,
+      );
+    }
+
     const nextRoster = mergeRosterWithOcr({
       before: existingRoster,
       observations: extraction.observations,
       mode,
-      now: now(),
+      now: captures.length > 0
+        ? new Date(Math.max(...captures.map((capture) => Date.parse(capture.created_at))))
+        : now(),
       unmatchedNames: extraction.unmatchedNames,
     });
     const diff = diffRosters(existingRoster, nextRoster);
@@ -383,37 +426,32 @@ export async function rosterSync(
       );
     }
 
-    if (extraction.unmatchedNames.length > 0) {
-      writer.log(
-        `WARNING unmatched OCR names: ${extraction.unmatchedNames.join(", ")}`,
-      );
-    }
-    if (extraction.lowConfidenceFields.length > 0) {
-      writer.log(
-        `WARNING low-confidence OCR fields: ${extraction.lowConfidenceFields.length}`,
-      );
-    }
-    if (extraction.incompleteOfficerCards.length > 0) {
-      writer.log(
-        `WARNING incomplete OCR officer cards: ${extraction.incompleteOfficerCards.length}`,
-      );
-    }
+    const freshnessChanged =
+      captures.length > 0 &&
+      nextRoster.last_updated !== existingRoster.last_updated;
 
     if (diff.changes.length === 0) {
       writer.log(`Roster sync '${account}' found no changes.`);
-      return {
-        result: {
-          account,
-          diff,
-          extraction,
-          spocksExport,
-          ...(exportOutFile
-            ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
-            : {}),
-          changed: false,
-        },
-        exitCode: 0,
-      };
+      if (freshnessChanged) {
+        writer.log(
+          `${dryRun ? "Dry-run would update" : "Updated"} roster freshness to ` +
+          `${nextRoster.last_updated} without officer changes.`,
+        );
+      } else {
+        return {
+          result: {
+            account,
+            diff,
+            extraction,
+            spocksExport,
+            ...(exportOutFile
+              ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
+              : {}),
+            changed: false,
+          },
+          exitCode: 0,
+        };
+      }
     }
 
     if (!dryRun) {
@@ -456,6 +494,9 @@ export async function rosterSync(
             body,
             runner: opts.commandRunner,
           });
+          writer.log(
+            `Opened draft roster-sync PR ${pr.url ?? "(URL unavailable)"} from ${pr.branch}.`,
+          );
         } else {
           await recoverRosterSyncBaseCheckout({
             account,
@@ -500,6 +541,9 @@ export async function rosterSync(
           ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
           : {}),
         changed: true,
+        ...(freshnessChanged && diff.changes.length === 0
+          ? { timestampOnly: true }
+          : {}),
         dryRun,
         pr,
       },
