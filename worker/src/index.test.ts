@@ -456,6 +456,19 @@ describe("/game-state command", () => {
           };
         }
         if (parsed.hostname === "account123.r2.cloudflarestorage.com") {
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              headers: new Headers({
+                "content-length": String(originalBytes.byteLength),
+                "content-type": "image/png",
+                "x-amz-meta-sha256": createHash("sha256").update(originalBytes).digest("hex"),
+              }),
+              arrayBuffer: async () => originalBytes,
+              text: async () => "",
+            };
+          }
           if (init.method === "PUT") {
             r2Objects.set(parsed.pathname.slice(1), init.body as Buffer);
           }

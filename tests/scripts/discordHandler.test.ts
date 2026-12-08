@@ -1078,7 +1078,13 @@ describe("scripts/discord-handler.ts", () => {
           };
         }
         if (isHost(url, "account123.r2.cloudflarestorage.com")) {
-          return { ok: true, status: 200, text: async () => "" };
+          return {
+            ok: true,
+            status: 200,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
         }
         return { ok: true, status: 200, text: async () => "{}" };
       },
@@ -1373,7 +1379,7 @@ describe("scripts/discord-handler.ts", () => {
         assert.equal(
           attempts,
           scenario.endsWith("uncertain")
-            ? (scenario.startsWith("retry") ? 3 : 2)
+            ? (scenario.startsWith("retry") ? 2 : 1)
             : (scenario.startsWith("retry") ? 2 : 1),
         );
         assert.equal(reconciliations, scenario.startsWith("retry") ? 1 : 0);
@@ -1383,16 +1389,14 @@ describe("scripts/discord-handler.ts", () => {
           assert.equal(manifest.files[0].r2_bucket, "stfc-game-state");
         }
         if (scenario.endsWith("uncertain")) {
-          if (scenario.startsWith("retry")) {
-            assert.match(stderr.text(), /publication uncertain;.*preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png/);
-            assert.match(stderr.text(), /recovery reservation: data\/discord\/game-state\/2026-06-02\/_index\.json/);
-            assert.match(response, /publication uncertain;.*preserved R2 object/);
-            assert.match(response, /object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
-          } else {
-            assert.match(stderr.text(), /R2 reconciliation reservation publication uncertain; object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
-            assert.match(response, /R2 reconciliation reservation publication uncertain/);
-            assert.match(response, /object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
-          }
+          assert.match(
+            stderr.text(),
+            /R2 recovery: preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png; publication status: uncertain/,
+          );
+          assert.match(
+            response,
+            /R2 recovery: preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png; publication status: uncertain/,
+          );
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });

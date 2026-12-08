@@ -1913,9 +1913,14 @@ async function handleGameStateCommand({
           });
         } catch (confirmationError: unknown) {
           publicationUncertain = true;
-          throw new R2PreservationError(
+          throw new R2VerificationFailureError(
             `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain (${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}); original push failed (${error instanceof Error ? error.message : String(error)})`,
-            { cause: new AggregateError([error, confirmationError]) },
+            {
+              preserveObject: true,
+              recoveryLocation: `${upload.bucket}/${upload.key}`,
+              cleanupOutcome: "not attempted",
+              cause: new AggregateError([error, confirmationError]),
+            },
           );
         }
         if (!commitPushed) throw error;
