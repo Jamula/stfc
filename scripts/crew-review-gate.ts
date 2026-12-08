@@ -131,8 +131,8 @@ function firstNonEmptyLine(body: string): string {
 
 function eventTimestamp(comment: ReviewComment): number {
   const candidate =
-    comment.submittedAt ??
     comment.updatedAt ??
+    comment.submittedAt ??
     comment.createdAt ??
     null;
   if (!candidate || !isValidRfc3339Timestamp(candidate)) return -1;

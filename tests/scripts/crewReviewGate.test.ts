@@ -1,5 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 
 import {
   evaluatePullRequestReviewGate,
@@ -8,6 +10,7 @@ import {
   formatReviewGateReport,
   formatLocalAcceptanceReport,
   parsePullRequestNumbers,
+  inspectLocalV15Acceptance,
 } from "../../scripts/crew-review-gate.ts";
 
 function approvedPullRequest(number = 90) {
@@ -158,6 +161,25 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
   });
 
+  it("orders an edited review by updatedAt rather than submittedAt", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T12:00:00Z", updatedAt: "2026-12-06T12:00:00Z" },
+      ],
+      reviews: [
+        {
+          author: { login: "garak" },
+          state: "CHANGES_REQUESTED",
+          body: "**CHANGES_REQUESTED**\nGarak found a blocker.",
+          submittedAt: "2026-12-06T11:00:00Z",
+          updatedAt: "2026-12-06T13:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+  });
+
   it("requires the approval header to be the first non-empty line", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
@@ -302,5 +324,104 @@ describe("crew review gate", () => {
       result.items.find((item) => item.gate === "Independent review gate")?.status,
       "BLOCKED",
     );
+  });
+
+  it("inspector fails closed for an incomplete temporary checkout", () => {
+    const root = fs.mkdtempSync(path.join(process.cwd(), "test-tmp-crew-gate-"));
+    try {
+      fs.mkdirSync(path.join(root, "specs", "004-crew-optimizer"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "specs", "004-crew-optimizer", "spec.md"),
+        "FR-017 private R2 authorized R2 access path MUST NOT treat Discord CDN\nFR-019 MUST NOT auto-merge",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(root, ".gitignore"),
+        "data/crew/poc-screenshots/\ndata/crew/ocr-poc/",
+        "utf8",
+      );
+      fs.writeFileSync(path.join(root, "package.json"), JSON.stringify({ scripts: {} }), "utf8");
+
+      const result = inspectLocalV15Acceptance(root);
+      assert.equal(result.ready, false);
+      assert.equal(
+        result.items.find((item) => item.gate === "Private R2 and capture metadata contract")?.status,
+        "PASS",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "Screenshot privacy guard")?.status,
+        "BLOCKED",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "Independent review gate")?.status,
+        "BLOCKED",
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("inspector detects complete contract and workflow fixtures independently", () => {
+    const root = fs.mkdtempSync(path.join(process.cwd(), "test-tmp-crew-gate-"));
+    try {
+      fs.mkdirSync(path.join(root, "specs", "004-crew-optimizer"), { recursive: true });
+      fs.mkdirSync(path.join(root, "src", "crew"), { recursive: true });
+      fs.mkdirSync(path.join(root, "tests", "crew"), { recursive: true });
+      fs.mkdirSync(path.join(root, "tests", "ci"), { recursive: true });
+      fs.mkdirSync(path.join(root, "tests", "scripts"), { recursive: true });
+      fs.mkdirSync(path.join(root, "tests", "workflows"), { recursive: true });
+      fs.mkdirSync(path.join(root, ".github", "workflows"), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, "specs", "004-crew-optimizer", "spec.md"),
+        "FR-017 private R2 authorized R2 access path MUST NOT treat Discord CDN\nFR-019 MUST NOT auto-merge",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(root, ".gitignore"),
+        "data/crew/poc-screenshots/\ndata/crew/ocr-poc/",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({ scripts: { "crew:v15-review-gate": "node scripts/crew-review-gate.ts" } }),
+        "utf8",
+      );
+      for (const relative of [
+        ["src", "crew", "diff.ts"],
+        ["tests", "crew", "diff.test.ts"],
+        ["src", "crew", "spocksClub.ts"],
+        ["tests", "crew", "spocksClub.test.ts"],
+        ["tests", "ci", "coding-style-invariants.test.ts"],
+        ["src", "crew", "ocr.ts"],
+        ["tests", "crew", "ocr.test.ts"],
+        ["src", "crew", "r2.ts"],
+        ["tests", "crew", "r2.test.ts"],
+        ["tests", "scripts", "crewReviewGate.test.ts"],
+        ["tests", "workflows", "roster-sync-workflow.test.ts"],
+      ]) {
+        fs.writeFileSync(path.join(root, ...relative), "", "utf8");
+      }
+      fs.writeFileSync(
+        path.join(root, ".github", "workflows", "roster-sync.yml"),
+        "steps:\n  - run: gh pr create",
+        "utf8",
+      );
+
+      const result = inspectLocalV15Acceptance(root);
+      assert.equal(
+        result.items.find((item) => item.gate === "Private R2 and capture metadata contract")?.status,
+        "PASS",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "Independent review gate")?.status,
+        "PASS",
+      );
+      assert.equal(
+        result.items.find((item) => item.gate === "Roster-sync workflow and PR automation")?.status,
+        "PASS",
+      );
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });
