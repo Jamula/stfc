@@ -299,14 +299,33 @@ When the roster-sync implementation is verified, the intended human loop is:
 2. Confirm that the bot follow-up contains the `automation-state` manifest
    reference and R2 key. Do not follow or publish the R2 object as a public
    link.
-3. Wait for `roster-sync.yml` to open a PR such as
-   `Roster sync (main): N changes from M screenshots`.
-4. Review each changed YAML field on GitHub, especially names, levels, rank,
+3. Manually dispatch `roster-sync.yml` only after confirming the account,
+   capture batch, approved full `automation-state` metadata revision, capture
+   selection, and restore-history decision:
+
+   ```bash
+   gh workflow run roster-sync.yml \
+     -f account=<account> \
+     -f capture_batch=<YYYY-MM-DD> \
+     -f metadata_revision=<40-character-automation-state-commit-SHA> \
+     -f capture_selection_approved=true \
+     -f restore_history=false \
+     -f mode=diff \
+     -f open_pr=true
+   ```
+
+   The workflow fails closed unless POC, R2 authorization, capture-contract,
+   and capture-selection approval variables/inputs are set. Uploading
+   `/game-state` does not trigger this workflow and does not authorize it.
+4. If `open_pr=true`, wait for the workflow to open a draft PR such as
+   `Roster sync (main): N changes from M screenshots`; with `open_pr=false`,
+   inspect the generated YAML in the workflow summary.
+5. Review each changed YAML field on GitHub, especially names, levels, rank,
    promotions, additions, and removals. Treat low-confidence fields and
    stable capture references as review evidence, not as approval.
-5. Edit or reject uncertain changes. Merge only after the roster diff matches
+6. Edit or reject uncertain changes. Merge only after the roster diff matches
    the screenshots and the operator is satisfied.
-6. Never enable auto-merge, and never merge an OCR PR from an unverified
+7. Never enable auto-merge, and never merge an OCR PR from an unverified
    account or batch.
 
 The PR is the review boundary: it must show the diff and confidence for each

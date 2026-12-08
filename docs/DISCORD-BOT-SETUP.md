@@ -392,11 +392,18 @@ or public chat. The repository `.gitignore` excludes the operator POC folders
 
 ### Human review boundary
 
-No automatic OCR roster synchronization is implemented or verified yet.
-Once it is, the handler workflow may open a roster-sync PR, but it must never
-auto-merge. The operator must review names, levels, rank, promotions,
-additions, removals, and low-confidence fields against the original batch.
-Reject or edit any ambiguous PR and merge only after explicit review.
+No automatic OCR roster synchronization is implemented: `/game-state` uploads
+metadata but does not dispatch `roster-sync.yml`. The roster-sync workflow is
+a separate manual `workflow_dispatch` that fails closed unless POC, R2
+authorization, capture-contract approval, capture-selection approval, and an
+approved full `automation-state` metadata revision are present. It accepts the
+account, capture batch, metadata revision, restore-history choice, merge mode,
+and draft-PR option explicitly.
+
+The workflow must never auto-merge. The operator must review names, levels,
+rank, promotions, additions, removals, and low-confidence fields against the
+original batch. Reject or edit any ambiguous PR and merge only after explicit
+review.
 
 ### `/game-state` troubleshooting
 
