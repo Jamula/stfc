@@ -508,9 +508,11 @@ and cleanup outcome.
 approved private-storage access and compare a fresh retrieval to its SHA-256.
 If it matches, add the normal lineage and manifest entries and remove the
 preserved `_index.json` reservation. If it is invalid or already deleted, remove
-the object if present and remove only that reservation. Reconciliation must be
-committed to `automation-state` and independently verified before a new capture
-is allowed.
+the object if present and remove only that reservation. Convert a valid retained
+object to one normal `_index.json` entry and one set of lineage/manifest files;
+do not add duplicate manifest entries if the successful capture commit already
+published them. Reconciliation must be committed to `automation-state` and
+independently verified before a new capture is allowed.
 
 The handler supports manifest version 1; a legacy manifest with no `version` is treated as version 1, while any explicit unsupported version is rejected before download, upload, or metadata writes. Unknown fields in a supported version 1 manifest are preserved when a capture is appended.
 

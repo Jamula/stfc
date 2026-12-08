@@ -214,6 +214,30 @@ class R2VerificationFailureError extends Error {
   }
 }
 
+function combineReservationPublicationError(
+  originalError: unknown,
+  reservationError: unknown,
+  bucket: string,
+  key: string,
+  cleanupOutcome: string,
+): R2VerificationFailureError {
+  const original =
+    originalError instanceof Error ? originalError.message : String(originalError);
+  const reservation =
+    reservationError instanceof Error
+      ? reservationError.message
+      : String(reservationError);
+  return new R2VerificationFailureError(
+    `${original}; reservation publication failed: ${reservation}; object location: ${bucket}/${key}; cleanup: ${cleanupOutcome}`,
+    {
+      preserveObject: true,
+      recoveryLocation: `${bucket}/${key}`,
+      cleanupOutcome,
+      cause: new AggregateError([originalError, reservationError]),
+    },
+  );
+}
+
 function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
   if (!payload || typeof payload !== "object") {
     throw new Error("client_payload must be a JSON object");
@@ -1084,7 +1108,7 @@ async function persistPreservedR2Reservation({
     GAME_STATE_RESERVATIONS_PATH,
     {
       version: 1,
-      reservations: [...reservations, registryEntry],
+      reservations: [...reservations.filter((entry) => entry.r2_key !== r2Key), registryEntry],
     },
     writeFileImpl,
     renameImpl,
@@ -1167,6 +1191,158 @@ async function persistPreservedR2Reservation({
       cleanupOutcome: "not attempted",
     },
   );
+}
+
+async function persistPreUploadReservation({
+  r2Bucket,
+  r2Key,
+  size,
+  capturedAt,
+  uploader,
+  note,
+  sourceUrl,
+  filenameOriginal,
+  contentType,
+  guildId,
+  channelId,
+  discordMessageId,
+  ref,
+  runGit,
+  readFileImpl,
+  writeFileImpl,
+  renameImpl,
+}: {
+  r2Bucket: string;
+  r2Key: string;
+  size: number;
+  capturedAt: string;
+  uploader: string;
+  note: string;
+  sourceUrl: string;
+  filenameOriginal: string;
+  contentType: string;
+  guildId?: string;
+  channelId?: string;
+  discordMessageId?: string;
+  ref: string;
+  runGit: RunGitLike;
+  readFileImpl: ReadFileLike;
+  writeFileImpl: WriteFileLike;
+  renameImpl: RenameLike;
+}): Promise<string> {
+  await runGit(["reset", "--mixed", "HEAD"]);
+  await runGit(["fetch", "--prune", "origin", ref]);
+
+  const existing = await readPreservedReservations(readFileImpl);
+  const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
+  const entry = {
+    r2_bucket: r2Bucket,
+    r2_key: r2Key,
+    sha256: null,
+    size_bytes: size,
+    captured_at: capturedAt,
+    uploader,
+    note,
+    source_url: sourceUrl,
+    filename_original: filenameOriginal,
+    content_type: contentType,
+    guild_id: guildId ?? null,
+    channel_id: channelId ?? null,
+    discord_message_id: discordMessageId ?? null,
+    status: "upload-in-progress",
+    reconciliation: "required",
+  };
+  await writeDailyJsonAtomic(
+    GAME_STATE_RESERVATIONS_PATH,
+    { version: 1, reservations: [...filtered, entry] },
+    writeFileImpl,
+    renameImpl,
+  );
+
+  await runGit(["config", "user.email", "actions@github.com"]);
+  await runGit(["config", "user.name", "github-actions[bot]"]);
+  await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
+  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runGit(["commit", "--no-verify", "-F", "-"], {
+    stdin: [
+      "data(game-state): reserve R2 upload",
+      "",
+      `R2: ${r2Bucket}/${r2Key}`,
+      `Size: ${size}`,
+      "Status: upload-in-progress",
+      "Reconciliation: required",
+      `Source: ${sourceUrl}`,
+    ].join("\n") + "\n",
+  });
+
+  try {
+    await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+  } catch (pushError: unknown) {
+    const message = pushError instanceof Error ? pushError.message : String(pushError);
+    throw new R2VerificationFailureError(
+      `R2 pre-upload reservation publication failed; object location: ${r2Bucket}/${r2Key}; registry: ${GAME_STATE_RESERVATIONS_PATH}; push error: ${message}`,
+      {
+        preserveObject: true,
+        recoveryLocation: `${r2Bucket}/${r2Key}`,
+        cleanupOutcome: "not attempted",
+        cause: pushError,
+      },
+    );
+  }
+  return (await runGit(["rev-parse", "HEAD"])).trim();
+}
+
+async function clearPreUploadReservation({
+  r2Key,
+  ref,
+  runGit,
+  readFileImpl,
+  writeFileImpl,
+  renameImpl,
+}: {
+  r2Key: string;
+  ref: string;
+  runGit: RunGitLike;
+  readFileImpl: ReadFileLike;
+  writeFileImpl: WriteFileLike;
+  renameImpl: RenameLike;
+}): Promise<string> {
+  await runGit(["reset", "--mixed", "HEAD"]);
+  const existing = await readPreservedReservations(readFileImpl);
+  const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
+  await writeDailyJsonAtomic(
+    GAME_STATE_RESERVATIONS_PATH,
+    { version: 1, reservations: filtered },
+    writeFileImpl,
+    renameImpl,
+  );
+  await runGit(["config", "user.email", "actions@github.com"]);
+  await runGit(["config", "user.name", "github-actions[bot]"]);
+  await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
+  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runGit(["commit", "--no-verify", "-F", "-"], {
+    stdin: [
+      "data(game-state): reconcile R2 upload reservation",
+      "",
+      `R2 key: ${r2Key}`,
+      "Status: reconciled",
+    ].join("\n") + "\n",
+  });
+  try {
+    await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+  } catch (pushError: unknown) {
+    const message = pushError instanceof Error ? pushError.message : String(pushError);
+    throw new R2VerificationFailureError(
+      `R2 reservation reconciliation publication failed; object location: ${r2Key}; registry: ${GAME_STATE_RESERVATIONS_PATH}; push error: ${message}`,
+      {
+        preserveObject: true,
+        recoveryLocation: r2Key,
+        cleanupOutcome: "not attempted",
+        cause: pushError,
+      },
+    );
+  }
+  return (await runGit(["rev-parse", "HEAD"])).trim();
 }
 
 function sha256Hex(value: string | Buffer): string {
@@ -1277,6 +1453,35 @@ async function handleGameStateCommand({
     size_bytes: Number(attachment.size),
   });
   const manifestDoc = await readDailyManifest(manifestPath, readFileImpl, r2Config.bucket);
+  const sourceUrl =
+    typeof payload.jumplink === "string" && payload.jumplink.length > 0
+      ? payload.jumplink
+      : `https://discord.com/channels/${payload.guild_id || "@me"}/${payload.channel_id || "unknown"}/${payload.discord_message_id || "..."}`;
+
+  if (runGit === defaultRunGit) {
+    await persistPreUploadReservation({
+      r2Bucket: r2Config.bucket,
+      r2Key,
+      size: Number(attachment.size),
+      capturedAt: capturedAtUtc,
+      uploader: safeUploaderHandle,
+      note: safeNote,
+      sourceUrl,
+      filenameOriginal: String(attachment.filename),
+      contentType:
+        typeof attachment.content_type === "string" && attachment.content_type.length > 0
+          ? attachment.content_type
+          : "application/octet-stream",
+      guildId: payload.guild_id,
+      channelId: payload.channel_id,
+      discordMessageId: payload.discord_message_id,
+      ref,
+      runGit,
+      readFileImpl,
+      writeFileImpl,
+      renameImpl,
+    });
+  }
 
   await mkdirImpl(outDir, { recursive: true });
   const { buffer, responseContentType } = await downloadDiscordAttachment({ attachment, fetchImpl });
@@ -1292,10 +1497,6 @@ async function handleGameStateCommand({
     fetchImpl: fetchImpl as SignedR2FetchImpl,
     now,
   });
-  const sourceUrl =
-    typeof payload.jumplink === "string" && payload.jumplink.length > 0
-      ? payload.jumplink
-      : `https://discord.com/channels/${payload.guild_id || "@me"}/${payload.channel_id || "unknown"}/${payload.discord_message_id || "..."}`;
   let verified: { bucket: string; key: string; sha256: string; size: number };
   try {
     verified = await verifyR2Object({
@@ -1345,7 +1546,13 @@ async function handleGameStateCommand({
           reservationError instanceof R2VerificationFailureError &&
           reservationError.preserveObject
         ) {
-          throw reservationError;
+          throw combineReservationPublicationError(
+            error,
+            reservationError,
+            r2Config.bucket,
+            r2Key,
+            "not attempted",
+          );
         }
         const reservationFailure =
           reservationError instanceof Error
@@ -1411,7 +1618,13 @@ async function handleGameStateCommand({
           reservationError instanceof R2VerificationFailureError &&
           reservationError.preserveObject
         ) {
-          throw reservationError;
+          throw combineReservationPublicationError(
+            error,
+            reservationError,
+            r2Config.bucket,
+            r2Key,
+            "failed",
+          );
         }
         const reservationFailure =
           reservationError instanceof Error
@@ -1424,6 +1637,27 @@ async function handleGameStateCommand({
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
             cleanupOutcome: "failed",
             cause: new AggregateError([error, cleanupError, reservationError]),
+          },
+        );
+      }
+    }
+    if (runGit === defaultRunGit) {
+      try {
+        await clearPreUploadReservation({
+          r2Key,
+          ref,
+          runGit,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+        });
+      } catch (reconcileError: unknown) {
+        throw new R2VerificationFailureError(
+          `${error instanceof Error ? error.message : String(error)}; cleanup succeeded; pre-upload reservation reconciliation failed: ${reconcileError instanceof Error ? reconcileError.message : String(reconcileError)}`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "cleanup succeeded; registry reconciliation failed",
           },
         );
       }
@@ -1538,6 +1772,16 @@ async function handleGameStateCommand({
       }
     }
     commitPushed = true;
+    if (runGit === defaultRunGit) {
+      await clearPreUploadReservation({
+        r2Key,
+        ref,
+        runGit,
+        readFileImpl,
+        writeFileImpl,
+        renameImpl,
+      });
+    }
   } catch (error: unknown) {
     if (error instanceof R2VerificationFailureError && error.preserveObject) {
       throw error;
@@ -1580,7 +1824,13 @@ async function handleGameStateCommand({
           reservationError instanceof R2VerificationFailureError &&
           reservationError.preserveObject
         ) {
-          throw reservationError;
+          throw combineReservationPublicationError(
+            error,
+            reservationError,
+            r2Config.bucket,
+            r2Key,
+            "not attempted",
+          );
         }
         const reservationFailure =
           reservationError instanceof Error
@@ -1646,7 +1896,13 @@ async function handleGameStateCommand({
             reservationError instanceof R2VerificationFailureError &&
             reservationError.preserveObject
           ) {
-            throw reservationError;
+            throw combineReservationPublicationError(
+              error,
+              reservationError,
+              r2Config.bucket,
+              r2Key,
+              "failed",
+            );
           }
           const reservationFailure =
             reservationError instanceof Error
