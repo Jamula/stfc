@@ -619,10 +619,18 @@ async function readPreservedReservations(
     if (!parsed || !Array.isArray(parsed.reservations)) {
       throw new Error("R2 preserved reservation registry is malformed");
     }
-    return parsed.reservations.filter(
-      (entry): entry is Record<string, unknown> =>
-        Boolean(entry) && typeof entry === "object" && !Array.isArray(entry),
-    );
+    const entries: Record<string, unknown>[] = [];
+    for (const entry of parsed.reservations) {
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error("R2 preserved reservation registry contains a malformed entry");
+      }
+      const record = entry as Record<string, unknown>;
+      if (typeof record.r2_key !== "string" || record.r2_key.length === 0) {
+        throw new Error("R2 preserved reservation registry entry is missing r2_key");
+      }
+      entries.push(record);
+    }
+    return entries;
   } catch (error: unknown) {
     if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
       return [];
@@ -1219,6 +1227,106 @@ export async function persistPreservedR2Reservation({
   );
 }
 
+async function persistPrePutReservation({
+  r2Bucket,
+  r2Key,
+  sha256,
+  size,
+  capturedAt,
+  uploader,
+  note,
+  sourceUrl,
+  filenameOriginal,
+  contentType,
+  guildId,
+  channelId,
+  discordMessageId,
+  ref,
+  runGit,
+  readFileImpl,
+  writeFileImpl,
+  renameImpl,
+}: {
+  r2Bucket: string;
+  r2Key: string;
+  sha256: string;
+  size: number;
+  capturedAt: string;
+  uploader: string;
+  note: string;
+  sourceUrl: string;
+  filenameOriginal: string;
+  contentType: string;
+  guildId?: string;
+  channelId?: string;
+  discordMessageId?: string;
+  ref: string;
+  runGit: RunGitLike;
+  readFileImpl: ReadFileLike;
+  writeFileImpl: WriteFileLike;
+  renameImpl: RenameLike;
+}): Promise<string> {
+  await prepareReservationWorktree(runGit, ref);
+  const existing = await readPreservedReservations(readFileImpl);
+  const entry = {
+    r2_bucket: r2Bucket,
+    r2_key: r2Key,
+    sha256,
+    size_bytes: size,
+    captured_at: capturedAt,
+    uploader,
+    note,
+    source_url: sourceUrl,
+    filename_original: filenameOriginal,
+    content_type: contentType,
+    guild_id: guildId ?? null,
+    channel_id: channelId ?? null,
+    discord_message_id: discordMessageId ?? null,
+    status: "upload-in-progress",
+    reconciliation: "required",
+  };
+  await writeDailyJsonAtomic(
+    GAME_STATE_RESERVATIONS_PATH,
+    {
+      version: 1,
+      reservations: [...existing.filter((item) => item.r2_key !== r2Key), entry],
+    },
+    writeFileImpl,
+    renameImpl,
+  );
+
+  await runGit(["config", "user.email", "actions@github.com"]);
+  await runGit(["config", "user.name", "github-actions[bot]"]);
+  await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
+  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runGit(["commit", "--no-verify", "-F", "-"], {
+    stdin: [
+      "data(game-state): reserve R2 upload",
+      "",
+      `R2: ${r2Bucket}/${r2Key}`,
+      `SHA-256: ${sha256}`,
+      "Status: upload-in-progress",
+      "Reconciliation: required",
+      `Source: ${sourceUrl}`,
+    ].join("\n") + "\n",
+  });
+
+  try {
+    await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+  } catch (pushError: unknown) {
+    throw new R2VerificationFailureError(
+      `R2 pre-upload reservation publication failed; object location: ${r2Bucket}/${r2Key}; registry: ${GAME_STATE_RESERVATIONS_PATH}; no PUT attempted`,
+      {
+        preserveObject: true,
+        recoveryLocation: `${r2Bucket}/${r2Key}`,
+        cleanupOutcome: "not attempted",
+        cause: pushError,
+      },
+    );
+  }
+  return (await runGit(["rev-parse", "HEAD"])).trim();
+}
+
 export async function clearPostOutcomeReservation({
   r2Key,
   ref,
@@ -1429,6 +1537,29 @@ async function handleGameStateCommand({
     typeof attachment.content_type === "string" && attachment.content_type.length > 0
       ? attachment.content_type
       : responseContentType;
+  const uploadSha256 = sha256Hex(buffer);
+  if (runGit === defaultRunGit) {
+    await persistPrePutReservation({
+      r2Bucket: r2Config.bucket,
+      r2Key,
+      sha256: uploadSha256,
+      size: buffer.byteLength,
+      capturedAt: capturedAtUtc,
+      uploader: safeUploaderHandle,
+      note: safeNote,
+      sourceUrl,
+      filenameOriginal: String(attachment.filename),
+      contentType,
+      guildId: payload.guild_id,
+      channelId: payload.channel_id,
+      discordMessageId: payload.discord_message_id,
+      ref,
+      runGit,
+      readFileImpl,
+      writeFileImpl,
+      renameImpl,
+    });
+  }
   let upload: { bucket: string; key: string; sha256: string; size: number };
   try {
     upload = await uploadR2Object({
