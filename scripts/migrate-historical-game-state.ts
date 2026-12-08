@@ -192,6 +192,7 @@ async function readRegularMigrationFile(filePath: string): Promise<Buffer> {
       : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
   let handle: Awaited<ReturnType<typeof open>>;
   try {
+    // lgtm[js/insecure-temporary-file] - read-only descriptor open of a migration blob, not temporary-file creation.
     handle = await open(filePath, flags);
   } catch (error: unknown) {
     if (
