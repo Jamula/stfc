@@ -52,6 +52,24 @@ describe("redactString", () => {
 
     const singleQuoted = redactString("password='first second'");
     assert.equal(singleQuoted, "password='[REDACTED]'");
+
+    const authorization = redactString("authorization='Bearer secret123'");
+    assert.equal(authorization, "authorization='[REDACTED]'");
+  });
+
+  it("preserves public result codes while redacting query code parameters", () => {
+    assert.equal(
+      redactString("New webstore promo code: HONOR26"),
+      "New webstore promo code: HONOR26",
+    );
+    assert.equal(
+      redactString('{"code":4}'),
+      '{"code":4}',
+    );
+    assert.equal(
+      redactString("https://example.com/callback?code=secret123&view=1"),
+      "https://example.com/callback?code=[REDACTED]&view=1",
+    );
   });
 });
 
