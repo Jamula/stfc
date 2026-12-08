@@ -15,6 +15,8 @@ import {
   captureRefsFromMetadata,
   createAndPushRosterSyncBranch,
   openRosterSyncDraftPr,
+  prepareRosterSyncBaseCheckout,
+  recoverRosterSyncBaseCheckout,
   renderRosterSyncPrBody,
   RosterSyncError,
   type CommandRunner,
@@ -178,6 +180,21 @@ export async function rosterSync(
     }
 
     const rosterPath = path.join(rosterDir, `${account}.yaml`);
+    if (openPr && !dryRun) {
+      await prepareRosterSyncBaseCheckout({
+        account,
+        rosterPath,
+        runner: opts.commandRunner,
+      });
+    }
+    let originalRosterContents: string | undefined;
+    if (openPr && !dryRun) {
+      try {
+        originalRosterContents = await fs.readFile(rosterPath, "utf8");
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      }
+    }
     let existingRoster;
     try {
       existingRoster = await loadRoster(rosterPath);
@@ -305,33 +322,64 @@ export async function rosterSync(
       | { opened: boolean; branch: string; url?: string; title: string }
       | undefined;
     if (openPr && !dryRun) {
-      const timestamp = now();
-      const branchResult = await createAndPushRosterSyncBranch({
-        account,
-        rosterPath,
-        now: timestamp,
-        runner: opts.commandRunner,
-      });
-      if (branchResult.changed) {
-        const title =
-          `Roster sync (${account}): ${diff.changes.length} changes from ${extraction.screenshotCount} screenshots`;
-        const captureRefs = captureRefsFromMetadata(captures);
-        const body = renderRosterSyncPrBody({
+      try {
+        const timestamp = now();
+        const branchResult = await createAndPushRosterSyncBranch({
           account,
-          diff,
-          screenshotCount: extraction.screenshotCount,
-          captureRefs,
-          lowConfidenceFields: extraction.lowConfidenceFields,
-          incompleteOfficerCards: extraction.incompleteOfficerCards,
-          unmatchedNames: extraction.unmatchedNames,
-        });
-        pr = await openRosterSyncDraftPr({
-          account,
-          branch: branchResult.branch,
-          title,
-          body,
+          rosterPath,
+          now: timestamp,
           runner: opts.commandRunner,
         });
+        if (branchResult.changed) {
+          const title =
+            `Roster sync (${account}): ${diff.changes.length} changes from ${extraction.screenshotCount} screenshots`;
+          const captureRefs = captureRefsFromMetadata(captures);
+          const body = renderRosterSyncPrBody({
+            account,
+            diff,
+            screenshotCount: extraction.screenshotCount,
+            captureRefs,
+            lowConfidenceFields: extraction.lowConfidenceFields,
+            incompleteOfficerCards: extraction.incompleteOfficerCards,
+            unmatchedNames: extraction.unmatchedNames,
+          });
+          pr = await openRosterSyncDraftPr({
+            account,
+            branch: branchResult.branch,
+            title,
+            body,
+            runner: opts.commandRunner,
+          });
+        } else {
+          await recoverRosterSyncBaseCheckout({
+            account,
+            rosterPath,
+            runner: opts.commandRunner,
+          });
+          if (originalRosterContents !== undefined) {
+            await fs.writeFile(rosterPath, originalRosterContents, "utf8");
+          } else {
+            await fs.rm(rosterPath, { force: true });
+          }
+        }
+      } catch (err) {
+        try {
+          await recoverRosterSyncBaseCheckout({
+            account,
+            rosterPath,
+            runner: opts.commandRunner,
+          });
+          if (originalRosterContents !== undefined) {
+            await fs.writeFile(rosterPath, originalRosterContents, "utf8");
+          } else {
+            await fs.rm(rosterPath, { force: true });
+          }
+        } catch (recoveryError) {
+          throw new RosterSyncError(
+            `${(err as Error).message}; checkout recovery failed: ${(recoveryError as Error).message}`,
+          );
+        }
+        throw err;
       }
     }
 

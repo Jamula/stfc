@@ -82,6 +82,13 @@ jobs:
             exit 1
           fi
 
+      - name: Install Tesseract OCR with English data
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends tesseract-ocr tesseract-ocr-eng
+          tesseract --list-langs | grep -Fx eng
+
       - run: npm ci
 
       - name: Sync approved R2 captures and optionally open a draft PR
@@ -89,6 +96,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROSTER_SYNC_ACCOUNT: ${{ inputs.account }}
           ROSTER_SYNC_CAPTURE_BATCH: ${{ inputs.capture_batch }}
+          ROSTER_SYNC_OPEN_PR: ${{ inputs.open_pr }}
           STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
           STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
           STFC_R2_SECRET_ACCESS_KEY: ${{ secrets.STFC_R2_SECRET_ACCESS_KEY }}
@@ -102,3 +110,14 @@ jobs:
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \
             --open-pr ${{ inputs.open_pr }}
+
+          if [[ "$ROSTER_SYNC_OPEN_PR" == "false" ]]; then
+            ROSTER_PATH="data/crew/roster/$ROSTER_SYNC_ACCOUNT.yaml"
+            {
+              echo "## Generated roster YAML"
+              echo
+              echo '```yaml'
+              cat "$ROSTER_PATH"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi

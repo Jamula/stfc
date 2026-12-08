@@ -360,6 +360,64 @@ describe("crew OCR extraction", () => {
     );
   });
 
+  it("successfully overwrites observed officers and preserves staleness overrides", () => {
+    const before: Roster = {
+      account: "main",
+      last_updated: "2026-01-01T00:00:00Z",
+      staleness_overrides: { warn: 14, error: 30 },
+      officers: [
+        { id: "kirk", owned: true, level: 20, rank: 2, promotions: 1 },
+        { id: "spock", owned: true, level: 25, rank: 2, promotions: 1 },
+        { id: "uhura", owned: true, level: 30, rank: 3, promotions: 2 },
+      ],
+    };
+    const observations = [
+      {
+        id: "kirk",
+        name: "Kirk",
+        owned: true,
+        level: 45,
+        rank: 4,
+        promotions: 5,
+        confidence: { name: 0.95, level: 0.95, rank: 0.95, promotions: 0.95 },
+        captureRef: "capture.json",
+      },
+      {
+        id: "mccoy",
+        name: "McCoy",
+        owned: true,
+        level: 35,
+        rank: 3,
+        confidence: { name: 0.95, level: 0.95, rank: 0.95, promotions: 0 },
+        captureRef: "capture.json",
+      },
+      {
+        id: "uhura",
+        name: "Uhura",
+        owned: false,
+        confidence: { name: 0.95, level: 0, rank: 0, promotions: 0 },
+        captureRef: "capture.json",
+      },
+    ] satisfies OcrOfficerObservation[];
+
+    const merged = mergeRosterWithOcr({
+      before,
+      observations,
+      mode: "overwrite",
+      now: new Date("2026-12-06T20:00:00Z"),
+    });
+
+    assert.deepEqual(merged, {
+      account: "main",
+      last_updated: "2026-12-06T20:00:00.000Z",
+      staleness_overrides: { warn: 14, error: 30 },
+      officers: [
+        { id: "kirk", owned: true, level: 45, rank: 4, promotions: 5 },
+        { id: "mccoy", owned: true, level: 35, rank: 3, promotions: 2 },
+      ],
+    });
+  });
+
   it("leaves absent JSON promotions undefined and preserves existing promotions in diff mode", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-missing-promotions-"));

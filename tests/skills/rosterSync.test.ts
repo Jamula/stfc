@@ -18,7 +18,10 @@ import { rosterSync } from "../../src/skills/rosterSync.ts";
 type CommandCall = Parameters<CommandRunner["run"]>[0];
 
 function recordingRunner(
-  respond: (call: CommandCall, index: number) => CommandResult = () => ({
+  respond: (
+    call: CommandCall,
+    index: number,
+  ) => CommandResult | Promise<CommandResult> = () => ({
     stdout: "",
     stderr: "",
   }),
@@ -29,7 +32,7 @@ function recordingRunner(
     runner: {
       async run(call) {
         calls.push(call);
-        return respond(call, calls.length - 1);
+        return await respond(call, calls.length - 1);
       },
     },
   };
@@ -37,6 +40,69 @@ function recordingRunner(
 
 async function rosterSyncTestDirectory(label: string): Promise<string> {
   return fs.mkdtemp(path.join(process.cwd(), `.roster-sync-${label}-`));
+}
+
+function skillPublicationRunner(args: {
+  rosterPath: string;
+  branch?: string;
+  originalRoster?: string;
+  ghUrl?: string;
+  failGh?: boolean;
+}): { runner: CommandRunner; calls: CommandCall[] } {
+  let branch = args.branch ?? "main";
+  let stagedRoster = false;
+  return recordingRunner(async (call) => {
+    if (call.command === "gh") {
+      if (args.failGh) throw new Error("gh authentication failed");
+      return {
+        stdout: `${args.ghUrl ?? "https://github.com/Jamula/stfc/pull/499"}\n`,
+        stderr: "",
+      };
+    }
+    if (call.args[0] === "branch" && call.args[1] === "--show-current") {
+      return { stdout: `${branch}\n`, stderr: "" };
+    }
+    if (call.args[0] === "rev-parse") {
+      return { stdout: "main-sha\n", stderr: "" };
+    }
+    if (call.args[0] === "diff" && call.args.includes("--cached")) {
+      return {
+        stdout: stagedRoster ? `${args.rosterPath}\n` : "",
+        stderr: "",
+      };
+    }
+    if (call.args[0] === "status") {
+      return { stdout: "", stderr: "" };
+    }
+    if (call.args[0] === "switch") {
+      const previousBranch = branch;
+      branch = call.args[1] === "-c" ? call.args[2] ?? "" : call.args[1] ?? "";
+      if (
+        branch === "main" &&
+        previousBranch !== "main" &&
+        args.originalRoster !== undefined
+      ) {
+        await fs.writeFile(args.rosterPath, args.originalRoster, "utf8");
+      }
+      return { stdout: "", stderr: "" };
+    }
+    if (call.args[0] === "add") {
+      stagedRoster = true;
+      return { stdout: "", stderr: "" };
+    }
+    if (call.args.includes("commit")) {
+      stagedRoster = false;
+      return { stdout: "", stderr: "" };
+    }
+    if (call.args[0] === "restore") {
+      stagedRoster = false;
+      if (args.originalRoster !== undefined) {
+        await fs.writeFile(args.rosterPath, args.originalRoster, "utf8");
+      }
+      return { stdout: "", stderr: "" };
+    }
+    return { stdout: "", stderr: "" };
+  });
 }
 
 function parsedUrls(text: string): URL[] {
@@ -314,6 +380,228 @@ describe("roster sync PR automation", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]?.command, "gh");
     assert.ok(calls[0]?.args.includes("--draft"));
+  });
+
+  it("publishes a changed roster through the skill with ordered Git and gh commands", async () => {
+    const dir = await rosterSyncTestDirectory("skill-open-pr");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-05T00:00:00Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 40,
+          rank: 3,
+          promotions: 2,
+        }],
+      }, rosterPath);
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "James T. Kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+          confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+        }],
+      }), "utf8");
+      const { runner, calls } = skillPublicationRunner({ rosterPath });
+
+      const result = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:36Z"),
+        commandRunner: runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 0);
+      const outcome = result.result as {
+        pr?: { url?: string; branch?: string };
+      };
+      assert.equal(
+        outcome.pr?.url,
+        "https://github.com/Jamula/stfc/pull/499",
+      );
+      assert.equal(
+        outcome.pr?.branch,
+        "roster-sync/main-2026-12-06T20-38-36Z",
+      );
+      const createIndex = calls.findIndex((call) =>
+        call.args.join(" ") ===
+          "switch -c roster-sync/main-2026-12-06T20-38-36Z"
+      );
+      const addIndex = calls.findIndex((call) => call.args[0] === "add");
+      const commitIndex = calls.findIndex((call) => call.args.includes("commit"));
+      const pushIndex = calls.findIndex((call) => call.args[0] === "push");
+      const ghIndex = calls.findIndex((call) => call.command === "gh");
+      assert.ok(createIndex >= 0);
+      assert.ok(createIndex < addIndex);
+      assert.ok(addIndex < commitIndex);
+      assert.ok(commitIndex < pushIndex);
+      assert.ok(pushIndex < ghIndex);
+      assert.deepEqual(calls[ghIndex]?.args.slice(0, 2), ["pr", "create"]);
+      assert.ok(calls[ghIndex]?.args.includes("--draft"));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not create or open a PR when the skill has no roster changes", async () => {
+    const dir = await rosterSyncTestDirectory("skill-no-change");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-05T00:00:00Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "James T. Kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+          confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+        }],
+      }), "utf8");
+      const { runner, calls } = skillPublicationRunner({ rosterPath });
+
+      const result = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:36Z"),
+        commandRunner: runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.deepEqual(
+        (result.result as { changed: boolean }).changed,
+        false,
+      );
+      assert.equal(calls.some((call) => call.args[0] === "switch"), false);
+      assert.equal(calls.some((call) => call.args[0] === "add"), false);
+      assert.equal(calls.some((call) => call.command === "gh"), false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("restores the main checkout after gh failure so skill publication can retry", async () => {
+    const dir = await rosterSyncTestDirectory("skill-retry");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-05T00:00:00Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 40,
+          rank: 3,
+          promotions: 2,
+        }],
+      }, rosterPath);
+      const originalRoster = await fs.readFile(rosterPath, "utf8");
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [{
+          name: "James T. Kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+          confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+        }],
+      }), "utf8");
+      const failed = skillPublicationRunner({
+        rosterPath,
+        originalRoster,
+        failGh: true,
+      });
+
+      const first = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:36Z"),
+        commandRunner: failed.runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(first.exitCode, 1);
+      assert.match(
+        JSON.stringify(first.result),
+        /Could not open draft roster-sync PR/,
+      );
+      assert.equal(await fs.readFile(rosterPath, "utf8"), originalRoster);
+      const ghIndex = failed.calls.findIndex((call) => call.command === "gh");
+      const restoreIndex = failed.calls.findIndex((call) =>
+        call.args[0] === "restore"
+      );
+      const recoverMainIndex = failed.calls.findIndex((call, index) =>
+        index > restoreIndex &&
+        call.args.join(" ") === "switch main"
+      );
+      assert.ok(ghIndex >= 0);
+      assert.ok(restoreIndex > ghIndex);
+      assert.ok(recoverMainIndex > restoreIndex);
+
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-06T20:38:36Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      const retried = skillPublicationRunner({
+        rosterPath,
+        branch: "roster-sync/main-2026-12-06T20-38-36Z",
+        originalRoster,
+      });
+      const second = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture, "--open-pr"],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:37Z"),
+        commandRunner: retried.runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+      assert.equal(second.exitCode, 0);
+      assert.equal(
+        retried.calls.some((call) => call.command === "gh"),
+        true,
+      );
+      const recoverIndex = retried.calls.findIndex((call) =>
+        call.args.join(" ") === "switch main"
+      );
+      const addIndex = retried.calls.findIndex((call) => call.args[0] === "add");
+      assert.ok(recoverIndex >= 0);
+      assert.ok(recoverIndex < addIndex);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("propagates Git and gh command failures with context", async () => {

@@ -79,6 +79,13 @@ export function createRosterSyncBranch(account: string, now: Date): string {
   return `roster-sync/${account}-${createSafeRosterSyncTimestamp(now)}`;
 }
 
+function isRosterSyncBranch(account: string, branch: string): boolean {
+  const expectedBranch =
+    `^roster-sync\/${account.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-` +
+    `\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z$`;
+  return new RegExp(expectedBranch).test(branch);
+}
+
 export function buildRosterSyncPrArgs(args: RosterSyncPrOptions): {
   command: "gh";
   args: string[];
@@ -89,10 +96,7 @@ export function buildRosterSyncPrArgs(args: RosterSyncPrOptions): {
   if ((args.baseBranch ?? "main") !== "main") {
     throw new RosterSyncError("Refusing to open a roster PR against an unexpected base.");
   }
-  const expectedBranch =
-    `^roster-sync\/${args.account.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}-` +
-    `\\d{4}-\\d{2}-\\d{2}T\\d{2}-\\d{2}-\\d{2}Z$`;
-  if (!new RegExp(expectedBranch).test(args.branch)) {
+  if (!isRosterSyncBranch(args.account, args.branch)) {
     throw new RosterSyncError("Refusing to open a roster PR from an unexpected branch.");
   }
   return {
@@ -320,6 +324,140 @@ export async function createAndPushRosterSyncBranch(args: {
     cwd,
   });
   return { branch, changed: true };
+}
+
+export async function prepareRosterSyncBaseCheckout(args: {
+  account: string;
+  rosterPath: string;
+  runner?: CommandRunner;
+  cwd?: string;
+}): Promise<void> {
+  const runner = args.runner ?? createExecCommandRunner();
+  const cwd = args.cwd ?? process.cwd();
+
+  await runner.run({
+    command: "git",
+    args: [
+      "fetch",
+      "--no-tags",
+      "origin",
+      "refs/heads/main:refs/remotes/origin/main",
+    ],
+    cwd,
+  });
+  const branchResult = await runner.run({
+    command: "git",
+    args: ["branch", "--show-current"],
+    cwd,
+  });
+  const branch = branchResult.stdout.trim();
+  if (branch && branch !== "main") {
+    if (!isRosterSyncBranch(args.account, branch)) {
+      throw new RosterSyncError(
+        "Refusing to publish roster sync from an unexpected Git branch.",
+      );
+    }
+    const staged = await runner.run({
+      command: "git",
+      args: ["diff", "--cached", "--name-only"],
+      cwd,
+    });
+    if (staged.stdout.trim() !== "") {
+      throw new RosterSyncError(
+        "Refusing to recover roster sync from a branch with staged changes.",
+      );
+    }
+    const rosterStatus = await runner.run({
+      command: "git",
+      args: ["status", "--short", "--", args.rosterPath],
+      cwd,
+    });
+    if (rosterStatus.stdout.trim() !== "") {
+      throw new RosterSyncError(
+        "Refusing to recover roster sync from a branch with roster worktree changes.",
+      );
+    }
+    await runner.run({ command: "git", args: ["switch", "main"], cwd });
+  } else if (!branch) {
+    throw new RosterSyncError(
+      "Refusing to publish roster sync from a detached HEAD.",
+    );
+  }
+
+  const head = await runner.run({
+    command: "git",
+    args: ["rev-parse", "--verify", "HEAD"],
+    cwd,
+  });
+  const main = await runner.run({
+    command: "git",
+    args: ["rev-parse", "--verify", "refs/remotes/origin/main"],
+    cwd,
+  });
+  if (!head.stdout.trim() || head.stdout.trim() !== main.stdout.trim()) {
+    throw new RosterSyncError(
+      "Refusing to publish roster sync: local main does not match fetched origin/main.",
+    );
+  }
+
+  const staged = await runner.run({
+    command: "git",
+    args: ["diff", "--cached", "--name-only"],
+    cwd,
+  });
+  if (staged.stdout.trim() !== "") {
+    throw new RosterSyncError(
+      "Refusing to publish roster sync while the Git index contains staged changes.",
+    );
+  }
+  const rosterStatus = await runner.run({
+    command: "git",
+    args: ["status", "--short", "--", args.rosterPath],
+    cwd,
+  });
+  if (rosterStatus.stdout.trim() !== "") {
+    throw new RosterSyncError(
+      "Refusing to overwrite an existing roster worktree change.",
+    );
+  }
+}
+
+export async function recoverRosterSyncBaseCheckout(args: {
+  account: string;
+  rosterPath: string;
+  runner?: CommandRunner;
+  cwd?: string;
+}): Promise<void> {
+  const runner = args.runner ?? createExecCommandRunner();
+  const cwd = args.cwd ?? process.cwd();
+  const branchResult = await runner.run({
+    command: "git",
+    args: ["branch", "--show-current"],
+    cwd,
+  });
+  const branch = branchResult.stdout.trim();
+
+  try {
+    await runner.run({
+      command: "git",
+      args: ["restore", "--staged", "--worktree", "--", args.rosterPath],
+      cwd,
+    });
+  } catch {
+    await runner.run({
+      command: "git",
+      args: ["rm", "--cached", "--ignore-unmatch", "--", args.rosterPath],
+      cwd,
+    });
+  }
+  if (branch === "main") return;
+  if (isRosterSyncBranch(args.account, branch)) {
+    await runner.run({ command: "git", args: ["switch", "main"], cwd });
+    return;
+  }
+  throw new RosterSyncError(
+    `Cannot recover roster sync from unexpected Git branch '${branch || "(detached)"}'.`,
+  );
 }
 
 export function captureRefsFromMetadata(

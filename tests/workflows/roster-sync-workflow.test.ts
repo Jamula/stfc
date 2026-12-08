@@ -42,10 +42,15 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_CAPTURE_BATCH: \$\{\{ inputs\.capture_batch \}\}/);
     assert.match(source, /--capture-classification roster/);
     assert.match(source, /--capture-batch "\$ROSTER_SYNC_CAPTURE_BATCH"/);
+    assert.match(source, /apt-get install .*tesseract-ocr tesseract-ocr-eng/);
+    assert.match(source, /tesseract --list-langs \| grep -Fx eng/);
     const syncStep = workflow.jobs.sync?.steps.find((step) =>
       step.run?.includes("npm run skill:roster-sync"),
     );
     assert.equal(syncStep?.env?.GH_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
+    assert.equal(syncStep?.env?.ROSTER_SYNC_OPEN_PR, "${{ inputs.open_pr }}");
+    assert.match(syncStep?.run ?? "", /GITHUB_STEP_SUMMARY/);
+    assert.match(syncStep?.run ?? "", /cat "\$ROSTER_PATH"/);
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
     assert.equal(
       parsedUrls(source).some((url) => url.hostname === "cdn.discordapp.com"),
