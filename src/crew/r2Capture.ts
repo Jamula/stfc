@@ -41,13 +41,15 @@ export class R2CaptureAccessError extends R2CaptureError {
 const SAFE_KEY_SEGMENT_RE = /^[^<>:"/\\|?*\u0000-\u001F]+$/;
 
 export function validateR2ObjectKey(rawKey: string): boolean {
-  if (!rawKey || rawKey.startsWith("/") || rawKey.includes("\\") || rawKey.includes("..")) {
+  if (!rawKey || rawKey.startsWith("/") || rawKey.includes("\\")) {
     return false;
   }
   if (/^https?:\/\//i.test(rawKey)) return false;
   const segments = rawKey.split("/");
   return segments.every((segment) =>
     segment.length > 0 &&
+    segment !== "." &&
+    segment !== ".." &&
     segment.length <= 255 &&
     SAFE_KEY_SEGMENT_RE.test(segment),
   );

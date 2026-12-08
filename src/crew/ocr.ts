@@ -974,7 +974,16 @@ export async function extractRosterObservations(args: {
         ...(observation.rank === undefined ? ["rank" as const] : []),
       ],
     }));
-  for (const observation of deduplicated) {
+  const warningKey = (warning: LowConfidenceOcrField): string =>
+    `${warning.captureRef}:${warning.officerId ?? ""}:${warning.field}:${warning.confidence}`;
+  const warningKeys = new Set<string>();
+  const addWarning = (warning: LowConfidenceOcrField): void => {
+    const key = warningKey(warning);
+    if (warningKeys.has(key)) return;
+    warningKeys.add(key);
+    lowConfidenceFields.push(warning);
+  };
+  for (const observation of observations) {
     for (const field of ["name", "owned", "level", "rank", "promotions"] as const) {
       const confidence = observation.confidence[field];
       if (confidence === undefined) continue;
@@ -983,7 +992,7 @@ export async function extractRosterObservations(args: {
         field === "owned" ||
         observation.owned && observation[field] !== undefined;
       if (fieldWasObserved && confidence < OCR_FIELD_CONFIDENCE_FLOOR) {
-        lowConfidenceFields.push({
+        addWarning({
           captureRef: observation.fieldCaptureRefs?.[field] ?? observation.captureRef,
           officerName: observation.name,
           officerId: observation.id,
@@ -992,11 +1001,20 @@ export async function extractRosterObservations(args: {
         });
       }
     }
+    if (observation.owned && observation.promotions === undefined) {
+      addWarning({
+        captureRef: observation.captureRef,
+        officerName: observation.name,
+        officerId: observation.id,
+        field: "promotions",
+        confidence: observation.confidence.promotions,
+      });
+    }
   }
   for (const observation of observations) {
     const key = `${observation.captureRef}:${observation.id}:name`;
     if (uncertainIdentityKeys.has(key)) {
-      lowConfidenceFields.push({
+      addWarning({
         captureRef:
           observation.fieldCaptureRefs?.name ?? observation.captureRef,
         officerName: observation.name,

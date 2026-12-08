@@ -1329,7 +1329,8 @@ describe("roster sync PR automation", () => {
 
       assert.equal(result.exitCode, 0);
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
-      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 1/);
+      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 2/);
+      assert.match(logs.join("\n"), /Spock promotions=0\.00/);
       assert.match(
         logs.join("\n"),
         /WARNING low-confidence OCR field: James T\. Kirk promotions=0\.40 \(capture: capture\.json\)/,

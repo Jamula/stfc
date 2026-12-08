@@ -615,11 +615,14 @@ describe("crew OCR extraction", () => {
         screenshotPaths: [older, newer],
         database,
       });
-      const levelWarning = extraction.lowConfidenceFields.find(
+      const levelWarnings = extraction.lowConfidenceFields.filter(
         (item) => item.field === "level",
       );
       assert.equal(extraction.observations[0]?.level, 40);
-      assert.equal(levelWarning?.captureRef, "capture-newer.json");
+      assert.deepEqual(
+        levelWarnings.map((item) => item.captureRef),
+        ["capture-older.json", "capture-newer.json"],
+      );
     } finally {
       await fs.rm(provenanceDir, { recursive: true, force: true });
     }
@@ -814,7 +817,6 @@ describe("crew OCR extraction", () => {
         extraction.lowConfidenceFields.map((item) => [item.field, item.confidence]),
         [
           ["name", 0],
-          ["owned", 0],
           ["level", 0.2],
           ["rank", 0],
           ["promotions", 0],
@@ -1211,9 +1213,15 @@ describe("crew OCR extraction", () => {
       });
       assert.equal(extraction.observations[0]?.promotions, undefined);
       assert.equal(extraction.observations[0]?.confidence.promotions, 0);
-      assert.equal(
-        extraction.lowConfidenceFields.some((item) => item.field === "promotions"),
-        false,
+      assert.deepEqual(
+        extraction.lowConfidenceFields.filter((item) => item.field === "promotions"),
+        [{
+          captureRef: "capture.json",
+          officerName: "Spock",
+          officerId: "spock",
+          field: "promotions",
+          confidence: 0,
+        }],
       );
       const before: Roster = {
         account: "main",
@@ -1234,6 +1242,74 @@ describe("crew OCR extraction", () => {
       });
       const spock = merged.officers[0];
       assert.equal(spock?.owned ? spock.promotions : undefined, 7);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retains discarded low-confidence readings and winning field provenance in warnings", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-discarded-warning-"));
+    try {
+      const older = path.join(dir, "capture-older.json");
+      const newer = path.join(dir, "capture-newer.json");
+      await fs.writeFile(older, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          promotions: 7,
+          confidence: {
+            name: 0.95,
+            owned: 0.95,
+            level: 0.2,
+            rank: 0.95,
+            promotions: 0.2,
+          },
+        }],
+      }), "utf8");
+      await fs.writeFile(newer, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 40,
+          rank: 4,
+          promotions: 3,
+          confidence: {
+            name: 0.95,
+            owned: 0.95,
+            level: 0.95,
+            rank: 0.95,
+            promotions: 0.95,
+          },
+        }],
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [older, newer],
+        database,
+      });
+      const spock = extraction.observations[0];
+      assert.equal(spock?.level, 40);
+      assert.equal(spock?.fieldCaptureRefs?.level, "capture-newer.json");
+      assert.equal(spock?.fieldCaptureRefs?.promotions, "capture-newer.json");
+      assert.ok(extraction.lowConfidenceFields.some((warning) =>
+        warning.captureRef === "capture-older.json" &&
+        warning.field === "level" &&
+        warning.confidence === 0.2,
+      ));
+      assert.ok(extraction.lowConfidenceFields.some((warning) =>
+        warning.captureRef === "capture-older.json" &&
+        warning.field === "promotions" &&
+        warning.confidence === 0.2,
+      ));
+      assert.equal(
+        extraction.lowConfidenceFields.some((warning) =>
+          warning.captureRef === "capture-newer.json" &&
+          warning.field === "level",
+        ),
+        false,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -53,7 +53,13 @@ describe("crew R2 image input", () => {
       });
       assert.deepEqual(captures.map((capture) => capture.capture_id), ["capture-001"]);
       assert.equal(validateR2ObjectKey("game-state/capture.png"), true);
+      assert.equal(validateR2ObjectKey("game-state/.hidden/capture.png"), true);
+      assert.equal(validateR2ObjectKey("."), false);
+      assert.equal(validateR2ObjectKey("./capture.png"), false);
+      assert.equal(validateR2ObjectKey("game-state/./capture.png"), false);
+      assert.equal(validateR2ObjectKey("game-state/."), false);
       assert.equal(validateR2ObjectKey("../capture.png"), false);
+      assert.equal(validateR2ObjectKey("game-state/../capture.png"), false);
       assert.equal(validateR2ObjectKey("https://cdn.discordapp.com/capture.png"), false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
