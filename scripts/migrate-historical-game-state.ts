@@ -843,9 +843,11 @@ export async function executeHistoricalMigrationUpload({
       }
     }
     if (journalFailureAfterSuccess && currentUploadKey) {
-      const journalFailure = `post-upload journal write failed for ${currentUploadKey}`;
-      cleanup_failures.push(journalFailure);
-      cleanupFailures.push(journalFailure);
+      for (const upload of uploaded) {
+        const journalFailure = `${upload.r2_key}: post-upload journal write failed`;
+        cleanup_failures.push(journalFailure);
+        cleanupFailures.push(journalFailure);
+      }
     }
     if (
       currentUploadKey &&
@@ -979,6 +981,11 @@ export async function rollbackHistoricalMigrationUpload({
     throw new Error("historical migration rollback is not owner-authorized");
   }
   validateHistoricalMigrationExecution(execution);
+  if (execution.unresolved_r2_keys.length > 0) {
+    throw new Error(
+      `cannot rollback while unresolved R2 keys remain: ${execution.unresolved_r2_keys.join(", ")}`,
+    );
+  }
   if (config.bucket !== execution.plan.bucket) {
     throw new Error(`R2 config bucket mismatch: ${config.bucket} !== ${execution.plan.bucket}`);
   }
@@ -1133,6 +1140,10 @@ export async function applyHistoricalMigrationRepository({
   await mkdir(backupParent, { recursive: true });
   const realBackupParent = await realpath(backupParent);
   const realResolvedSource = await realpath(resolvedSource);
+  const realScriptRoot = await realpath(process.cwd());
+  if (pathsOverlap(realScriptRoot, realBackupParent)) {
+    throw new Error("backup directory must not be inside the script worktree");
+  }
   if (ownerBackupDir) {
     const parentRelative = path.relative(realResolvedSource, realBackupParent);
     if (
@@ -1524,7 +1535,11 @@ export async function runHistoricalMigrationCli({
     }
     const realSourceDir = await realpath(resolvedSourceDir);
     const realOutDir = await realpath(resolvedOutDir);
-    if (pathsOverlap(realSourceDir, realOutDir)) {
+    const realScriptRoot = await realpath(process.cwd());
+    if (
+      pathsOverlap(realSourceDir, realOutDir) ||
+      pathsOverlap(realScriptRoot, realOutDir)
+    ) {
       throw new Error("--out-dir must not overlap the historical migration source directory");
     }
     const executionPath = path.join(realOutDir, "historical-migration-execution.json");
