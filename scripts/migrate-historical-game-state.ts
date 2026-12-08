@@ -1156,14 +1156,7 @@ export async function rollbackHistoricalMigrationUpload({
     await onExecutionUpdate(execution);
   }
   const deleteFailures: string[] = [];
-  const retryKeys =
-    execution.cleanup_failures.length > 0
-      ? execution.uploaded.filter((upload) =>
-          execution.cleanup_failures.some((failure) =>
-            failure.startsWith(`${upload.r2_key}:`)
-          )
-        )
-      : execution.uploaded;
+  const retryKeys = execution.uploaded;
   for (const upload of retryKeys) {
     try {
       await deleteImpl({
@@ -1174,6 +1167,10 @@ export async function rollbackHistoricalMigrationUpload({
       execution.cleanup_failures = execution.cleanup_failures.filter(
         (failure) => !failure.startsWith(`${upload.r2_key}:`)
       );
+      execution.uploaded = execution.uploaded.filter(
+        (pendingUpload) => pendingUpload.r2_key !== upload.r2_key,
+      );
+      execution.uploaded_sha256 = hashHistoricalMigrationUploads(execution.uploaded);
     } catch (deleteError: unknown) {
       deleteFailures.push(
         `${upload.r2_key}: ${deleteError instanceof Error ? deleteError.message : String(deleteError)}`,
@@ -1353,12 +1350,6 @@ export async function applyHistoricalMigrationRepository({
     plan_sha256: hashHistoricalMigrationPlan(plan),
     plan,
   });
-  execution.apply_state = "applying";
-  execution.backup_dir = backupDir;
-  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-  if (onExecutionUpdate) {
-    await onExecutionUpdate(execution);
-  }
 
   try {
     await writeHistoricalMigrationManifests({ sourceDir: resolvedSource, plan });
@@ -1373,6 +1364,12 @@ export async function applyHistoricalMigrationRepository({
       if (backupBuffer.length !== file.size_bytes || sha256Hex(backupBuffer) !== file.sha256) {
         throw new Error(`historical blob backup verification failed: ${file.relative_path}`);
       }
+    }
+    execution.apply_state = "applying";
+    execution.backup_dir = backupDir;
+    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    if (onExecutionUpdate) {
+      await onExecutionUpdate(execution);
     }
     for (const file of plan.files) {
       await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
