@@ -25,6 +25,7 @@ export const OCR_POC_ACCEPTANCE_BAR = {
   minFieldAccuracyPct: 95,
   /** Strictly < 2 minutes (< 120 seconds) total operator review time per batch. */
   maxBatchReviewMinutes: 2,
+  maxColdStartSeconds: 120,
   maxModelWeightMb: 500,
   maxCpuSecondsPerScreenshot: 30,
   defaultConfidenceThreshold: 0.85,
@@ -187,6 +188,7 @@ export const OcrPredictionsFileSchema = z
     compressedModelWeightMb: z.number().min(0),
     cpuOnly: z.boolean(),
     runtimeDescription: z.string().min(1),
+    coldStartSeconds: z.number().min(0).optional(),
     /** Optional measured total operator review time for the full batch (seconds). */
     batchReviewSeconds: z.number().min(0).optional(),
     predictions: z.array(OcrSamplePredictionSchema).min(1),
@@ -232,6 +234,8 @@ export interface OcrExtractorAdapter {
   readonly compressedModelWeightMb: number;
   readonly cpuOnly: boolean;
   readonly runtimeDescription: string;
+  /** Operator-measured seconds from process/model start to first extraction readiness. */
+  readonly coldStartSeconds?: number;
   /** Optional measured batch-level review time (seconds) when timed across the whole batch. */
   readonly batchReviewSeconds?: number;
   extract(input: {
@@ -284,6 +288,7 @@ export interface AcceptanceCriteriaResult {
   minSamples: boolean;
   fieldAccuracy: boolean;
   batchReviewTime: boolean;
+  coldStart: boolean;
   modelWeight: boolean;
   cpuOnly: boolean;
   cpuTimePerScreenshot: boolean;
@@ -303,6 +308,7 @@ export interface AdapterBenchmarkResult {
   batchReviewMinutes: number;
   avgReviewSecondsPerScreenshot: number;
   reviewTimeSource: ReviewTimeSource;
+  coldStartSeconds?: number;
   compressedModelWeightMb: number;
   cpuOnly: boolean;
   totalCpuMs: number;
@@ -334,6 +340,18 @@ export interface OcrBenchmarkSuiteReport {
 
 export class OcrBenchmarkError extends Error {
   override readonly name: string = "OcrBenchmarkError";
+}
+
+export class OcrBenchmarkCancelledError extends OcrBenchmarkError {
+  override readonly name = "OcrBenchmarkCancelledError";
+  readonly signal: "SIGINT" | "SIGTERM";
+  readonly exitCode: number;
+
+  constructor(signal: "SIGINT" | "SIGTERM") {
+    super(`Adapter extraction cancelled by ${signal}.`);
+    this.signal = signal;
+    this.exitCode = signal === "SIGINT" ? 130 : 143;
+  }
 }
 
 export class ScreenshotGuardrailError extends OcrBenchmarkError {
@@ -1021,6 +1039,13 @@ export function scoreScreenshotSample(args: {
       actual: `${dup.officerId} (duplicate)`,
       confidence: dup.confidence?.name,
     });
+    if (dup.owned) {
+      addFieldResult(breakdown, "level", false);
+      addFieldResult(breakdown, "rank", false);
+      addFieldResult(breakdown, "promotions", false);
+    } else {
+      addFieldResult(breakdown, "owned", false);
+    }
   }
 
   // Penalize every unmatched prediction even when its diagnostic label is duplicated.
@@ -1179,6 +1204,9 @@ export async function evaluateOcrAdapter(args: {
     batchReviewTime:
       reviewTimeSource === "measured" &&
       rawTotalReviewSeconds < OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes * 60,
+    coldStart:
+      args.adapter.coldStartSeconds !== undefined &&
+      args.adapter.coldStartSeconds <= OCR_POC_ACCEPTANCE_BAR.maxColdStartSeconds,
     modelWeight:
       args.adapter.compressedModelWeightMb <= OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb,
     cpuOnly: args.adapter.cpuOnly,
@@ -1212,6 +1240,13 @@ export async function evaluateOcrAdapter(args: {
         `Human review time ${batchReviewMinutes.toFixed(2)} min/batch (${totalReviewSeconds.toFixed(1)}s) must be strictly < ${OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes} min/batch.`,
       );
     }
+  }
+  if (!criteria.coldStart) {
+    unmetCriteria.push(
+      args.adapter.coldStartSeconds === undefined
+        ? "Cold-start time is missing; measure model initialization before evaluation can PASS."
+        : `Cold-start time ${args.adapter.coldStartSeconds.toFixed(2)}s exceeds ${OCR_POC_ACCEPTANCE_BAR.maxColdStartSeconds}s bar.`,
+    );
   }
   if (!criteria.modelWeight) {
     unmetCriteria.push(
@@ -1252,6 +1287,10 @@ export async function evaluateOcrAdapter(args: {
     batchReviewMinutes,
     avgReviewSecondsPerScreenshot,
     reviewTimeSource,
+    coldStartSeconds:
+      args.adapter.coldStartSeconds === undefined
+        ? undefined
+        : round2(args.adapter.coldStartSeconds),
     compressedModelWeightMb: round2(args.adapter.compressedModelWeightMb),
     cpuOnly: args.adapter.cpuOnly,
     totalCpuMs: round2(totalCpuMs),
@@ -1363,6 +1402,7 @@ export function createJsonPredictionsAdapter(
     compressedModelWeightMb: validated.compressedModelWeightMb,
     cpuOnly: validated.cpuOnly,
     runtimeDescription: validated.runtimeDescription,
+    coldStartSeconds: validated.coldStartSeconds,
     batchReviewSeconds: validated.batchReviewSeconds,
     async extract({ sample }): Promise<OcrExtractionOutput> {
       const pred = bySampleId.get(sample.id);
@@ -1446,9 +1486,15 @@ export interface CommandExtractorConfig {
   compressedModelWeightMb: number;
   cpuOnly?: boolean;
   runtimeDescription: string;
+  coldStartSeconds?: number;
   timeoutMs?: number;
   batchReviewSeconds?: number;
   now?: () => number;
+  signalSource?: {
+    on: (signal: "SIGINT" | "SIGTERM", listener: () => void) => unknown;
+    off: (signal: "SIGINT" | "SIGTERM", listener: () => void) => unknown;
+  };
+  timeoutScheduler?: (callback: () => void, timeoutMs: number) => NodeJS.Timeout;
 }
 
 function terminateExtractorProcess(
@@ -1495,6 +1541,7 @@ export function createCommandExtractorAdapter(
     compressedModelWeightMb: config.compressedModelWeightMb,
     cpuOnly: config.cpuOnly === true,
     runtimeDescription: config.runtimeDescription,
+    coldStartSeconds: config.coldStartSeconds,
     batchReviewSeconds: config.batchReviewSeconds,
     async extract({ sample, screenshotPath }): Promise<OcrExtractionOutput> {
       if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(config.command)) {
@@ -1506,11 +1553,12 @@ export function createCommandExtractorAdapter(
       const start = now();
       const childArgs = [...(config.args ?? []), screenshotPath];
 
-      const { stdout, stderr, exitCode, timedOut } = await new Promise<{
+      const { stdout, stderr, exitCode, timedOut, cancelledSignal } = await new Promise<{
         stdout: string;
         stderr: string;
         exitCode: number | null;
         timedOut: boolean;
+        cancelledSignal?: "SIGINT" | "SIGTERM";
       }>((resolve, reject) => {
         const child = spawn(config.command, childArgs, {
           stdio: ["ignore", "pipe", "pipe"],
@@ -1528,6 +1576,21 @@ export function createCommandExtractorAdapter(
         let didTimeout = false;
         let settled = false;
         let forceTimer: NodeJS.Timeout | undefined;
+        let cancelledSignal: "SIGINT" | "SIGTERM" | undefined;
+        const signalSource = config.signalSource ?? process;
+        const onSigint = (): void => {
+          cancelledSignal ??= "SIGINT";
+          terminateExtractorProcess(child, "SIGINT");
+        };
+        const onSigterm = (): void => {
+          cancelledSignal ??= "SIGTERM";
+          terminateExtractorProcess(child, "SIGTERM");
+        };
+        const removeSignalHandlers = (): void => {
+          if (process.platform === "win32") return;
+          signalSource.off("SIGINT", onSigint);
+          signalSource.off("SIGTERM", onSigterm);
+        };
 
         const settle = (
           result:
@@ -1536,6 +1599,7 @@ export function createCommandExtractorAdapter(
                 stderr: string;
                 exitCode: number | null;
                 timedOut: boolean;
+                cancelledSignal?: "SIGINT" | "SIGTERM";
               }
             | OcrBenchmarkError,
         ): void => {
@@ -1543,6 +1607,7 @@ export function createCommandExtractorAdapter(
           settled = true;
           clearTimeout(timer);
           if (forceTimer) clearTimeout(forceTimer);
+          removeSignalHandlers();
           if (result instanceof OcrBenchmarkError) {
             reject(result);
           } else {
@@ -1550,16 +1615,27 @@ export function createCommandExtractorAdapter(
           }
         };
 
-        const timer = setTimeout(() => {
+        const scheduleTimeout = config.timeoutScheduler ?? setTimeout;
+        const timer = scheduleTimeout(() => {
           didTimeout = true;
           terminateExtractorProcess(child, "SIGKILL");
           forceTimer = setTimeout(() => {
             child.stdout.destroy();
             child.stderr.destroy();
-            settle({ stdout: out, stderr: err, exitCode: null, timedOut: true });
+            settle({
+              stdout: out,
+              stderr: err,
+              exitCode: null,
+              timedOut: true,
+              cancelledSignal,
+            });
           }, 500);
         }, timeoutMs);
 
+        if (process.platform !== "win32") {
+          signalSource.on("SIGINT", onSigint);
+          signalSource.on("SIGTERM", onSigterm);
+        }
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
@@ -1576,11 +1652,20 @@ export function createCommandExtractorAdapter(
           );
         });
         child.on("close", (code) => {
-          settle({ stdout: out, stderr: err, exitCode: code, timedOut: didTimeout });
+          settle({
+            stdout: out,
+            stderr: err,
+            exitCode: code,
+            timedOut: didTimeout,
+            cancelledSignal,
+          });
         });
       });
 
       const elapsedMs = now() - start;
+      if (cancelledSignal) {
+        throw new OcrBenchmarkCancelledError(cancelledSignal);
+      }
       if (timedOut) {
         throw new OcrBenchmarkError(
           `Adapter '${config.id}' timed out after ${timeoutMs}ms on sample '${sample.id}'.`,
@@ -1682,6 +1767,7 @@ export function createSyntheticDryRunBundle(): {
     compressedModelWeightMb: 42,
     cpuOnly: true,
     runtimeDescription: "crop-grid + template-pips + local-ocr (dry-run simulation)",
+    coldStartSeconds: 8,
     predictions: [
       {
         sampleId: "dry-run-01",
@@ -1725,6 +1811,7 @@ export function createSyntheticDryRunBundle(): {
     compressedModelWeightMb: 380,
     cpuOnly: true,
     runtimeDescription: "local CPU multimodal-vision model (dry-run simulation)",
+    coldStartSeconds: 24,
     predictions: [
       {
         sampleId: "dry-run-01",
@@ -1842,20 +1929,24 @@ export function formatIssue85MarkdownReport(report: OcrBenchmarkSuiteReport): st
   lines.push("### Acceptance Bar Comparison");
   lines.push("");
   lines.push(
-    `| Adapter | Strategy | Samples (>=${OCR_POC_ACCEPTANCE_BAR.minSampleCount}) | Field Accuracy (>=${OCR_POC_ACCEPTANCE_BAR.minFieldAccuracyPct}%) | Batch Review (<${OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes} min) | Per-Shot Review | Model Weight (<=${OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb} MB) | CPU Time avg / max (<=${OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot}s) | Verdict |`,
+    `| Adapter | Strategy | Samples (>=${OCR_POC_ACCEPTANCE_BAR.minSampleCount}) | Cold Start (<=${OCR_POC_ACCEPTANCE_BAR.maxColdStartSeconds}s) | Field Accuracy (>=${OCR_POC_ACCEPTANCE_BAR.minFieldAccuracyPct}%) | Batch Review (<${OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes} min) | Per-Shot Review | Model Weight (<=${OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb} MB) | CPU Time avg / max (<=${OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot}s) | Verdict |`,
   );
-  lines.push("|---|---|---|---|---|---|---|---|---|");
+  lines.push("|---|---|---|---|---|---|---|---|---|---|");
 
   for (const adapter of report.adapters) {
     const accuracyCell = `${adapter.fieldAccuracyPct.toFixed(2)}% (${adapter.correctFields}/${adapter.totalFields}) [${formatCheck(adapter.criteria.fieldAccuracy)}]`;
     const reviewCell = `${adapter.batchReviewMinutes.toFixed(2)} min (${adapter.totalReviewSeconds.toFixed(1)}s, ${adapter.reviewTimeSource}) [${formatCheck(adapter.criteria.batchReviewTime)}]`;
     const perShotReviewCell = `${adapter.avgReviewSecondsPerScreenshot.toFixed(1)}s/shot`;
+    const coldStartCell =
+      adapter.coldStartSeconds === undefined
+        ? `missing [${formatCheck(adapter.criteria.coldStart)}]`
+        : `${adapter.coldStartSeconds.toFixed(2)}s [${formatCheck(adapter.criteria.coldStart)}]`;
     const weightCell = `${adapter.compressedModelWeightMb.toFixed(1)} MB [${formatCheck(adapter.criteria.modelWeight)}]`;
     const cpuCell = `${adapter.avgCpuSecondsPerScreenshot.toFixed(2)}s / ${adapter.maxCpuSecondsPerScreenshot.toFixed(2)}s (p95 ${adapter.p95CpuSecondsPerScreenshot.toFixed(2)}s) [${formatCheck(adapter.criteria.cpuTimePerScreenshot)}, CPU-only ${formatCheck(adapter.criteria.cpuOnly)}]`;
     const samplesCell = `${adapter.sampleCount} [${formatCheck(adapter.criteria.minSamples)}]`;
 
     lines.push(
-      `| ${escapeCell(adapter.label)} (\`${escapeCell(adapter.adapterId)}\`) | \`${adapter.strategy}\` | ${samplesCell} | ${accuracyCell} | ${reviewCell} | ${perShotReviewCell} | ${weightCell} | ${cpuCell} | **${adapter.verdict}** |`,
+      `| ${escapeCell(adapter.label)} (\`${escapeCell(adapter.adapterId)}\`) | \`${adapter.strategy}\` | ${samplesCell} | ${coldStartCell} | ${accuracyCell} | ${reviewCell} | ${perShotReviewCell} | ${weightCell} | ${cpuCell} | **${adapter.verdict}** |`,
     );
   }
 

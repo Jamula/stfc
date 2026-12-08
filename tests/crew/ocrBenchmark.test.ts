@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -14,6 +15,7 @@ import {
   formatIssue85MarkdownReport,
   OCR_POC_ACCEPTANCE_BAR,
   OcrBenchmarkError,
+  OcrBenchmarkCancelledError,
   OcrBenchmarkManifestSchema,
   runOcrBenchmarkSuite,
   scoreScreenshotSample,
@@ -71,6 +73,8 @@ function buildPerfectPredictions(
     compressedModelWeightMb: overrides.compressedModelWeightMb ?? 350,
     cpuOnly: overrides.cpuOnly ?? true,
     runtimeDescription: overrides.runtimeDescription ?? "local CPU VLM",
+    coldStartSeconds:
+      "coldStartSeconds" in overrides ? overrides.coldStartSeconds : 12,
     batchReviewSeconds: overrides.batchReviewSeconds,
     predictions:
       overrides.predictions ??
@@ -98,6 +102,21 @@ async function createPlaceholderFiles(dir: string, manifest: OcrBenchmarkManifes
       path.join(dir, sample.screenshotFile),
       Buffer.from(`fake-image-bytes-${sample.id}`),
     );
+  }
+}
+
+async function waitForFile(filePath: string, timeoutMs = 10_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (true) {
+    try {
+      await fs.access(filePath);
+      return;
+    } catch {
+      if (Date.now() >= deadline) {
+        throw new Error(`Timed out waiting for '${filePath}'.`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
   }
 }
 
@@ -142,6 +161,21 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.equal(perfect.fieldAccuracyPct, 100);
     assert.equal(perfect.rosterDiff.changes.length, 0);
     assert.equal(perfect.mismatches.length, 0);
+
+    const duplicateCard = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 1200,
+        officers: [
+          ...sample.groundTruth,
+          { id: "kirk", owned: true, level: 45, rank: 4, promotions: 3 },
+        ],
+      },
+    });
+    assert.equal(duplicateCard.correctFields, 14);
+    assert.equal(duplicateCard.totalFields, 18);
+    assert.deepEqual(duplicateCard.extraOfficers, ["kirk (duplicate)"]);
 
     // Now introduce: level error on kirk (low confidence), missing byr-chkelrer,
     // hallucinated chen (owned -> 4 penalty fields), unmatched OCR noise ("GARBAGE"),
@@ -336,6 +370,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.equal(report.adapters[0]?.criteria.minSamples, true);
     assert.equal(report.adapters[0]?.criteria.fieldAccuracy, true);
     assert.equal(report.adapters[0]?.criteria.batchReviewTime, true);
+    assert.equal(report.adapters[0]?.criteria.coldStart, true);
     assert.equal(report.adapters[0]?.criteria.modelWeight, true);
     assert.equal(report.adapters[0]?.criteria.cpuOnly, true);
     assert.equal(report.adapters[0]?.criteria.cpuTimePerScreenshot, true);
@@ -355,6 +390,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           label: "Multimodal Vision",
           strategy: "multimodal-vision",
           compressedModelWeightMb: 500, // exact <= 500 MB boundary
+          coldStartSeconds: 120, // exact <= 120s boundary
           batchReviewSeconds: 119, // strictly < 120s (< 2 min)
           perShotElapsedMs: 30_000, // exact <= 30s boundary
         }),
@@ -386,6 +422,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.equal(passSuite.adapters[0]?.verdict, "FAIL");
       assert.equal(passSuite.adapters[0]?.criteria.fieldAccuracy, false);
       assert.equal(passSuite.adapters[1]?.verdict, "PASS");
+      assert.equal(passSuite.adapters[1]?.criteria.coldStart, true);
 
       // 2) Boundary failures: review = 120s (not < 2 min), estimated review, weight = 500.1 MB,
       //    single CPU outlier = 30.1s (avg still low), and <20 samples.
@@ -422,6 +459,20 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           cpuOnly: false,
         }),
       );
+      const missingColdStart = createJsonPredictionsAdapter(
+        buildPerfectPredictions(manifest20, {
+          adapterId: "fail-missing-cold-start",
+          batchReviewSeconds: 60,
+          coldStartSeconds: undefined,
+        }),
+      );
+      const slowColdStart = createJsonPredictionsAdapter(
+        buildPerfectPredictions(manifest20, {
+          adapterId: "fail-slow-cold-start",
+          batchReviewSeconds: 60,
+          coldStartSeconds: 120.001,
+        }),
+      );
 
       const failSuite = await runOcrBenchmarkSuite({
         manifest: manifest20,
@@ -432,6 +483,8 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           weightOver,
           createJsonPredictionsAdapter(cpuOutlierPreds),
           nonCpu,
+          missingColdStart,
+          slowColdStart,
         ],
         database: db,
       });
@@ -445,6 +498,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.equal(failSuite.adapters[3]?.criteria.cpuTimePerScreenshot, false);
       assert.ok(failSuite.adapters[3]!.avgCpuSecondsPerScreenshot < 5);
       assert.equal(failSuite.adapters[4]?.criteria.cpuOnly, false);
+      assert.equal(failSuite.adapters[5]?.criteria.coldStart, false);
+      assert.equal(failSuite.adapters[5]?.coldStartSeconds, undefined);
+      assert.equal(failSuite.adapters[6]?.criteria.coldStart, false);
 
       // 3) 19 samples fails minSamples gate even if all other metrics are perfect.
       const manifest19 = buildSampleBatch(19, "real-screenshots");
@@ -787,6 +843,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.match(dryMd, /`multimodal-vision`/);
     assert.match(dryMd, /Field Accuracy \(>=95%\)/);
     assert.match(dryMd, /Batch Review \(<2 min\)/);
+    assert.match(dryMd, /Cold Start \(<=120s\)/);
     assert.match(dryMd, /Per-Shot Review/);
     assert.match(dryMd, /Model Weight \(<=500 MB\)/);
     assert.match(dryMd, /CPU Time avg \/ max \(<=30s\)/);
@@ -1098,6 +1155,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         ].join("\n"),
         "utf8",
       );
+      let triggerTimeout: (() => void) | undefined;
       const earlyCloseCmd = createCommandExtractorAdapter({
         id: "cmd-timeout-tree",
         label: "Cmd Timeout Tree",
@@ -1107,16 +1165,21 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         compressedModelWeightMb: 50,
         cpuOnly: true,
         runtimeDescription: "extractor with detached-output descendant",
-        timeoutMs: 30_000,
+        timeoutMs: 60_000,
+        timeoutScheduler: (callback) => {
+          triggerTimeout = callback;
+          return setTimeout(() => {}, 60_000);
+        },
       });
-      await assert.rejects(
-        earlyCloseCmd.extract({
-          sample: manifest.samples[0]!,
-          screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
-          database: db,
-        }),
-        /timed out after 30000ms/,
-      );
+      const earlyCloseExtraction = earlyCloseCmd.extract({
+        sample: manifest.samples[0]!,
+        screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+        database: db,
+      });
+      await waitForFile(descendantPidFile);
+      assert.ok(triggerTimeout);
+      triggerTimeout();
+      await assert.rejects(earlyCloseExtraction, /timed out after 60000ms/);
       const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
       let descendantAlive = false;
       try {
@@ -1129,6 +1192,51 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         process.kill(descendantPid, "SIGKILL");
       }
       assert.equal(descendantAlive, false, "timeout should terminate extractor descendants");
+
+      if (process.platform !== "win32") {
+        const signalReadyFile = path.join(dir, "signal-ready.txt");
+        const signalScript = path.join(dir, "signal-extractor.mjs");
+        await fs.writeFile(
+          signalScript,
+          [
+            'import { writeFileSync } from "node:fs";',
+            `process.on("SIGTERM", () => process.exit(0));`,
+            `writeFileSync(${JSON.stringify(signalReadyFile)}, String(process.pid));`,
+            "setInterval(() => {}, 1000);",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        const signalSource = new EventEmitter();
+        const signalCmd = createCommandExtractorAdapter({
+          id: "cmd-signal",
+          label: "Cmd Signal",
+          strategy: "crop-ocr",
+          command: process.execPath,
+          args: [signalScript],
+          compressedModelWeightMb: 50,
+          cpuOnly: true,
+          runtimeDescription: "signal-aware extractor",
+          signalSource,
+          timeoutMs: 60_000,
+        });
+        const signalExtraction = signalCmd.extract({
+          sample: manifest.samples[0]!,
+          screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+          database: db,
+        });
+        await waitForFile(signalReadyFile);
+        signalSource.emit("SIGTERM");
+        await assert.rejects(
+          signalExtraction,
+          (err: unknown) =>
+            err instanceof OcrBenchmarkCancelledError &&
+            err.signal === "SIGTERM" &&
+            err.exitCode === 143,
+        );
+        assert.equal(signalSource.listenerCount("SIGINT"), 0);
+        assert.equal(signalSource.listenerCount("SIGTERM"), 0);
+      }
 
       // 5) Direct Node 26 invocation of scripts/ocr-benchmark.ts works without tsx.
       const direct = spawnSync(

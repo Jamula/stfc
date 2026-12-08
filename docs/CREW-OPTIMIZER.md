@@ -150,8 +150,11 @@ screenshot. Ground-truth owned officers must explicitly provide `owned`,
 missing rather than replaced with roster defaults. Prediction files must
 declare `"cpuOnly": true`; local `--crop-cmd` / `--vision-cmd` runs must be
 paired with the matching `--crop-cpu-only` / `--vision-cpu-only`
-attestation or they fail the CPU-only criterion. `--out` is create-only and
-must name a new report file so existing benchmark inputs cannot be replaced.
+attestation or they fail the CPU-only criterion. Both prediction metadata and
+command adapters must also record a measured cold start
+(`coldStartSeconds` or the matching `--*-cold-start-seconds` flag) at or below
+120 seconds. `--out` is create-only and must name a new report file so
+existing benchmark inputs cannot be replaced.
 
 ### Independent v1.5 review gate
 

@@ -28,6 +28,7 @@ import {
   loadBenchmarkManifest,
   loadJsonPredictionsAdapter,
   OCR_POC_ACCEPTANCE_BAR,
+  OcrBenchmarkCancelledError,
   runOcrBenchmarkSuite,
   type GitGuardrailRunner,
   type OcrBenchmarkSuiteReport,
@@ -69,11 +70,13 @@ interface ParsedCliArgs {
   cropCmd?: string;
   cropArgs: string[];
   cropModelMb?: number;
+  cropColdStartSeconds?: number;
   cropReviewSeconds?: number;
   cropCpuOnly: boolean;
   visionCmd?: string;
   visionArgs: string[];
   visionModelMb?: number;
+  visionColdStartSeconds?: number;
   visionReviewSeconds?: number;
   visionCpuOnly: boolean;
 }
@@ -95,11 +98,13 @@ function formatUsage(): string {
     "  --crop-cmd <executable>           Local CPU command for crop-OCR (requires --crop-model-mb)",
     "  --crop-arg <arg>                  Extra argument for --crop-cmd (repeatable)",
     "  --crop-model-mb <number>          Compressed model weight in MB for --crop-cmd",
+    "  --crop-cold-start-seconds <number> Measured crop-OCR cold-start seconds",
     "  --crop-cpu-only                  Certify the crop-OCR command runs only on CPU",
     "  --crop-review-seconds <number>    Measured batch human review seconds for --crop-cmd",
     "  --vision-cmd <executable>         Local CPU command for multimodal-vision (requires --vision-model-mb)",
     "  --vision-arg <arg>                Extra argument for --vision-cmd (repeatable)",
     "  --vision-model-mb <number>        Compressed model weight in MB for --vision-cmd",
+    "  --vision-cold-start-seconds <number> Measured vision cold-start seconds",
     "  --vision-cpu-only                Certify the vision command runs only on CPU",
     "  --vision-review-seconds <number>  Measured batch human review seconds for --vision-cmd",
     "",
@@ -113,7 +118,7 @@ function formatUsage(): string {
     "  --force                           Overwrite existing manifest.json with --init-template",
     "  -h, --help                        Show this help text",
     "",
-    `Issue #85 bar: >=${OCR_POC_ACCEPTANCE_BAR.minSampleCount} real iPhone screenshots, >=${OCR_POC_ACCEPTANCE_BAR.minFieldAccuracyPct}% field accuracy, <${OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes} min review/batch, <=${OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb} MB model, <=${OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot}s CPU/shot.`,
+    `Issue #85 bar: >=${OCR_POC_ACCEPTANCE_BAR.minSampleCount} real iPhone screenshots, >=${OCR_POC_ACCEPTANCE_BAR.minFieldAccuracyPct}% field accuracy, <${OCR_POC_ACCEPTANCE_BAR.maxBatchReviewMinutes} min review/batch, <=${OCR_POC_ACCEPTANCE_BAR.maxColdStartSeconds}s cold start, <=${OCR_POC_ACCEPTANCE_BAR.maxModelWeightMb} MB model, <=${OCR_POC_ACCEPTANCE_BAR.maxCpuSecondsPerScreenshot}s CPU/shot.`,
   ].join("\n");
 }
 
@@ -211,6 +216,9 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
       case "--crop-model-mb":
         parsed.cropModelMb = parseNumberFlag(token, argv[++i]);
         break;
+      case "--crop-cold-start-seconds":
+        parsed.cropColdStartSeconds = parseNumberFlag(token, argv[++i]);
+        break;
       case "--crop-review-seconds":
         parsed.cropReviewSeconds = parseNumberFlag(token, argv[++i]);
         break;
@@ -225,6 +233,9 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         break;
       case "--vision-model-mb":
         parsed.visionModelMb = parseNumberFlag(token, argv[++i]);
+        break;
+      case "--vision-cold-start-seconds":
+        parsed.visionColdStartSeconds = parseNumberFlag(token, argv[++i]);
         break;
       case "--vision-review-seconds":
         parsed.visionReviewSeconds = parseNumberFlag(token, argv[++i]);
@@ -339,6 +350,7 @@ export async function runOcrBenchmarkCli(
             compressedModelWeightMb: args.cropModelMb,
             cpuOnly: args.cropCpuOnly,
             runtimeDescription: `local CPU command: ${args.cropCmd}`,
+            coldStartSeconds: args.cropColdStartSeconds,
             batchReviewSeconds: args.cropReviewSeconds,
           }),
         );
@@ -357,6 +369,7 @@ export async function runOcrBenchmarkCli(
             compressedModelWeightMb: args.visionModelMb,
             cpuOnly: args.visionCpuOnly,
             runtimeDescription: `local CPU command: ${args.visionCmd}`,
+            coldStartSeconds: args.visionColdStartSeconds,
             batchReviewSeconds: args.visionReviewSeconds,
           }),
         );
@@ -408,6 +421,9 @@ export async function runOcrBenchmarkCli(
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
     writer.stderr(`ERROR: ${detail}\n`);
+    if (err instanceof OcrBenchmarkCancelledError) {
+      return { exitCode: err.exitCode };
+    }
     return { exitCode: err instanceof CliUsageError ? 2 : 1 };
   }
 }
