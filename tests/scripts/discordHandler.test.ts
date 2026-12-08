@@ -621,6 +621,12 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(index.files[0].reconciliation, "required");
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/manifest.json"), false);
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/064800000-state.png.lineage.json"), false);
+    const registry = JSON.parse(await mem.readFile("data/discord/game-state/_verification-reservations.json", "utf8"));
+    assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
+    assert.equal(registry.reservations[0].filename_original, "state.png");
+    assert.equal(registry.reservations[0].guild_id, "g1");
+    assert.equal(registry.reservations[0].channel_id, "c1");
+    assert.equal(registry.reservations[0].source_url, "https://discord.com/channels/g1/c1/...");
   });
 
   it("game-state preserves an R2 object after a GET network failure", async () => {
@@ -739,6 +745,48 @@ describe("scripts/discord-handler.ts", () => {
     const code = await mod.runCli({
       env: baseEnv(gameStatePayload()),
       nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async () => "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) cdnRequests++;
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) r2Requests++;
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.equal(cdnRequests, 0);
+    assert.equal(r2Requests, 0);
+    assert.match(discordPatch, /R2 reconciliation required before another capture/);
+    assert.match(discordPatch, /2026-06-02\/064800000-state\.png/);
+  });
+
+  it("game-state blocks captures across midnight while a registry reservation remains", async () => {
+    const registryPath = "data/discord/game-state/_verification-reservations.json";
+    const mem = createMemFs({
+      [registryPath]: JSON.stringify({
+        version: 1,
+        reservations: [{
+          r2_key: "2026-06-02/064800000-state.png",
+          filename_original: "state.png",
+          reconciliation: "required",
+        }],
+      }),
+    });
+    let r2Requests = 0;
+    let cdnRequests = 0;
+    let discordPatch = "";
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-03T00:01:00Z"),
       readFileImpl: mem.readFile,
       writeFileImpl: mem.writeFile,
       mkdirImpl: mem.mkdir,
