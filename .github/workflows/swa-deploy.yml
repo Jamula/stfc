@@ -51,9 +51,27 @@ jobs:
         run: |
           if [ -n "${SWA_DEPLOY_TOKEN:-}" ]; then
             echo "has-token=true" >> "$GITHUB_OUTPUT"
+            echo "## SWA deployment preflight" >> "$GITHUB_STEP_SUMMARY"
+            echo "The required deployment token is present; this event may proceed to the gated deploy/teardown job." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "has-token=false" >> "$GITHUB_OUTPUT"
+            echo "## SWA deployment preflight" >> "$GITHUB_STEP_SUMMARY"
+            echo "The required \`AZURE_STATIC_WEB_APPS_API_TOKEN\` is not available; no deployment or teardown will run." >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  deployment-blocked:
+    needs: preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    if: github.event_name == 'push' && needs.preflight.outputs.has-token != 'true'
+    steps:
+      - name: Block unprovisioned production deployment
+        run: |
+          echo "## Production SWA deployment blocked" >> "$GITHUB_STEP_SUMMARY"
+          echo "The push to \`main\` cannot deploy without \`AZURE_STATIC_WEB_APPS_API_TOKEN\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Provision the token per \`docs/SWA-SETUP.md\`, then rerun through an authorized push or rerun." >> "$GITHUB_STEP_SUMMARY"
+          echo "When provisioning is complete, use **Rerun all jobs** (not **Re-run failed jobs**) because a failed-job rerun can reuse this run's successful preflight output and keep deploy skipped." >> "$GITHUB_STEP_SUMMARY"
+          exit 1
 
   validate-api-node-22:
     runs-on: ubuntu-latest

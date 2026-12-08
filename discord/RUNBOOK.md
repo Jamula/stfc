@@ -488,7 +488,34 @@ Each companion `.lineage.json` currently has this shape:
 
 `_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. There are two lineage discrepancies versus the intended #161 shape: the Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`; it sends `member_handle`, while the handler reads `uploader_handle`, so the stored handle currently falls back to the user ID. The handler also names the filename fields `filename_original` and `filename_stored`.
 
-`manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"` and `retention: "forever"`. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
+`manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"`, `retention: "owner-decision-pending"`, and a retrieval verification marker. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
+
+After a successful R2 PUT, the handler retrieves the object and records
+`verification: "retrieved-byte-match"`, `verified_sha256`, and
+`verified_size_bytes` in both the lineage and manifest. Verification mismatch
+or missing-object outcomes attempt cleanup: size/SHA mismatch and a successful
+DELETE remove the bad or absent object. A GET timeout, network failure, HTTP
+403/500, unreadable response body, or DELETE failure preserves the object
+rather than guessing whether it exists. Preserved uploads are written to
+`data/discord/game-state/YYYY-MM-DD/_index.json` as
+`status: "verification-preserved"` entries with `r2_key`, `sha256`,
+`verification: "preserved"`, and `reconciliation: "required"`; they count against
+the existing 20-file/100 MiB daily quota and block later `/game-state` uploads
+until reconciled. The Discord follow-up includes the complete R2 bucket/key
+and cleanup outcome. A date-independent
+`data/discord/game-state/_verification-reservations.json` registry prevents
+midnight rollover from bypassing reconciliation and records safe source context
+needed for lineage reconstruction.
+
+**Reconciliation:** Before retrying, inspect the preserved R2 object through
+approved private-storage access and compare a fresh retrieval to its SHA-256.
+If it matches, add the normal lineage and manifest entries and remove the
+preserved `_index.json` reservation. If it is invalid or already deleted, remove
+the object if present and remove only that reservation. Convert a valid retained
+object to one normal `_index.json` entry and one set of lineage/manifest files;
+do not add duplicate manifest entries if the successful capture commit already
+published them. Reconciliation must be committed to `automation-state` and
+independently verified before a new capture is allowed.
 
 The handler supports manifest version 1; a legacy manifest with no `version` is treated as version 1, while any explicit unsupported version is rejected before download, upload, or metadata writes. Unknown fields in a supported version 1 manifest are preserved when a capture is appended.
 
@@ -500,7 +527,7 @@ After an R2 upload, metadata-save failures attempt object cleanup. A failed git 
 - The handler also caps each UTC day at 20 files and 100 MiB of indexed attachment bytes. A capture that exceeds either daily cap is rejected before downloading or uploading.
 - `storage-size-monitor.yml` checks the total `data/discord/game-state` directory on `automation-state` daily at 06:00 UTC. At **100 MiB total**, it opens an issue titled `[storage] data/discord/game-state exceeds threshold`; later checks comment on that open alert. The monitor does not migrate data to R2 or close the issue automatically.
 
-**Deferred historical migration and lifecycle:** New captures use R2; this slice does not migrate binaries already present in git or rewrite their history. The storage alert does not automatically migrate them. Historical migration and the 90-day archive-tier option in #164 remain unimplemented, so that issue stays open. New R2 objects retain `forever` retention for this slice. Although #164 lists Git LFS as a possible fallback, the current `.gitattributes` has no game-state LFS filter rules, so that fallback is not pre-staged.
+**Deferred historical migration and lifecycle:** New captures use R2; this slice does not migrate binaries already present in git or rewrite their history. The storage alert does not automatically migrate them. Historical migration and the 90-day archive-tier option in #164 remain unimplemented, so that issue stays open. New R2 objects use `owner-decision-pending` retention until the owner approves a lifecycle policy. Although #164 lists Git LFS as a possible fallback, the current `.gitattributes` has no game-state LFS filter rules, so that fallback is not pre-staged.
 
 **Security and privilege scope:** `/game-state` is a repo-write and R2-write operation. Discord's default permission is Administrator, but server administrators can override it; the Worker and handler enforce the guild allowlist, not the invoking user's role. Restrict any Discord permission overrides to trusted operators and only enable the command in an allowlisted server. The `discord-command-handler.yml` workflow grants `contents: write` and `actions: write`; its game-state handler commits the manifest, lineage, and index to `automation-state`, never the new binary.
 

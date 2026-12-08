@@ -5,9 +5,11 @@
 // have the right shape.
 //
 // Note: swa-deploy.yml gates deploy/teardown on a `preflight` job's has-token
-// output (probed from AZURE_STATIC_WEB_APPS_API_TOKEN) so it skips rather than
-// fails when the deployment token is not yet provisioned. (`secrets` can't be used in a
-// job-level `if:` — that would be a startup failure, not a skip.)
+// output (probed from AZURE_STATIC_WEB_APPS_API_TOKEN). Deploy/teardown skip
+// when it is absent, while a push to main also fails an explicit
+// `deployment-blocked` job so missing-token runs do not appear successful.
+// (`secrets` can't be used in a job-level `if:` — that would be a startup
+// failure, not a skip.)
 // Contract pinning for that guard lives in tests/skills/swaDeploy.test.ts.
 //
 // If any assertion here fails, the scaffolding has drifted from the contract.
@@ -46,6 +48,25 @@ describe("SWA project structure (T-SWA-002)", () => {
     assert.equal(deploy?.with?.app_location, "web/dist");
     assert.equal(deploy?.with?.skip_app_build, true);
     assert.equal(deploy?.with?.output_location, "");
+  });
+
+  it("fails a missing-token push to main with a visible deployment block", () => {
+    const workflow = parseYaml(read(".github/workflows/swa-deploy.yml")) as {
+      jobs: Record<string, { if?: string; steps?: Array<{ run?: string }> }>;
+    };
+    const blocked = workflow.jobs["deployment-blocked"];
+    assert.ok(blocked, "missing deployment-token pushes need an explicit block job");
+    assert.match(String(blocked.if), /github\.event_name\s*==\s*'push'/);
+    assert.match(String(blocked.if), /has-token\s*!=\s*'true'/);
+    assert.match(
+      blocked.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
+    );
+    assert.match(
+      blocked.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /Rerun all jobs[\s\S]*Re-run failed jobs/,
+      "rerun guidance must prevent reuse of a stale missing-token preflight",
+    );
   });
 
   it("limits the Node 22 API validation job to contents: read", () => {

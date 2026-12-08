@@ -503,6 +503,20 @@ describe("dashboard data source loading", () => {
     });
   });
 
+  it("marks missing redemption history and crew source as unavailable", async () => {
+    await withMockFetch(() => new Response(null, { status: 404 }), async () => {
+      const redeems = await loadDashboard("redeems", { workflow: null, limit: 20 });
+      assert.equal(redeems.available, false);
+      assert.match(redeems.message ?? "", /redemption history.*automation-state/i);
+      assert.deepEqual(redeems.documents, []);
+
+      const crew = await loadDashboard("crew", { workflow: null, limit: 20 });
+      assert.equal(crew.available, false);
+      assert.match(crew.message ?? "", /crew officer source.*main/i);
+      assert.deepEqual(crew.documents, []);
+    });
+  });
+
   it("rejects malformed crew JSON and malformed committed run artifacts", async () => {
     await withMockFetch(url => {
       if (url.includes("/data/crew/officers.json")) return jsonResponse(200, contentsBody("{bad-json"));

@@ -119,8 +119,16 @@ print or share secret values. Azure app registrations, federated credentials,
 for this workflow.
 
 The deployment workflow skips deployment and preview teardown when the
-repository secret is unavailable. Check the latest workflow summary before
-assuming that a deployment or teardown completed.
+repository secret is unavailable. A push to `main` adds a failed
+`deployment-blocked` job so a missing-secret run cannot appear as a successful
+production deployment. PR preview events may skip without a repository secret,
+but their workflow summary must also be checked before assuming a preview or
+teardown completed.
+
+After the deployment token is provisioned, use **Rerun all jobs** on a fresh
+workflow run or push a new authorized commit. Do not use **Re-run failed jobs**
+on the missing-token run: GitHub may reuse the old successful preflight output
+that reported `has-token=false`, leaving deploy and teardown skipped again.
 
 ---
 

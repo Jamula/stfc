@@ -751,10 +751,18 @@ endpoint. The handler commits only small, diff-friendly metadata for new uploads
 daily `data/discord/game-state/YYYY-MM-DD/` folder:
 
 - `manifest.json` — R2 bucket/key, SHA-256, size, content type, signed-access
-  requirement, and retention (`forever` for the current implementation).
-- `<filename>.lineage.json` — Discord source, uploader, note, capture time, and
-  the same R2 integrity fields.
-- `_index.json` — the daily query index used for lightweight browsing.
+  requirement, and retention (`owner-decision-pending` until #164 is approved).
+- `<filename>.lineage.json` — Discord source, uploader, note, capture time,
+  the same R2 integrity fields, and retrieved-byte verification fields.
+- `_index.json` — the daily query index used for lightweight browsing. A
+  preserved, unverified object may add a
+  `status: "verification-preserved"` reservation with R2 key, SHA-256,
+  `reconciliation: "required"`; it counts against the daily quota and blocks
+  later uploads until reconciled.
+- `_verification-reservations.json` — date-independent registry of in-progress
+  and preserved R2 uploads. It carries safe capture context and is committed
+  with the reservation; reconciliation removes or converts the matching entry
+  and index record before later uploads resume.
 
 Existing binaries already stored in git are not migrated or removed by this
 slice; historical migration remains deferred under #164.

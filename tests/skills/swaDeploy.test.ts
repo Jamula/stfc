@@ -191,4 +191,23 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
       "secrets.* must never appear in a job-level if: — it causes a workflow startup failure",
     );
   });
+
+  it("marks missing production deployment-token provisioning as a failed, visible block", () => {
+    const workflow = parseYaml(yaml) as {
+      jobs: Record<string, { if?: string; steps?: { run?: string; env?: Record<string, string> }[] }>;
+    };
+    const block = workflow.jobs["deployment-blocked"];
+    assert.ok(block, "pushes to main must have an explicit missing-token block job");
+    assert.match(String(block.if), /github\.event_name\s*==\s*'push'/);
+    assert.match(String(block.if), /has-token\s*!=\s*'true'/);
+    assert.match(
+      block.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
+    );
+    assert.match(
+      block.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /Rerun all jobs[\s\S]*Re-run failed jobs/,
+      "missing-token rerun guidance must prevent reuse of a stale preflight output",
+    );
+  });
 });
