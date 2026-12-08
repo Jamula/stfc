@@ -501,4 +501,24 @@ describe("cross-source discovery merge", () => {
     assert.equal(merged.candidates[0]?.lastSeenAt, "2026-11-20T10:00:00.000900Z");
     assert.equal(merged.candidates[0]?.provenance[0]?.timestamp, "2026-11-20T10:00:00.000100Z");
   });
+
+  it("rejects credential-bearing permalink queries and fragments", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "CRED26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/cred/?access_token=secret123",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+      {
+        code: "FRAG26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/8#token=secret123",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+    ]);
+
+    assert.equal(merged.invalidSightings, 2);
+    assert.equal(merged.candidates.length, 0);
+  });
 });

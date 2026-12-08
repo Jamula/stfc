@@ -165,6 +165,12 @@ function normalizePermalink(raw: string, source: DiscoverySource): string | unde
     ) {
       return undefined;
     }
+    if (parsed.hash) return undefined;
+    const credentialKeyPattern =
+      /(?:^|[_-])(access[_-]?token|api[_-]?key|auth(?:entication|orization|[_-]?code)?|bearer|client[_-]?secret|code|credential|key|password|secret|session|sig(?:nature)?|token)(?:$|[_-])/i;
+    for (const key of parsed.searchParams.keys()) {
+      if (credentialKeyPattern.test(key)) return undefined;
+    }
     const host = parsed.hostname.toLowerCase();
     if (
       (source === "reddit-rss" || source === "reddit-api") &&
