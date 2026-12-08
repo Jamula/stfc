@@ -655,8 +655,74 @@ export async function runRedditDiscoveryScan(
       Buffer.from(`${auth.oauth.clientId}:${auth.oauth.clientSecret}`, "utf8").toString("base64"),
     );
   }
-
   let nextPermittedRequestAtMs = 0;
+
+  async function handleRateLimitResponse(
+    response: Response,
+    nowMs: number,
+    retries: number,
+  ): Promise<number> {
+    const remaining = parseOptionalNumber(response.headers.get("x-ratelimit-remaining"));
+    const resetSeconds = parseOptionalNumber(response.headers.get("x-ratelimit-reset"));
+    const retryAfterMs = parseRetryAfterMs(
+      response.headers.get("retry-after"),
+      response.headers.get("x-ratelimit-reset"),
+      nowMs,
+    );
+    const quotaResetDelayMs =
+      remaining === 0 && resetSeconds !== undefined && resetSeconds > 0
+        ? Math.ceil(resetSeconds * 1000)
+        : undefined;
+    const requiredDelayMs =
+      retryAfterMs !== undefined && quotaResetDelayMs !== undefined
+        ? Math.max(retryAfterMs, quotaResetDelayMs)
+        : retryAfterMs ?? quotaResetDelayMs;
+
+    if (requiredDelayMs !== undefined && requiredDelayMs > maxBackoffMs) {
+      nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + requiredDelayMs);
+      throw new RedditRateLimitError(
+        `Reddit rate-limited request (HTTP 429); server required ${requiredDelayMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
+        {
+          retryAfterMs: requiredDelayMs,
+          retriesAttempted: retries,
+        },
+      );
+    }
+    if (retries < rateLimitRetryCap) {
+      const delayMs =
+        requiredDelayMs ??
+        Math.min(maxBackoffMs, baseBackoffMs * 2 ** retries);
+      const quotaResetAtMs =
+        quotaResetDelayMs !== undefined ? nowMs + quotaResetDelayMs : undefined;
+      nextPermittedRequestAtMs = Math.max(
+        nextPermittedRequestAtMs,
+        nowMs + delayMs,
+        quotaResetAtMs ?? 0,
+      );
+      retries += 1;
+      await sleep(delayMs);
+      if (
+        quotaResetAtMs === undefined ||
+        quotaResetAtMs <= nowMs + delayMs
+      ) {
+        nextPermittedRequestAtMs = 0;
+      }
+      return retries;
+    }
+    const cooldownMs =
+      requiredDelayMs ??
+      Math.min(maxBackoffMs, baseBackoffMs * 2 ** retries);
+    if (cooldownMs > 0) {
+      nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + cooldownMs);
+    }
+    throw new RedditRateLimitError(
+      `Reddit rate-limited request (HTTP 429) after ${retries} retr${retries === 1 ? "y" : "ies"}.`,
+      {
+        ...(requiredDelayMs !== undefined ? { retryAfterMs: requiredDelayMs } : {}),
+        retriesAttempted: retries,
+      },
+    );
+  }
 
   async function requestWithBackoff(
     url: string,
@@ -692,9 +758,17 @@ export async function runRedditDiscoveryScan(
       try {
         response = await fetchImpl(url, { ...init, signal: controller.signal });
         responseStatus = response.status;
+        if (response.status === 429) {
+          const nowMs = nowFn().getTime();
+          rateLimitRetries = await handleRateLimitResponse(response, nowMs, rateLimitRetries);
+          continue;
+        }
         body = await readTextWithAbort(response, controller.signal);
       } catch (err) {
         clearTimeout(timer);
+        if (err instanceof RedditRateLimitError) {
+          throw err;
+        }
         if (transientRetries < transientRetryCap) {
           transientRetries += 1;
           await sleep(Math.min(maxBackoffMs, baseBackoffMs * 2 ** (transientRetries - 1)));
@@ -726,58 +800,8 @@ export async function runRedditDiscoveryScan(
       };
 
       if (response.status === 429) {
-        const quotaResetDelayMs =
-          remaining === 0 && resetSeconds !== undefined && resetSeconds > 0
-            ? Math.ceil(resetSeconds * 1000)
-            : undefined;
-        const requiredDelayMs =
-          retryAfterMs !== undefined && quotaResetDelayMs !== undefined
-            ? Math.max(retryAfterMs, quotaResetDelayMs)
-            : retryAfterMs ?? quotaResetDelayMs;
-        if (requiredDelayMs !== undefined && requiredDelayMs > maxBackoffMs) {
-          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + requiredDelayMs);
-          throw new RedditRateLimitError(
-            `Reddit rate-limited request (HTTP 429); server required ${requiredDelayMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
-            {
-              retryAfterMs: requiredDelayMs,
-              retriesAttempted: rateLimitRetries,
-            },
-          );
-        }
-        if (rateLimitRetries < rateLimitRetryCap) {
-          const delayMs =
-            requiredDelayMs ??
-            Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
-          const quotaResetAtMs =
-            quotaResetDelayMs !== undefined ? nowMs + quotaResetDelayMs : undefined;
-          nextPermittedRequestAtMs = Math.max(
-            nextPermittedRequestAtMs,
-            nowMs + delayMs,
-            quotaResetAtMs ?? 0,
-          );
-          rateLimitRetries += 1;
-          await sleep(delayMs);
-          if (
-            quotaResetAtMs === undefined ||
-            quotaResetAtMs <= nowMs + delayMs
-          ) {
-            nextPermittedRequestAtMs = 0;
-          }
-          continue;
-        }
-        const cooldownMs =
-          requiredDelayMs ??
-          Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
-        if (cooldownMs > 0) {
-          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + cooldownMs);
-        }
-        throw new RedditRateLimitError(
-          `Reddit rate-limited request (HTTP 429) after ${rateLimitRetries} retr${rateLimitRetries === 1 ? "y" : "ies"}.`,
-          {
-            ...(requiredDelayMs !== undefined ? { retryAfterMs: requiredDelayMs } : {}),
-            retriesAttempted: rateLimitRetries,
-          },
-        );
+        rateLimitRetries = await handleRateLimitResponse(response, nowMs, rateLimitRetries);
+        continue;
       }
 
       if (remaining === 0 && resetSeconds !== undefined && resetSeconds > 0) {

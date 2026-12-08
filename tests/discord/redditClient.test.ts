@@ -534,6 +534,36 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.deepEqual(overBudgetDelays, []);
   });
 
+  it("handles 429 Retry-After headers before a stalled response body", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    const report = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchImpl: async () => {
+        calls += 1;
+        const stalledBody = new ReadableStream<Uint8Array>({
+          start() {},
+        });
+        return new Response(stalledBody, {
+          status: 429,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "120",
+          },
+        });
+      },
+    });
+    assert.equal(report.status, "rate_limited");
+    assert.equal(calls, 1);
+    assert.deepEqual(sleeps, []);
+  });
+
   it("marks partial failure when one feed succeeds and another fails, and fails closed on partial OAuth config", async () => {
     const partial = await runRedditDiscoveryScan({
       mode: "rss",
