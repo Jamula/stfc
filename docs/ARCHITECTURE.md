@@ -759,6 +759,10 @@ daily `data/discord/game-state/YYYY-MM-DD/` folder:
   `status: "verification-preserved"` reservation with R2 key, SHA-256,
   `reconciliation: "required"`; it counts against the daily quota and blocks
   later uploads until reconciled.
+- `_verification-reservations.json` — date-independent registry of in-progress
+  and preserved R2 uploads. It carries safe capture context and is committed
+  with the reservation; reconciliation removes or converts the matching entry
+  and index record before later uploads resume.
 
 Existing binaries already stored in git are not migrated or removed by this
 slice; historical migration remains deferred under #164.
