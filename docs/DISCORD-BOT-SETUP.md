@@ -362,7 +362,7 @@ therefore does not prove R2 publication succeeded.
 2. Select one complete, uncropped OFFICERS card or a complete sort-view group.
 3. Add a short note of at most 200 characters, for example
    `main roster, batch 01, 2026-12-06`.
-4. Submit one file per `/game-state` invocation. Keep that file below 50 MiB;
+4. Submit one file per `/game-state` invocation. Keep that file at or below 50 MiB;
    the 20-file and 100 MiB limits accumulate across all invocations in the
    UTC day, as counted by `_index.json`. The handler rejects a file that
    exceeds 50 MiB and rejects the invocation once the corresponding daily
