@@ -60,7 +60,10 @@ gh secret set CLOUDFLARE_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
 
 Provision the R2 bucket as `stfc-game-state` with Cloudflare's automatic region
 placement. Game-state objects are private; committed manifests record
-`access: "signed-url-required"` and `retention: "owner-decision-pending"`.
+`access: "signed-url-required"` and `retention: "owner-decision-pending"`. That field
+is metadata, not R2 configuration: explicitly disable public bucket access,
+the `r2.dev` development URL, and custom domains in the Cloudflare dashboard
+before live uploads.
 
 ## Deploy
 

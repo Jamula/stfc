@@ -340,14 +340,21 @@ therefore does not prove R2 publication succeeded.
    ```
 
    See `worker/README.md` for the one-time secret setup. The intended bucket
-   is `stfc-game-state`; new objects are private and metadata declares
-   `signed-url-required`. `STFC_GAME_STATE_R2_BUCKET` only needs to be set
-   when overriding that default. If it is unset, the handler uses
-   `stfc-game-state` and the setup is complete.
+   is `stfc-game-state`. `STFC_GAME_STATE_R2_BUCKET` only needs to be set when
+   overriding that default. If it is unset, the handler uses `stfc-game-state`
+   and the setup is complete.
 
-7. Run one synthetic or explicitly redacted test image. Do not upload a real
-   account screenshot until the operator is comfortable with the privacy
-   boundary and the handler follow-up is verified.
+   Before any live upload, verify in the Cloudflare R2 bucket settings that
+   public bucket access is disabled, the `r2.dev` public-development URL is
+   disabled, and no custom domain exposes the bucket. `signed-url-required`
+   in `manifest.json` is only a metadata field: the handler and this field do
+   not configure or verify Cloudflare public-access settings.
+
+7. Do not run a live `/game-state` test until the separately tracked #158
+   production-validation gate is complete and the operator has explicitly
+   authorized the test. Then run exactly one synthetic or explicitly redacted
+   test image; do not upload a real account screenshot until the handler
+   follow-up and private-R2 behavior are verified.
 
 ### Mobile capture procedure
 
