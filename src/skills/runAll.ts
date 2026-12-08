@@ -746,6 +746,10 @@ async function updateDegradedGiftState(
         if (prior) current[gift.stateKey] = withoutLegacyMarker(prior);
         continue;
       }
+      if (gift.outcome === Outcomes.NOT_CLAIMABLE) {
+        if (prior) current[gift.stateKey] = withoutLegacyMarker(prior);
+        continue;
+      }
       const previousStreak = prior?.streak;
       if (gift.outcome === Outcomes.TRANSIENT) {
         const streak = (previousStreak ?? 0) + 1;

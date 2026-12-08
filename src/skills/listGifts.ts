@@ -60,10 +60,16 @@ function printGiftTable(accountName: string, gifts: Gift[]): void {
 // The API sends these flags as snake_case 0/1 numbers; older surfaces used
 // camelCase booleans. Accept either spelling and treat any non-zero/true as set.
 const truthy = (v: unknown): boolean => (typeof v === "number" ? v !== 0 : v === true);
+const falsy = (v: unknown): boolean => v === false || v === 0;
 
 function describeFlags(g: Gift): string {
   const parts: string[] = [];
-  if (truthy(g.isClaimable) || truthy(g.is_claimable)) parts.push("claimable");
+  const claimablePositive = truthy(g.isClaimable) || truthy(g.is_claimable);
+  const giftablePositive = truthy(g.isGiftable) || truthy(g.is_giftable);
+  if (falsy(g.isClaimable) || falsy(g.is_claimable)) parts.push("not-claimable");
+  else if (claimablePositive) parts.push("claimable");
+  if (falsy(g.isGiftable) || falsy(g.is_giftable)) parts.push("not-giftable");
+  else if (giftablePositive) parts.push("giftable");
   if (truthy(g.isClaimed) || truthy(g.is_claimed)) parts.push("claimed");
   if (truthy(g.isSpecial) || truthy(g.is_special)) parts.push("special");
   if (truthy(g.hasCost) || truthy(g.has_cost)) parts.push("has-cost");

@@ -9,6 +9,7 @@ export const Outcomes = {
   AT_MAX: "AT_MAX",
   IS_SPECIAL: "IS_SPECIAL",
   HAS_COST: "HAS_COST",
+  NOT_CLAIMABLE: "NOT_CLAIMABLE",
   NO_GIFTS_AVAILABLE: "NO_GIFTS_AVAILABLE",
   // Promo codes
   CODE_REDEEMED: "CODE_REDEEMED",
@@ -97,9 +98,11 @@ export interface GiftLike {
   isSpecial?: boolean | number | undefined;
   hasCost?: boolean | number | undefined;
   isAtMax?: boolean | number | undefined;
+  isGiftable?: boolean | number | undefined;
   is_special?: boolean | number | undefined;
   has_cost?: boolean | number | undefined;
   is_at_max?: boolean | number | undefined;
+  is_giftable?: boolean | number | undefined;
   is_claimable?: boolean | number | undefined;
   is_claimed?: boolean | number | undefined;
   title?: string | undefined;
@@ -107,15 +110,20 @@ export interface GiftLike {
 }
 
 const truthy = (v: unknown): boolean => (typeof v === "number" ? v !== 0 : v === true);
-const falsy = (v: unknown): boolean => (typeof v === "number" ? v === 0 : v === false);
+const falsy = (v: unknown): boolean => v === false || v === 0;
 
 export function classifyGiftSkip(gift: GiftLike): Outcome | null {
+  if (
+    falsy(gift.isClaimable) ||
+    falsy(gift.is_claimable) ||
+    falsy(gift.isGiftable) ||
+    falsy(gift.is_giftable)
+  ) return Outcomes.NOT_CLAIMABLE;
   if (truthy(gift.isClaimed) || truthy(gift.is_claimed)) return Outcomes.ALREADY_CLAIMED;
   if (truthy(gift.isSpecial) || truthy(gift.is_special)) return Outcomes.IS_SPECIAL;
   if (truthy(gift.hasCost) || truthy(gift.has_cost)) return Outcomes.HAS_COST;
   if (truthy(gift.isAtMax) || truthy(gift.is_at_max)) return Outcomes.AT_MAX;
   const title = gift.title ?? gift.name ?? "";
   if (/^\s*cannot collect more\b/i.test(title)) return Outcomes.AT_MAX;
-  if (falsy(gift.isClaimable) || falsy(gift.is_claimable)) return Outcomes.UNKNOWN_RESULT;
   return null; // null = the gift is claimable; orchestrator should attempt claim
 }
