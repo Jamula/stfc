@@ -85,7 +85,11 @@ function getIdentityCounts(cwd: string, format: "%ae" | "%ce"): {
   records: number;
   distinctNonNoreply: number;
 } {
-  const records = git(cwd, ["log", "--all", `--format=${format}`])
+  const refs = getResolvedCommitRefs(cwd);
+  if (refs.length === 0) {
+    return { records: 0, distinctNonNoreply: 0 };
+  }
+  const records = git(cwd, ["log", `--format=${format}`, ...refs])
     .split(/\r?\n/)
     .map((value) => value.trim())
     .filter(Boolean);
@@ -98,20 +102,46 @@ function getIdentityCounts(cwd: string, format: "%ae" | "%ce"): {
   };
 }
 
-function getAgentHistoryRefs(cwd: string): string[] {
+function getResolvedTreeRefs(cwd: string): string[] {
   const refs = git(cwd, [
     "for-each-ref",
     "--format=%(refname)",
-    "refs/heads",
-    "refs/tags",
-    "refs/remotes/origin",
   ])
     .split(/\r?\n/)
     .map((value) => value.trim())
-    .filter(Boolean)
-    .filter((ref) => ref !== "refs/remotes/origin/HEAD");
+    .filter(Boolean);
 
   return refs.filter((ref) => {
+    try {
+      git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{tree}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function getResolvedCommitRefs(cwd: string): string[] {
+  const refs = git(cwd, [
+    "for-each-ref",
+    "--format=%(refname)",
+  ])
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+
+  return refs.filter((ref) => {
+    try {
+      git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+function getAgentHistoryRefs(cwd: string): string[] {
+  return getResolvedTreeRefs(cwd).filter((ref) => {
     const paths = git(cwd, ["ls-tree", "-r", "--name-only", ref])
       .split(/\r?\n/)
       .filter(Boolean);
@@ -127,7 +157,9 @@ function getTrackedAgentHistoryPaths(cwd: string): string[] {
 }
 
 function getBlobHashes(cwd: string): string[] {
-  const objects = git(cwd, ["rev-list", "--objects", "--all"], {
+  const refs = getResolvedCommitRefs(cwd);
+  if (refs.length === 0) return [];
+  const objects = git(cwd, ["rev-list", "--objects", ...refs], {
     maxBuffer: 100 * 1024 * 1024,
   })
     .split(/\r?\n/)
@@ -180,7 +212,7 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
   const batch = execFileSync("git", ["cat-file", "--batch"], {
     cwd,
     input: `${hashes.join("\n")}\n`,
-    maxBuffer: 256 * 1024 * 1024,
+    maxBuffer: 1024 * 1024 * 1024,
   }) as Buffer;
 
   const distinctEmails = new Set<string>();
@@ -326,8 +358,13 @@ function main(): number {
   ])
     .split(/\r?\n/)
     .filter(Boolean).length;
-  const commitCount = Number(git(cwd, ["rev-list", "--all", "--count"]).trim());
-  const reachableObjectCount = git(cwd, ["rev-list", "--objects", "--all"], {
+  const resolvedCommitRefs = getResolvedCommitRefs(cwd);
+  const commitCount = resolvedCommitRefs.length === 0
+    ? 0
+    : Number(git(cwd, ["rev-list", "--count", ...resolvedCommitRefs]).trim());
+  const reachableObjectCount = resolvedCommitRefs.length === 0
+    ? 0
+    : git(cwd, ["rev-list", "--objects", ...resolvedCommitRefs], {
     maxBuffer: 100 * 1024 * 1024,
   }).split(/\r?\n/).filter(Boolean).length;
   const agentHistoryRefs = getAgentHistoryRefs(cwd);

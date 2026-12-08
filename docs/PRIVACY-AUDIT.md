@@ -15,7 +15,8 @@ It contains no personal names, personal email addresses, tokens, or raw secret v
 - Remove or prevent agent session-history files under `.squad/agents/*/history.md`.
 - Keep the history gate in both pre-commit and PR artifact-hygiene checks.
 - Keep this audit repeatable through `npm run audit:privacy`.
-- Fail PR hygiene on current branch/tag tips that carry agent-history state.
+- Keep public branch/tag agent-history scanning fail-closed for every ref.
+- Keep changed-file and staged agent-history scanning fail-closed; stale branches and obsolete historical tags are removed rather than replaced by broad exceptions.
 - Keep all operational tokens and account data outside public source and state branches.
 - Retain the `automation-state` branch for reviewed redemption history only.
 

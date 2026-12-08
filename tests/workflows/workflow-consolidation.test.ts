@@ -772,9 +772,10 @@ describe("workflow consolidation", () => {
     assert.ok(
       steps.some((step) =>
         step.name === "Audit public branch and tag refs" &&
-        step.run?.includes("node scripts/check-personal-data.ts --fail-on-agent-history")
+        step.run?.includes("node scripts/check-personal-data.ts") &&
+        step.run?.includes("--fail-on-agent-history")
       ),
-      "the PR workflow must fail closed on public refs carrying agent-history state",
+      "the PR workflow must fail closed on every public ref carrying agent-history state",
     );
   });
 

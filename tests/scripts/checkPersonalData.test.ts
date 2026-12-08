@@ -91,3 +91,64 @@ test("public-ref audit fails closed when a reachable branch carries agent histor
     rmSync(tempRoot, { recursive: true, force: true });
   }
 });
+
+test("public-ref audit fails closed when a reachable tag carries agent history", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-public-tag-audit-"));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+    });
+    const historyDir = path.join(tempRoot, ".squad", "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "private session history\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot });
+    execFileSync("git", ["commit", "--quiet", "-m", "test private state"], {
+      cwd: tempRoot,
+    });
+    execFileSync("git", ["tag", "private-state-tag"], { cwd: tempRoot });
+
+    const run = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-agent-history"],
+      { cwd: tempRoot, encoding: "utf8" },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /Personal-data guard failed/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit ignores an unresolvable stale ref", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-broken-ref-audit-"));
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: tempRoot,
+    });
+    const brokenRef = path.join(tempRoot, ".git", "refs", "remotes", "origin", "broken");
+    mkdirSync(path.dirname(brokenRef), { recursive: true });
+    writeFileSync(brokenRef, "1111111111111111111111111111111111111111\n", "utf8");
+
+    const run = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-agent-history"],
+      { cwd: tempRoot, encoding: "utf8" },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
