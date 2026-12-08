@@ -947,8 +947,8 @@ export async function rollbackHistoricalMigrationUpload({
   if (execution.repository_applied) {
     throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
   }
-  if (execution.apply_state === "applying" || execution.apply_state === "restored") {
-    throw new Error("cannot rollback while repository application recovery is in progress");
+  if (execution.apply_state === "applying" || execution.apply_state === "rolling-back") {
+    throw new Error("cannot rollback while repository application or rollback is in progress");
   }
   execution.apply_state = "rolling-back";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
@@ -1038,20 +1038,10 @@ export async function applyHistoricalMigrationRepository({
   for (const file of plan.files) {
     await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
   }
-  execution.apply_state = "applying";
-  execution.backup_dir = undefined;
-  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-  if (onExecutionUpdate) {
-    await onExecutionUpdate(execution);
-  }
   const backupDir = await mkdtemp(
     path.join(tmpdir(), "stfc-game-state-migration-"),
   );
   execution.backup_dir = backupDir;
-  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-  if (onExecutionUpdate) {
-    await onExecutionUpdate(execution);
-  }
   const existingMetadata: string[] = [];
   const missingMetadata: string[] = [];
   const metadataPaths = new Set<string>();
@@ -1092,6 +1082,12 @@ export async function applyHistoricalMigrationRepository({
     plan_sha256: hashHistoricalMigrationPlan(plan),
     plan,
   });
+  execution.apply_state = "applying";
+  execution.backup_dir = backupDir;
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  if (onExecutionUpdate) {
+    await onExecutionUpdate(execution);
+  }
 
   try {
     await writeHistoricalMigrationManifests({ sourceDir: resolvedSource, plan });
@@ -1442,6 +1438,14 @@ export async function runHistoricalMigrationCli({
     }
     let execution: HistoricalMigrationExecution | undefined;
     await withExecutionFileLock(executionPath, async () => {
+    try {
+      await lstat(executionPath);
+      throw new Error(`execution file already exists: ${executionPath}`);
+    } catch (error: unknown) {
+      if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+        throw error;
+      }
+    }
     const provisionalExecution: HistoricalMigrationExecution = {
       version: 1,
       account_id: accountId,

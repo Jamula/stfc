@@ -274,13 +274,13 @@ describe("historical game-state migration", () => {
         JSON.stringify({ version: 1, bucket: "stfc-game-state", files: [] }),
         "utf8",
       );
-      const outside = path.join(fixture.root, "outside-temp-target");
-      await writeFile(outside, "unchanged", "utf8");
-      await symlink(outside, `${path.join(dayDir, "manifest.json")}.tmp`, "file");
       const plan = await buildHistoricalMigrationPlan({
         sourceDir: fixture.sourceDir,
         bucket: "stfc-game-state",
       });
+      const outside = path.join(fixture.root, "outside-temp-target");
+      await writeFile(outside, "unchanged", "utf8");
+      await symlink(outside, `${path.join(dayDir, "manifest.json")}.tmp`, "file");
       await writeHistoricalMigrationManifests({ sourceDir: fixture.sourceDir, plan });
       assert.equal(await readFile(outside, "utf8"), "unchanged");
     } finally {
@@ -438,6 +438,7 @@ describe("historical game-state migration", () => {
         bucket: "stfc-game-state",
       });
       const deletedKeys: string[] = [];
+      let updateCount = 0;
       await assert.rejects(
         executeHistoricalMigrationUpload({
           plan,
@@ -462,6 +463,8 @@ describe("historical game-state migration", () => {
             return { bucket: "stfc-game-state", key, sha256: "", size: 0 };
           },
           onExecutionUpdate: async () => {
+            updateCount += 1;
+            if (updateCount === 1) return;
             throw new Error("synthetic execution journal failure");
           },
         }),
