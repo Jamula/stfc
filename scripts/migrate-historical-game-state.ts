@@ -20,6 +20,7 @@ import {
   deleteR2Object,
   uploadR2Object,
   getR2Object,
+  R2ExistingObjectError,
   type R2Config,
   type SignedR2FetchImpl,
 } from "./discord-handler.ts";
@@ -847,7 +848,8 @@ export async function executeHistoricalMigrationUpload({
   } catch (error: unknown) {
     const cleanupFailures: string[] = [];
     const existingObjectRejection =
-      error instanceof Error && /rejected existing object/.test(error.message);
+      error instanceof R2ExistingObjectError ||
+      (error instanceof Error && error.message.startsWith("R2 upload rejected existing object"));
     if (existingObjectRejection && currentUploadKey) {
       const unresolvedIndex = unresolved_r2_keys.indexOf(currentUploadKey);
       if (unresolvedIndex >= 0) {
@@ -1038,6 +1040,12 @@ export async function restoreHistoricalMigrationRepository({
   verifyHistoricalMigrationPlan(plan);
   if (execution.plan_sha256 !== hashHistoricalMigrationPlan(plan)) {
     throw new Error("migration execution does not match the restore plan");
+  }
+  const plannedSourceDir = normalizeRelativePath(
+    path.relative(process.cwd(), path.resolve(sourceDir)),
+  );
+  if (execution.plan.source_dir !== plannedSourceDir) {
+    throw new Error("migration execution source directory differs from the restore source");
   }
   if (!execution.backup_dir) {
     throw new Error("migration execution has no retained backup directory");
@@ -1495,20 +1503,23 @@ async function withMigrationLifecycleLock<T>(
 async function withExecutionFileLock<T>(
   executionPath: string,
   operation: () => Promise<T>,
+  identityHint?: string,
 ): Promise<T> {
   const lockPath = `${executionPath}.lock`;
-  let identity = executionPath;
-  try {
-    const existing = await readExistingJson(executionPath);
-    if (
-      existing &&
-      typeof existing["account_id"] === "string" &&
-      typeof existing["plan_sha256"] === "string"
-    ) {
-      identity = `${existing["account_id"]}:${existing["plan_sha256"]}`;
+  let identity = identityHint ?? executionPath;
+  if (!identityHint) {
+    try {
+      const existing = await readExistingJson(executionPath);
+      if (
+        existing &&
+        typeof existing["account_id"] === "string" &&
+        typeof existing["plan_sha256"] === "string"
+      ) {
+        identity = `${existing["account_id"]}:${existing["plan_sha256"]}`;
+      }
+    } catch {
+      identity = executionPath;
     }
-  } catch {
-    identity = executionPath;
   }
   const sharedLockPath = path.join(
     tmpdir(),
@@ -1761,7 +1772,9 @@ export async function runHistoricalMigrationCli({
       }
     }
     let execution: HistoricalMigrationExecution | undefined;
-    await withExecutionFileLock(executionPath, async () => {
+    await withExecutionFileLock(
+      executionPath,
+      async () => {
     try {
       await lstat(executionPath);
       throw new Error(`execution file already exists: ${executionPath}`);
@@ -1803,7 +1816,7 @@ export async function runHistoricalMigrationCli({
         await writeJsonAtomic(executionPath, updatedExecution);
       },
     });
-    });
+    }, `${accountId}:${hashHistoricalMigrationPlan(plan)}`);
     if (!execution) throw new Error("historical migration upload did not produce an execution record");
     stdout.write(
       stableJson({
@@ -1845,10 +1858,7 @@ export async function runHistoricalMigrationCli({
     const result = await withExecutionFileLock(executionPath, async () => {
       const lockedExecution = await readExistingJson(executionPath) as HistoricalMigrationExecution | undefined;
       if (!lockedExecution) throw new Error(`execution file not found: ${args.executionFile}`);
-      const plan = await buildHistoricalMigrationPlan({
-        sourceDir: args.sourceDir,
-        bucket: effectiveMigrationBucket(args, env),
-      });
+      const plan = lockedExecution.plan;
       return restoreHistoricalMigrationRepository({
         sourceDir: args.sourceDir,
         plan,
