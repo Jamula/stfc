@@ -13,6 +13,7 @@ It contains no personal names, personal email addresses, tokens, or raw secret v
 ## Remediation already safe to apply
 
 - Remove or prevent agent session-history files under `.squad/agents/*/history.md`.
+- Remove or prevent legacy `agents/*/history.md` files used by historical branch layouts.
 - Keep the history gate in both pre-commit and PR artifact-hygiene checks.
 - Keep this audit repeatable through `npm run audit:privacy`.
 - Keep public branch/tag agent-history scanning fail-closed for every ref.
@@ -50,9 +51,11 @@ A 2026-12-06 local snapshot of the refreshed remote-tracking and local ref graph
 ## Owner actions remaining
 
 1. Privately classify the remaining author/committer identities and the six non-reserved content candidates.
-2. Review the remaining agent-history context and decide whether the stale branches and historical tag should be deleted or whether an explicitly scoped history rewrite is required.
-3. If rewriting or deleting refs is approved, name the exact refs and accept PR, tag, fork, protection, and clone coordination impacts.
+2. Verify that stale branch/tag refs and GitHub pull refs no longer retain the removed agent-history paths.
+3. If historical commit objects remain reachable through other refs, decide whether a targeted rewrite is explicitly authorized.
 4. Refresh the reachable object graph and rerun this audit after remediation.
+
+The current guard fetches branch, tag, and pull refs and checks both `.squad/agents/*/history.md` and legacy `agents/*/history.md` paths. Pull-ref verification is inventory-only in this PR; server-side PR/cache purge remains outside repository-local authority.
 
 ## Repeatable checks
 

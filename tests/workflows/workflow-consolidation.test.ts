@@ -761,7 +761,7 @@ describe("workflow consolidation", () => {
   it("retains the independent artifact-hygiene scan", () => {
     const hygiene = workflows.find(({ file }) => file === "artifact-hygiene.yml");
     assert.ok(hygiene, "artifact-hygiene.yml must exist");
-    assert.ok(hygiene.workflow.on?.pull_request?.paths?.includes("docs/**"));
+    assert.equal(hygiene.workflow.on?.pull_request?.paths, undefined, "artifact hygiene must run on every pull request");
     const steps = Object.values(hygiene.workflow.jobs ?? {}).flatMap(
       (job) => job.steps ?? [],
     );
@@ -770,12 +770,11 @@ describe("workflow consolidation", () => {
       "the PR workflow must run the artifact scanner",
     );
     assert.ok(
-      steps.some((step) =>
-        step.name === "Audit public branch and tag refs" &&
-        step.run?.includes("node scripts/check-personal-data.ts") &&
+      hygiene.workflow.jobs?.["privacy-ref-audit"]?.steps?.some((step) =>
+        step.run?.includes("--refresh-public-refs") &&
         step.run?.includes("--fail-on-agent-history")
       ),
-      "the PR workflow must fail closed on every public ref carrying agent-history state",
+      "the PR workflow must audit refreshed public and pull refs",
     );
   });
 
@@ -813,33 +812,17 @@ describe("workflow consolidation", () => {
     assert.ok(source, "artifact-hygiene.yml source must exist");
     assert.ok(hygiene, "artifact-hygiene.yml must exist");
 
-    const paths = hygiene.workflow.on?.pull_request?.paths ?? [];
-    assert.ok(paths.includes("data/digests/**"), "digest artifacts must trigger the scan");
-    assert.ok(paths.includes("data/discord/**"), "Discord runtime artifacts must trigger the scan");
-    assert.ok(paths.includes("config/**"), "configuration changes must trigger the scan");
-    assert.ok(paths.includes("data/crew/roster/**"), "crew roster changes must trigger the scan");
-    assert.ok(paths.includes("discord/**"), "Discord source changes must trigger the scan");
-    assert.ok(paths.includes(".github/**"), "scanned GitHub configuration files must trigger the scan");
-    assert.ok(paths.includes("CHANGELOG.md"), "root changelog changes must trigger the scan");
-    assert.ok(paths.includes("README.md"), "root README changes must trigger the scan");
-    assert.ok(paths.includes("SECURITY.md"), "security policy changes must trigger the scan");
-    assert.ok(paths.includes("CONTRIBUTING.md"), "contribution guidance changes must trigger the scan");
-    assert.ok(paths.includes("LICENSE"), "LICENSE changes must trigger the scan");
-    assert.ok(paths.includes("NOTICE"), "NOTICE changes must trigger the scan");
-    assert.ok(
-      paths.includes("THIRD_PARTY_NOTICES.md"),
-      "third-party notices changes must trigger the scan",
-    );
-    for (const directory of ["src", "scripts", "tests", "api", "web", "worker", "shared"]) {
-      assert.ok(paths.includes(`${directory}/**`), `${directory} changes must trigger the scan`);
-    }
+    assert.equal(hygiene.workflow.on?.pull_request?.paths, undefined, "every PR must trigger artifact hygiene");
+    assert.match(source, /\.squad\/\*|\.squad\/\*\*/, "agent-history paths must be selected by the changed-file scan");
+    assert.match(source, /agents\/\*|agents\/\*\*/, "legacy agent-history paths must be selected by the changed-file scan");
+    assert.match(source, /package\.json/, "package-only PRs must trigger the changed-file scan");
     assert.doesNotMatch(source, /\[skip-token-scan\]/, "PR text must not bypass the scan");
 
     const scan = Object.values(hygiene.workflow.jobs ?? {})
       .flatMap((job) => job.steps ?? [])
       .find((step) => step.id === "scan");
     assert.ok(scan?.run, "the changed-file scanner step must exist");
-    assert.equal(scan.if, undefined, "the scan step must not be conditional on a PR-body value");
+    assert.equal(scan.if, "${{ !cancelled() }}", "the scan must run independently of ref-audit outcome");
   });
 
   it(
