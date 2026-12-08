@@ -352,12 +352,13 @@ therefore does not prove R2 publication succeeded.
    gh secret set STFC_R2_ENDPOINT --repo Jamula/stfc
    gh secret set STFC_R2_ACCESS_KEY_ID --repo Jamula/stfc
    gh secret set STFC_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
-   gh variable set STFC_GAME_STATE_R2_BUCKET --repo Jamula/stfc --body stfc-game-state
    ```
 
    `STFC_R2_ENDPOINT` must be an absolute HTTPS R2 endpoint with no embedded
    credentials. The three `STFC_R2_*` values are required by
    `roster-sync.yml`; it fails closed when any is missing.
+   `STFC_GAME_STATE_R2_BUCKET` is optional and defaults to `stfc-game-state`;
+   set it only if the reader must use a different bucket.
 
    Before any live upload, verify in the Cloudflare R2 bucket settings that
    public bucket access is disabled, the `r2.dev` public-development URL is
