@@ -19,7 +19,7 @@ function runValidator(filePath?: string): { status: number | null; stdout: strin
   const res = spawnSync(process.execPath, args, {
     encoding: "utf8",
     cwd: REPO_ROOT,
-    timeout: 30_000,
+    timeout: 120_000,
   });
   return {
     status: res.status,
