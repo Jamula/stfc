@@ -1088,16 +1088,6 @@ async function persistPreservedR2Reservation({
     }
   }
 
-  if (!publicationConfirmed) {
-    throw new R2VerificationFailureError(
-      `R2 reconciliation reservation publication uncertain; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}`,
-      {
-        preserveObject: true,
-        recoveryLocation: `${r2Bucket}/${r2Key}`,
-        cleanupOutcome: "not attempted",
-      },
-    );
-  }
   return commit;
 }
 
