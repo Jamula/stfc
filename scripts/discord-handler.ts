@@ -943,7 +943,7 @@ async function signedR2Request({
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
     }
     if (response.status === 412 && method === "PUT") {
-      throw new R2UploadFailureError(
+      throw new R2ExistingObjectError(
         `R2 upload rejected existing object at ${config.bucket}/${key}`,
       );
     }
