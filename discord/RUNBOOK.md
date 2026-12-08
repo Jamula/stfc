@@ -553,6 +553,12 @@ blob removal.
 - Upload writes `historical-migration-execution.json` outside the repository.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
+- If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
+  Verify each key by an owner-authorized R2 reconciliation and remove or retain
+  it deliberately; do not edit that state solely to make apply eligible.
+- Apply and rollback use `<execution-file>.lock` to serialize lifecycle work.
+  Remove the lock file only after confirming no migration process is running
+  and inspecting the execution journal. Do not remove it while a process is active.
 - Repository application requires the matching execution file and owner
   authorization. It writes manifests, lineage JSON, and `_index.json`, removes
   listed blobs only after metadata and invariants pass, and prints a backup

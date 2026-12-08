@@ -926,7 +926,9 @@ export async function rollbackHistoricalMigrationUpload({
   deleteImpl?: DeleteImpl;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<void> {
-  return withMigrationLifecycleLock(`execution:${execution.execution_sha256}`, async () => {
+  return withMigrationLifecycleLock(
+    `execution:${execution.account_id}:${execution.plan_sha256}`,
+    async () => {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
     throw new Error("historical migration rollback is not owner-authorized");
   }
@@ -1004,7 +1006,9 @@ export async function applyHistoricalMigrationRepository({
   remoteVerifyImpl?: RemoteVerifyImpl;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ backupDir: string }> {
-  return withMigrationLifecycleLock(`execution:${execution.execution_sha256}`, async () => {
+  return withMigrationLifecycleLock(
+    `execution:${execution.account_id}:${execution.plan_sha256}`,
+    async () => {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
     throw new Error("historical migration repository application is not owner-authorized");
   }
@@ -1108,6 +1112,9 @@ export async function applyHistoricalMigrationRepository({
         `R2 account mismatch for migration apply: execution=${execution.account_id}, requested=${remoteConfig.accountId}`,
       );
     }
+    if (remoteConfig.bucket !== plan.bucket) {
+      throw new Error(`R2 config bucket mismatch: ${remoteConfig.bucket} !== ${plan.bucket}`);
+    }
     for (const file of plan.files) {
       const remote = await remoteVerifyImpl({
         config: remoteConfig,
@@ -1131,7 +1138,12 @@ export async function applyHistoricalMigrationRepository({
     }
     for (const file of plan.files) {
       await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
-      await rm(resolveContainedMigrationPath(resolvedSource, file.relative_path), { force: true });
+      const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
+      const currentBuffer = await readRegularMigrationFile(absolute);
+      if (currentBuffer.length !== file.size_bytes || sha256Hex(currentBuffer) !== file.sha256) {
+        throw new Error(`historical blob changed immediately before removal: ${file.relative_path}`);
+      }
+      await rm(absolute, { force: true });
     }
     await verifyHistoricalMigrationInvariants({ sourceDir: resolvedSource, plan, requireBlobsRemoved: true });
   } catch (error: unknown) {
