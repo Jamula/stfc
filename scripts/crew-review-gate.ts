@@ -1,0 +1,589 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
+import * as path from "node:path";
+import { pathToFileURL } from "node:url";
+
+export const REQUIRED_V15_REVIEWERS = ["Garak", "Kirk", "Picard"] as const;
+
+export const REVIEWER_LOGIN_ALIASES: Readonly<Record<string, readonly string[]>> = {
+  Garak: ["garak"],
+  Kirk: ["kirk"],
+  Picard: ["picard", "cyrusjamula"],
+};
+
+const SHARED_REVIEWER_AUTHORS = new Set(["cyrusjamula", "copilot", "chatgpt-codex-connector"]);
+
+export interface ReviewComment {
+  author?: { login?: string | null } | null;
+  body?: string | null;
+  state?: string | null;
+  createdAt?: string | null;
+  updatedAt?: string | null;
+  submittedAt?: string | null;
+}
+
+export interface PullRequestReviewGateInput {
+  number: number;
+  title: string;
+  state: string;
+  isDraft: boolean;
+  mergedAt?: string | null;
+  comments?: readonly ReviewComment[] | null;
+  reviews?: readonly ReviewComment[] | null;
+}
+
+export interface ReviewerVerdict {
+  reviewer: string;
+  approved: boolean;
+  evidence?: string;
+}
+
+export interface PullRequestGateVerdict {
+  number: number;
+  title: string;
+  state: string;
+  ready: boolean;
+  reasons: string[];
+  reviewerVerdicts: readonly ReviewerVerdict[];
+}
+
+export interface ReviewGateResult {
+  ready: boolean;
+  pullRequests: readonly PullRequestGateVerdict[];
+}
+
+export type LocalAcceptanceStatus = "PASS" | "BLOCKED";
+
+export interface LocalAcceptanceEvidence {
+  pocEvidenceAvailable: boolean;
+  hasR2SourceContract: boolean;
+  hasNoCdnBinarySourceContract: boolean;
+  hasHumanReviewContract: boolean;
+  hasRosterDiffImplementation: boolean;
+  hasLocalRosterImportImplementation: boolean;
+  hasScreenshotPrivacyGuard: boolean;
+  hasOcrPipeline: boolean;
+  hasR2AccessImplementation: boolean;
+  hasRosterSyncWorkflow: boolean;
+  hasPrAutomation: boolean;
+  hasReviewGate: boolean;
+}
+
+export interface LocalAcceptanceItem {
+  gate: string;
+  status: LocalAcceptanceStatus;
+  evidence: string;
+}
+
+export interface LocalAcceptanceResult {
+  ready: boolean;
+  items: readonly LocalAcceptanceItem[];
+}
+
+function isValidRfc3339Timestamp(value: string | null | undefined): value is string {
+  if (!value) return false;
+  const match =
+    /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})$/u.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const offset = match[8];
+  if (!offset) return false;
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > new Date(Date.UTC(year, month, 0)).getUTCDate() ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59
+  ) {
+    return false;
+  }
+  if (offset !== "Z") {
+    const offsetMatch = /^([+-])(\d{2}):(\d{2})$/u.exec(offset);
+    if (!offsetMatch) return false;
+    const offsetHour = Number(offsetMatch[2]);
+    const offsetMinute = Number(offsetMatch[3]);
+    if (offsetHour > 23 || offsetMinute > 59) return false;
+  }
+  return Number.isFinite(Date.parse(value));
+}
+
+type ReviewVerdict = "APPROVED" | "CHANGES_REQUESTED";
+
+interface ReviewerEvent {
+  timestamp: number;
+  verdict: ReviewVerdict;
+  evidence: string;
+}
+
+function firstNonEmptyLine(body: string): string {
+  return body
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0) ?? "";
+}
+
+function eventTimestamp(comment: ReviewComment): number {
+  const candidate =
+    comment.updatedAt ??
+    comment.submittedAt ??
+    comment.createdAt ??
+    null;
+  if (!candidate || !isValidRfc3339Timestamp(candidate)) return -1;
+  return Date.parse(candidate);
+}
+
+function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
+  const login = comment.author?.login?.trim().toLowerCase();
+  if (!login) return false;
+
+  const aliases = (REVIEWER_LOGIN_ALIASES[reviewer] ?? []).map((alias) => alias.toLowerCase());
+  if (aliases.includes(login) && !SHARED_REVIEWER_AUTHORS.has(login)) {
+    return true;
+  }
+
+  const body = comment.body ?? "";
+  if (!SHARED_REVIEWER_AUTHORS.has(login)) return false;
+
+  const mentionedRoles = REQUIRED_V15_REVIEWERS.filter((role) =>
+    new RegExp(`(^|[^A-Za-z])${role}([^A-Za-z]|$)`, "iu").test(body),
+  );
+  return mentionedRoles.length === 1 && mentionedRoles[0] === reviewer;
+}
+
+function reviewerEvent(comment: ReviewComment, reviewer: string): ReviewerEvent | undefined {
+  if (!messageAttributesReviewer(comment, reviewer)) return undefined;
+
+  const timestamp = eventTimestamp(comment);
+  if (timestamp < 0) return undefined;
+
+  const body = comment.body ?? "";
+  const header = firstNonEmptyLine(body);
+  const state = comment.state?.trim().toUpperCase();
+
+  if (state === "CHANGES_REQUESTED" || state === "DISMISSED") {
+    return {
+      timestamp,
+      verdict: "CHANGES_REQUESTED",
+      evidence: state === "DISMISSED" ? "DISMISSED review" : "**CHANGES_REQUESTED**",
+    };
+  }
+
+  if (header === "**CHANGES_REQUESTED**") {
+    return { timestamp, verdict: "CHANGES_REQUESTED", evidence: "**CHANGES_REQUESTED**" };
+  }
+  if (header === "**APPROVE**" && (!state || state === "APPROVED")) {
+    return { timestamp, verdict: "APPROVED", evidence: "**APPROVE**" };
+  }
+  return undefined;
+}
+
+function latestReviewerEvent(
+  comments: readonly ReviewComment[],
+  reviews: readonly ReviewComment[],
+  reviewer: string,
+): ReviewerEvent | undefined {
+  return [...comments, ...reviews]
+    .map((comment) => reviewerEvent(comment, reviewer))
+    .filter((event): event is ReviewerEvent => event !== undefined)
+    .sort((left, right) => {
+      const timestampDifference = right.timestamp - left.timestamp;
+      if (timestampDifference !== 0) return timestampDifference;
+      if (left.verdict === "CHANGES_REQUESTED" && right.verdict !== "CHANGES_REQUESTED") return -1;
+      if (right.verdict === "CHANGES_REQUESTED" && left.verdict !== "CHANGES_REQUESTED") return 1;
+      return 0;
+    })[0];
+}
+
+export function evaluatePullRequestReviewGate(
+  pullRequest: PullRequestReviewGateInput,
+  requiredReviewers: readonly string[] = REQUIRED_V15_REVIEWERS,
+  allowPreMerge = false,
+): PullRequestGateVerdict {
+  const reasons: string[] = [];
+  if (pullRequest.isDraft) {
+    reasons.push("pull request is still a draft");
+  }
+  const mergedAtValid = isValidRfc3339Timestamp(pullRequest.mergedAt);
+  const state = pullRequest.state.toUpperCase();
+  if (state === "OPEN") {
+    if (!allowPreMerge) {
+      reasons.push("pull request is OPEN; issue #90 acceptance requires MERGED");
+    }
+    if (pullRequest.mergedAt !== null && pullRequest.mergedAt !== undefined) {
+      reasons.push("open pull request has conflicting mergedAt metadata");
+    }
+  } else if (state === "MERGED") {
+    if (!mergedAtValid) {
+      reasons.push("merged pull request has missing or invalid mergedAt metadata");
+    }
+  } else {
+    reasons.push(`pull request state is ${state}, not OPEN or MERGED`);
+  }
+
+  const comments = pullRequest.comments ?? [];
+  const reviews = pullRequest.reviews ?? [];
+  const reviewerVerdicts = requiredReviewers.map((reviewer) => {
+    const latest = latestReviewerEvent(comments, reviews, reviewer);
+    const approved = latest?.verdict === "APPROVED";
+    if (!approved) {
+      if (latest?.verdict === "CHANGES_REQUESTED") {
+        reasons.push(`latest verdict for ${reviewer} is **CHANGES_REQUESTED**`);
+      } else {
+        reasons.push(`missing **APPROVE** header from ${reviewer}`);
+      }
+    }
+    return {
+      reviewer,
+      approved,
+      ...(approved && latest ? { evidence: latest.evidence } : {}),
+    };
+  });
+
+  return {
+    number: pullRequest.number,
+    title: pullRequest.title,
+    state: pullRequest.state.toUpperCase(),
+    ready: reasons.length === 0,
+    reasons,
+    reviewerVerdicts,
+  };
+}
+
+export function evaluateReviewGate(
+  pullRequests: readonly PullRequestReviewGateInput[],
+  requiredReviewers: readonly string[] = REQUIRED_V15_REVIEWERS,
+  allowPreMerge = false,
+): ReviewGateResult {
+  const verdicts = pullRequests.map((pullRequest) =>
+    evaluatePullRequestReviewGate(pullRequest, requiredReviewers, allowPreMerge),
+  );
+  return {
+    ready: pullRequests.length > 0 && verdicts.every((verdict) => verdict.ready),
+    pullRequests: verdicts,
+  };
+}
+
+export function formatReviewGateReport(result: ReviewGateResult): string {
+  const lines = [
+    "## v1.5 independent review gate",
+    "",
+    `**Status:** ${result.ready ? "READY" : "BLOCKED"}`,
+    "",
+  ];
+
+  if (result.pullRequests.length === 0) {
+    lines.push("No linked pull requests were supplied. No merge or roster-sync approval is claimed.");
+    lines.push("");
+  }
+
+  for (const pullRequest of result.pullRequests) {
+    lines.push(`### PR #${pullRequest.number} — ${pullRequest.title}`);
+    lines.push("");
+    for (const verdict of pullRequest.reviewerVerdicts) {
+      lines.push(`- ${verdict.approved ? "PASS" : "BLOCKED"}: ${verdict.reviewer}${verdict.evidence ? ` — ${verdict.evidence}` : ""}`);
+    }
+    if (pullRequest.reasons.length > 0) {
+      for (const reason of pullRequest.reasons) {
+        lines.push(`- BLOCKED: ${reason}`);
+      }
+    } else {
+      if (pullRequest.state === "MERGED") {
+        lines.push("- PASS: merged and carries all required independent review approvals");
+      } else {
+        lines.push("- PASS: ready open PR carries all required independent review approvals for pre-merge review");
+      }
+    }
+    lines.push("");
+  }
+
+  lines.push("_This report verifies repository-visible GitHub state only. It does not claim live R2 access or live roster sync success._");
+  return lines.join("\n");
+}
+
+export function evaluateLocalV15Acceptance(
+  evidence: LocalAcceptanceEvidence,
+): LocalAcceptanceResult {
+  const items: LocalAcceptanceItem[] = [
+    {
+      gate: "Private R2 and capture metadata contract",
+      status:
+        evidence.hasR2SourceContract &&
+        evidence.hasNoCdnBinarySourceContract &&
+        evidence.hasHumanReviewContract
+          ? "PASS"
+          : "BLOCKED",
+      evidence:
+        evidence.hasR2SourceContract &&
+        evidence.hasNoCdnBinarySourceContract &&
+        evidence.hasHumanReviewContract
+          ? "FR-017/FR-018/FR-019 contract is present and explicitly separates R2 binaries from committed metadata."
+          : "Required source-of-truth or human-review contract is missing.",
+    },
+    {
+      gate: "Roster diff and local import",
+      status:
+        evidence.hasRosterDiffImplementation &&
+        evidence.hasLocalRosterImportImplementation
+          ? "PASS"
+          : "BLOCKED",
+      evidence:
+        evidence.hasRosterDiffImplementation &&
+        evidence.hasLocalRosterImportImplementation
+          ? "Diff and spocks.club roster-import implementations plus tests are present."
+          : "Deterministic diff or local import implementation/test coverage is missing.",
+    },
+    {
+      gate: "Screenshot privacy guard",
+      status: evidence.hasScreenshotPrivacyGuard ? "PASS" : "BLOCKED",
+      evidence: evidence.hasScreenshotPrivacyGuard
+        ? "Local OCR staging paths are ignored and repository invariants block committed media."
+        : "Screenshot privacy ignore rules or invariant tests are missing.",
+    },
+    {
+      gate: "OCR POC real-data evidence",
+      status: evidence.pocEvidenceAvailable ? "PASS" : "BLOCKED",
+      evidence: evidence.pocEvidenceAvailable
+        ? "Real 20-screenshot measurement evidence is available."
+        : "No repository-visible 20-real-screenshot measurement table is available; external operator evidence remains the only limitation.",
+    },
+    {
+      gate: "OCR pipeline",
+      status: evidence.hasOcrPipeline ? "PASS" : "BLOCKED",
+      evidence: evidence.hasOcrPipeline
+        ? "The OCR pipeline implementation is present."
+        : "src/crew/ocr.ts is absent.",
+    },
+    {
+      gate: "Authorized R2 access",
+      status: evidence.hasR2AccessImplementation ? "PASS" : "BLOCKED",
+      evidence: evidence.hasR2AccessImplementation
+        ? "Authorized R2 access implementation is present."
+        : "Authorized R2 access is not implemented or verified in this checkout.",
+    },
+    {
+      gate: "Roster-sync workflow and PR automation",
+      status:
+        evidence.hasRosterSyncWorkflow && evidence.hasPrAutomation
+          ? "PASS"
+          : "BLOCKED",
+      evidence:
+        evidence.hasRosterSyncWorkflow && evidence.hasPrAutomation
+          ? "roster-sync.yml and PR-opening automation are present."
+          : "roster-sync.yml or PR-opening automation is absent.",
+    },
+    {
+      gate: "Independent review gate",
+      status: evidence.hasReviewGate ? "PASS" : "BLOCKED",
+      evidence: evidence.hasReviewGate
+        ? "The review-gate command and focused tests are registered."
+        : "The review-gate command or its focused tests are missing.",
+    },
+  ];
+
+  return {
+    ready: items.every((item) => item.status === "PASS"),
+    items,
+  };
+}
+
+export function formatLocalAcceptanceReport(result: LocalAcceptanceResult): string {
+  const lines = [
+    "## v1.5 local acceptance matrix",
+    "",
+    `**Status:** ${result.ready ? "READY" : "BLOCKED"}`,
+    "",
+    "| Gate | Status | Evidence |",
+    "|---|---|---|",
+  ];
+  for (const item of result.items) {
+    lines.push(`| ${item.gate} | ${item.status} | ${item.evidence} |`);
+  }
+  lines.push(
+    "",
+    "_This matrix validates repository contracts and implementation presence only. It does not claim live R2 access or a successful end-to-end roster sync._",
+  );
+  return lines.join("\n");
+}
+
+export function inspectLocalV15Acceptance(root: string = process.cwd()): LocalAcceptanceResult {
+  const specPath = path.join(root, "specs", "004-crew-optimizer", "spec.md");
+  const gitignorePath = path.join(root, ".gitignore");
+  const packagePath = path.join(root, "package.json");
+  const spec = readFileSync(specPath, "utf8");
+  const gitignore = readFileSync(gitignorePath, "utf8");
+  const packageJson = JSON.parse(readFileSync(packagePath, "utf8")) as {
+    scripts?: Record<string, string>;
+  };
+
+  const workflowPath = path.join(root, ".github", "workflows", "roster-sync.yml");
+  let workflowText = "";
+  if (existsSync(workflowPath)) {
+    workflowText = readFileSync(workflowPath, "utf8");
+  }
+
+  const evidence: LocalAcceptanceEvidence = {
+    pocEvidenceAvailable: false,
+    hasR2SourceContract:
+      spec.includes("FR-017") &&
+      spec.includes("private R2") &&
+      spec.includes("authorized R2 access path"),
+    hasNoCdnBinarySourceContract:
+      spec.includes("Discord CDN") &&
+      spec.includes("MUST NOT treat") &&
+      spec.includes("FR-017"),
+    hasHumanReviewContract:
+      spec.includes("FR-019") &&
+      spec.includes("MUST NOT auto-merge"),
+    hasRosterDiffImplementation:
+      existsSync(path.join(root, "src", "crew", "diff.ts")) &&
+      existsSync(path.join(root, "tests", "crew", "diff.test.ts")),
+    hasLocalRosterImportImplementation:
+      existsSync(path.join(root, "src", "crew", "spocksClub.ts")) &&
+      existsSync(path.join(root, "tests", "crew", "spocksClub.test.ts")),
+    hasScreenshotPrivacyGuard:
+      gitignore.includes("data/crew/poc-screenshots/") &&
+      gitignore.includes("data/crew/ocr-poc/") &&
+      existsSync(path.join(root, "tests", "ci", "coding-style-invariants.test.ts")),
+    hasOcrPipeline:
+      existsSync(path.join(root, "src", "crew", "ocr.ts")) &&
+      existsSync(path.join(root, "tests", "crew", "ocr.test.ts")),
+    hasR2AccessImplementation:
+      existsSync(path.join(root, "src", "crew", "r2.ts")) &&
+      existsSync(path.join(root, "tests", "crew", "r2.test.ts")),
+    hasRosterSyncWorkflow: existsSync(workflowPath),
+    hasPrAutomation:
+      workflowText.includes("gh pr create") &&
+      existsSync(path.join(root, "tests", "workflows", "roster-sync-workflow.test.ts")),
+    hasReviewGate:
+      typeof packageJson.scripts?.["crew:v15-review-gate"] === "string" &&
+      existsSync(path.join(root, "tests", "scripts", "crewReviewGate.test.ts")),
+  };
+
+  return evaluateLocalV15Acceptance(evidence);
+}
+
+export function fetchPullRequestReviewGateInput(
+  repo: string,
+  pullRequestNumber: number,
+): PullRequestReviewGateInput {
+  const raw = execFileSync(
+    "gh",
+    [
+      "pr",
+      "view",
+      String(pullRequestNumber),
+      "--repo",
+      repo,
+      "--json",
+      "number,title,state,isDraft,mergedAt,comments,reviews",
+    ],
+    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  );
+  return JSON.parse(raw) as PullRequestReviewGateInput;
+}
+
+function parseArguments(argv: readonly string[]): {
+  repo: string;
+  pullRequestNumbers: number[];
+  local: boolean;
+  preMerge: boolean;
+} {
+  let repo = "Jamula/stfc";
+  let pullRequestNumbers: number[] = [];
+  let local = false;
+  let preMerge = false;
+
+  for (let index = 0; index < argv.length; index++) {
+    const argument = argv[index];
+    if (argument === "--repo") {
+      repo = argv[++index] ?? repo;
+    } else if (argument?.startsWith("--repo=")) {
+      repo = argument.slice("--repo=".length);
+    } else if (argument === "--prs") {
+      pullRequestNumbers = parsePullRequestNumbers(argv[++index] ?? "");
+    } else if (argument?.startsWith("--prs=")) {
+      pullRequestNumbers = parsePullRequestNumbers(argument.slice("--prs=".length));
+    } else if (argument === "--local") {
+      local = true;
+    } else if (argument === "--premerge") {
+      preMerge = true;
+    } else if (argument === "--help" || argument === "-h") {
+      throw new Error("usage");
+    } else {
+      throw new Error(`unknown argument: ${argument}`);
+    }
+  }
+
+  return { repo, pullRequestNumbers, local, preMerge };
+}
+
+export function parsePullRequestNumbers(raw: string): number[] {
+  const parts = raw.split(",");
+  if (parts.length === 0 || parts.some((part) => !/^[1-9]\d*$/.test(part.trim()))) {
+    throw new Error(`invalid PR number list: ${raw}`);
+  }
+  const numbers = parts.map((part) => Number(part.trim()));
+  if (numbers.some((number) => !Number.isSafeInteger(number))) {
+    throw new Error(`invalid PR number list: ${raw}`);
+  }
+  return numbers;
+}
+
+function main(): void {
+  let args: { repo: string; pullRequestNumbers: number[]; local: boolean; preMerge: boolean };
+  try {
+    args = parseArguments(process.argv.slice(2));
+  } catch (error: unknown) {
+    if (error instanceof Error && error.message === "usage") {
+      console.log(
+        "Usage: node scripts/crew-review-gate.ts --local\n" +
+        "       node scripts/crew-review-gate.ts --repo Jamula/stfc --prs 396,490\n" +
+        "       node scripts/crew-review-gate.ts --repo Jamula/stfc --prs 510 --premerge",
+      );
+      return;
+    }
+    throw error;
+  }
+
+  if (args.local) {
+    const result = inspectLocalV15Acceptance();
+    console.log(formatLocalAcceptanceReport(result));
+    if (!result.ready) {
+      process.exitCode = 1;
+    }
+    return;
+  }
+
+  if (args.pullRequestNumbers.length === 0) {
+    console.error("crew-review-gate: provide at least one PR number with --prs");
+    process.exitCode = 1;
+    return;
+  }
+
+  const pullRequests = args.pullRequestNumbers.map((number) =>
+    fetchPullRequestReviewGateInput(args.repo, number),
+  );
+  const result = evaluateReviewGate(pullRequests, REQUIRED_V15_REVIEWERS, args.preMerge);
+  console.log(formatReviewGateReport(result));
+  if (!result.ready) {
+    process.exitCode = 1;
+  }
+}
+
+const directInvocation =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+if (directInvocation) {
+  try {
+    main();
+  } catch (error: unknown) {
+    console.error(`crew-review-gate: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+}

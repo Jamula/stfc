@@ -18,6 +18,7 @@
     "skill:optimize-crew": "tsx src/cli.ts optimize-crew",
     "skill:progression": "tsx src/cli.ts progression",
     "crew:knowledge:rebuild": "tsx src/crew/knowledge.ts rebuild",
+    "crew:v15-review-gate": "node scripts/crew-review-gate.ts",
     "test": "node --import tsx --test tests/index.test.ts",
     "test:watch": "node --import tsx --test --watch tests/index.test.ts",
     "test:coverage": "c8 --all --include=\"src/**/*.ts\" --include=\"scripts/**/*.ts\" --include=\"api/src/**/*.ts\" --include=\"api/_lib/**/*.ts\" --include=\"shared/**/*.ts\" --include=\"web/src/**/*.ts\" --extension=.ts --reporter=text --check-coverage --lines=80 --branches=80 node --import tsx tests/index.test.ts",

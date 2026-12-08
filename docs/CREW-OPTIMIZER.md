@@ -123,6 +123,46 @@ synthetic bitmap experiment was removed during `0.1.0` cleanup). Until `#85`
 lands, maintain rosters via `npm run skill:roster` or direct edits to
 `data/crew/roster/{account}.yaml`.
 
+### Independent v1.5 review gate
+
+Use the repository review evidence command for issue
+[#90](https://github.com/Jamula/stfc/issues/90):
+
+```bash
+npm run crew:v15-review-gate -- --repo Jamula/stfc --prs <pr-number,...>
+```
+
+The command fails closed unless every supplied PR is merged and carries a
+`**APPROVE**` header attributed by name to Garak, Kirk, and Picard. Draft or
+open PRs remain blocked. This report verifies GitHub-visible state only; it
+does not enable merge, establish live R2 access, or claim that a roster sync
+succeeded.
+
+For a pre-merge independent review, use the explicit opt-in mode:
+
+```bash
+npm run crew:v15-review-gate -- --repo Jamula/stfc --prs <pr-number,...> --premerge
+```
+
+Pre-merge mode allows an approved, non-draft open PR; default issue #90
+acceptance still requires `MERGED`.
+
+The deterministic local acceptance matrix is available with:
+
+```bash
+npm run crew:v15-review-gate -- --local
+```
+
+| Gate | Repository-visible result | External limitation |
+|---|---|---|
+| Private R2 and metadata contract | PASS — FR-017/FR-018/FR-019 define R2 binaries, metadata/lineage, and human review | None |
+| Roster diff and local import | PASS — diff, roster, and spocks.club implementation/tests exist | None |
+| Screenshot privacy | PASS — staging paths are ignored and invariant tests guard tracked media | Operator screenshots were not inspected in this checkout |
+| OCR POC real-data evidence | BLOCKED — no repository-visible 20-real-screenshot measurement table | Real screenshots and measurements remain operator-provided external evidence |
+| OCR pipeline | BLOCKED — `src/crew/ocr.ts` is absent | Implementation not live |
+| Authorized R2 access | BLOCKED — no verified implementation | Live R2 access remains unverified |
+| Roster-sync workflow and PR automation | BLOCKED — no `roster-sync.yml` or PR-opening implementation | End-to-end live sync remains unverified |
+
 ---
 
 ## Tasks
