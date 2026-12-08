@@ -300,6 +300,7 @@ export async function buildHistoricalMigrationPlan({
           (entry) => entry["filename"] === siblingName,
         );
         if (hasSiblingManifestEntry || hasSiblingIndexEntry) continue;
+        throw new Error(`orphaned lineage metadata is not a historical blob: ${relativePath}`);
       }
       assertCanonicalMigrationPath(relativePath);
 
@@ -959,6 +960,53 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
   }
 }
 
+export function reconcileHistoricalMigrationExecution({
+  execution,
+  key,
+  outcome,
+}: {
+  execution: HistoricalMigrationExecution;
+  key: string;
+  outcome: "created" | "absent";
+}): void {
+  validateHistoricalMigrationExecution(execution);
+  if (!execution.unresolved_r2_keys.includes(key)) {
+    throw new Error(`R2 key is not an unresolved migration outcome: ${key}`);
+  }
+  if (execution.repository_applied) {
+    throw new Error("cannot reconcile an applied migration execution");
+  }
+  const unresolvedIndex = execution.unresolved_r2_keys.indexOf(key);
+  execution.unresolved_r2_keys.splice(unresolvedIndex, 1);
+  execution.cleanup_failures = execution.cleanup_failures.filter(
+    (failure) => !failure.startsWith(`${key}:`),
+  );
+  execution.attempted_r2_keys = execution.attempted_r2_keys.filter(
+    (attemptedKey) => attemptedKey !== key,
+  );
+  if (outcome === "created") {
+    const planned = execution.plan.files.find((file) => file.r2_key === key);
+    if (!planned) {
+      throw new Error(`cannot reconcile unknown migration R2 key: ${key}`);
+    }
+    if (!execution.uploaded.some((upload) => upload.r2_key === key)) {
+      execution.uploaded.push({
+        r2_key: key,
+        r2_bucket: execution.plan.bucket,
+        sha256: planned.sha256,
+        size_bytes: planned.size_bytes,
+      });
+      execution.uploaded.sort((a, b) => (
+        a.r2_key < b.r2_key ? -1 : a.r2_key > b.r2_key ? 1 : 0
+      ));
+    }
+  } else {
+    execution.uploaded = execution.uploaded.filter((upload) => upload.r2_key !== key);
+  }
+  execution.uploaded_sha256 = hashHistoricalMigrationUploads(execution.uploaded);
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+}
+
 export async function rollbackHistoricalMigrationUpload({
   execution,
   config,
@@ -1342,10 +1390,38 @@ async function withExecutionFileLock<T>(
   operation: () => Promise<T>,
 ): Promise<T> {
   const lockPath = `${executionPath}.lock`;
+  let identity = executionPath;
+  try {
+    const existing = await readExistingJson(executionPath);
+    if (
+      existing &&
+      typeof existing["account_id"] === "string" &&
+      typeof existing["plan_sha256"] === "string"
+    ) {
+      identity = `${existing["account_id"]}:${existing["plan_sha256"]}`;
+    }
+  } catch {
+    identity = executionPath;
+  }
+  const sharedLockPath = path.join(
+    tmpdir(),
+    `stfc-migration-lifecycle-${sha256Hex(identity)}.lock`,
+  );
+  let sharedHandle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    sharedHandle = await open(sharedLockPath, "wx", 0o600);
+  } catch (error: unknown) {
+    if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
+      throw new Error(`migration lifecycle operation already in progress: ${identity}`);
+    }
+    throw error;
+  }
   let lockHandle: Awaited<ReturnType<typeof open>>;
   try {
     lockHandle = await open(lockPath, "wx", 0o600);
   } catch (error: unknown) {
+    await sharedHandle?.close();
+    await rm(sharedLockPath, { force: true });
     if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
       throw new Error(`migration lifecycle operation already in progress: ${executionPath}`);
     }
@@ -1356,6 +1432,8 @@ async function withExecutionFileLock<T>(
   } finally {
     await lockHandle.close();
     await rm(lockPath, { force: true });
+    await sharedHandle?.close();
+    await rm(sharedLockPath, { force: true });
   }
 }
 
@@ -1374,7 +1452,7 @@ function pathsOverlap(left: string, right: string): boolean {
 
 interface ParsedMigrationArgs {
   help: boolean;
-  mode: "plan" | "upload" | "apply-repo" | "rollback";
+  mode: "plan" | "upload" | "apply-repo" | "rollback" | "reconcile";
   sourceDir: string;
   bucket: string;
   bucketExplicit: boolean;
@@ -1383,6 +1461,8 @@ interface ParsedMigrationArgs {
   executionFile: string | undefined;
   ownerAuthorized: boolean;
   thresholdExceeded: boolean;
+  reconcileKey: string | undefined;
+  reconcileOutcome: "created" | "absent" | undefined;
   invalid: string | undefined;
 }
 
@@ -1398,6 +1478,8 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
     executionFile: undefined,
     ownerAuthorized: false,
     thresholdExceeded: false,
+    reconcileKey: undefined,
+    reconcileOutcome: undefined,
     invalid: undefined,
   };
 
@@ -1415,6 +1497,18 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
       out.mode = "apply-repo";
     } else if (arg === "--rollback") {
       out.mode = "rollback";
+    } else if (arg === "--reconcile") {
+      out.mode = "reconcile";
+    } else if (arg === "--reconcile-key") {
+      out.reconcileKey = argv[++index] ?? "";
+    } else if (arg === "--reconcile-outcome") {
+      const value = argv[++index];
+      if (value === "created" || value === "absent") {
+        out.reconcileOutcome = value;
+      } else {
+        out.invalid = "--reconcile-outcome requires created or absent";
+        break;
+      }
     } else if (arg === "--source-dir") {
       out.sourceDir = argv[++index] ?? "";
     } else if (arg === "--bucket") {
@@ -1434,6 +1528,9 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
 
   if (!out.sourceDir.trim()) out.invalid = "--source-dir requires a path";
   if (!out.bucket.trim()) out.invalid = "--bucket requires a value";
+  if (out.mode === "reconcile" && (!out.reconcileKey?.trim() || !out.reconcileOutcome)) {
+    out.invalid = "--reconcile requires --reconcile-key and --reconcile-outcome";
+  }
   return out;
 }
 
@@ -1460,6 +1557,8 @@ function printMigrationUsage(write: (value: string) => unknown): void {
       "                           execution file. Requires --owner-authorized.",
       "  --rollback               Delete uploaded R2 objects listed in --execution-file.",
       "                           Requires --owner-authorized and R2 credentials.",
+      "  --reconcile              Owner-reconcile an unresolved R2 key in --execution-file.",
+      "                           Requires --reconcile-key and --reconcile-outcome created|absent.",
       "",
       "  --threshold-exceeded    Record the 100 MiB storage-monitor activation trigger.",
       "                          Owner authorization is the explicit-owner equivalent.",
@@ -1611,6 +1710,25 @@ export async function runHistoricalMigrationCli({
   const execution = await readExistingJson(path.resolve(args.executionFile)) as HistoricalMigrationExecution | undefined;
   if (!execution) throw new Error(`execution file not found: ${args.executionFile}`);
   validateHistoricalMigrationExecution(execution);
+
+  if (args.mode === "reconcile") {
+    if (!args.reconcileKey || !args.reconcileOutcome) {
+      throw new Error("--reconcile requires --reconcile-key and --reconcile-outcome");
+    }
+    const executionPath = path.resolve(args.executionFile);
+    await withExecutionFileLock(executionPath, async () => {
+      const lockedExecution = await readExistingJson(executionPath) as HistoricalMigrationExecution | undefined;
+      if (!lockedExecution) throw new Error(`execution file not found: ${args.executionFile}`);
+      reconcileHistoricalMigrationExecution({
+        execution: lockedExecution,
+        key: args.reconcileKey!,
+        outcome: args.reconcileOutcome!,
+      });
+      await writeJsonAtomic(executionPath, lockedExecution);
+    });
+    stdout.write(stableJson({ reconciled: args.reconcileKey, outcome: args.reconcileOutcome }));
+    return 0;
+  }
 
   if (args.mode === "apply-repo") {
     const plan = await buildHistoricalMigrationPlan({
