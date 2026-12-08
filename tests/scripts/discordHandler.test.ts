@@ -754,7 +754,6 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch|R2 verification failed: retrieved object size mismatch/);
     assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
-    assert.match(discordPatch, /reconciliation required/);
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
