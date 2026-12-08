@@ -41,6 +41,7 @@ export interface ReviewerVerdict {
 export interface PullRequestGateVerdict {
   number: number;
   title: string;
+  state: string;
   ready: boolean;
   reasons: string[];
   reviewerVerdicts: readonly ReviewerVerdict[];
@@ -174,11 +175,11 @@ function reviewerEvent(comment: ReviewComment, reviewer: string): ReviewerEvent 
     };
   }
 
+  if (header === "**CHANGES_REQUESTED**") {
+    return { timestamp, verdict: "CHANGES_REQUESTED", evidence: "**CHANGES_REQUESTED**" };
+  }
   if (header === "**APPROVE**" && (!state || state === "APPROVED")) {
     return { timestamp, verdict: "APPROVED", evidence: "**APPROVE**" };
-  }
-  if (header === "**CHANGES_REQUESTED**" && (!state || state === "CHANGES_REQUESTED")) {
-    return { timestamp, verdict: "CHANGES_REQUESTED", evidence: "**CHANGES_REQUESTED**" };
   }
   return undefined;
 }
@@ -248,6 +249,7 @@ export function evaluatePullRequestReviewGate(
   return {
     number: pullRequest.number,
     title: pullRequest.title,
+    state: pullRequest.state.toUpperCase(),
     ready: reasons.length === 0,
     reasons,
     reviewerVerdicts,
@@ -292,7 +294,11 @@ export function formatReviewGateReport(result: ReviewGateResult): string {
         lines.push(`- BLOCKED: ${reason}`);
       }
     } else {
-      lines.push("- PASS: merged and carries all required independent review approvals");
+      if (pullRequest.state === "MERGED") {
+        lines.push("- PASS: merged and carries all required independent review approvals");
+      } else {
+        lines.push("- PASS: ready open PR carries all required independent review approvals for pre-merge review");
+      }
     }
     lines.push("");
   }

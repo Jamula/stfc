@@ -52,6 +52,12 @@ describe("crew review gate", () => {
       mergedAt: null,
     }, undefined, true);
     assert.equal(verdict.ready, true);
+    const report = formatReviewGateReport({
+      ready: true,
+      pullRequests: [verdict],
+    });
+    assert.match(report, /ready open PR carries all required independent review approvals/);
+    assert.doesNotMatch(report, /merged and carries/);
   });
 
   it("requires MERGED for issue 90 acceptance by default", () => {
@@ -100,6 +106,18 @@ describe("crew review gate", () => {
       ],
     });
     assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+  });
+
+  it("treats CHANGES_REQUESTED text on a COMMENTED review as a blocker", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [],
+      reviews: [
+        { author: { login: "garak" }, state: "COMMENTED", body: "**CHANGES_REQUESTED**\nGarak found a blocker.", submittedAt: "2026-12-06T12:00:00Z" },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
   });
 
   it("rejects impossible or malformed merged timestamps", () => {
