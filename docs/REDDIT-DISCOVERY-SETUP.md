@@ -164,7 +164,12 @@ Follow the complete setup and verification runbook in
    `#stfc-promo-feed` as the destination.
 3. Add `#stfc-promo-feed` to `config/discord-allowlist.json` with `"enabled": true`
    and a `channelLabel` containing `"promo"` or `"code"`.
-4. Confirm access by waiting for or checking a published syndicated announcement
-   in `#stfc-promo-feed`, running `discord-monitor`, and verifying that the run
+4. Perform passive syndication verification by waiting for or checking a published
+   announcement in `#stfc-promo-feed`; this step does not require running
+   `discord-monitor` or submitting any promo code.
+5. **Authorization-required side effects:** `discord-monitor` can redeem fresh
+   promo codes when accounts are configured and can write operational state.
+   Run it locally or trigger it in GitHub Actions only after the operator
+   explicitly authorizes those side effects. When authorized, verify the run
    summary reports `COMPLETE — successfully read <N>/<N> promo-code channels`
    (never `FAILED` or `NOT RUN`).

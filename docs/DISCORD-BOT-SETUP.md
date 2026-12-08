@@ -235,9 +235,13 @@ Published announcements automatically syndicate into `#stfc-promo-feed`, where
    `VIEW_CHANNEL` + `READ_MESSAGE_HISTORY` (`66560`) on `#stfc-promo-feed`
    and that `config/discord-allowlist.json` lists the matching `serverId` and
    `channelId` with `"enabled": true`.
-3. **Confirm a truthful monitor read:** trigger `discord-monitor` (or run
-   `npm run skill:discord-monitor` locally with `DISCORD_BOT_TOKEN` set) and
-   verify the job summary reports:
+3. **Keep passive verification separate:** steps 1 and 2 confirm syndication
+   and bot read access without running `discord-monitor`.
+4. **Authorization-required side effects:** `discord-monitor` can redeem fresh
+   promo codes when accounts are configured and can write operational state.
+   Trigger it or run `npm run skill:discord-monitor` locally only after the
+   operator explicitly authorizes those actions. After authorization, verify
+   the job summary reports:
    - `discord bot authenticated` (confirms `getMe()` succeeded), and
    - `COMPLETE — successfully read <N>/<N> promo-code channels` (confirms the
      followed channel was actually read; `FAILED` or `NOT RUN` means no
