@@ -1236,10 +1236,24 @@ export async function clearPostOutcomeReservation({
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
-  const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
   const matchingReservation = existing.find((entry) => entry.r2_key === r2Key);
   const date = r2Key.split("/")[0] || "unknown";
   const indexPath = `${GAME_STATE_BASE_DIR}/${date}/_index.json`;
+  let matchingPreservedIndex = false;
+  try {
+    const existingIndex = await readDailyIndex(indexPath, readFileImpl);
+    matchingPreservedIndex = existingIndex.files.some(
+      (entry) => entry.r2_key === r2Key && entry.status === "verification-preserved",
+    );
+  } catch (error: unknown) {
+    if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") {
+      throw error;
+    }
+  }
+  if (!matchingReservation && !matchingPreservedIndex) {
+    return (await runGit(["rev-parse", "HEAD"])).trim();
+  }
+  const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
   try {
     const existingIndex = await readDailyIndex(indexPath, readFileImpl);
     const changedFiles: PersistedDailyIndexEntry[] = [];
