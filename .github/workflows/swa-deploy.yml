@@ -70,6 +70,7 @@ jobs:
           echo "## Production SWA deployment blocked" >> "$GITHUB_STEP_SUMMARY"
           echo "The push to \`main\` cannot deploy without \`AZURE_STATIC_WEB_APPS_API_TOKEN\`." >> "$GITHUB_STEP_SUMMARY"
           echo "Provision the token per \`docs/SWA-SETUP.md\`, then rerun through an authorized push or rerun." >> "$GITHUB_STEP_SUMMARY"
+          echo "When provisioning is complete, use **Rerun all jobs** (not **Re-run failed jobs**) because a failed-job rerun can reuse this run's successful preflight output and keep deploy skipped." >> "$GITHUB_STEP_SUMMARY"
           exit 1
 
   validate-api-node-22:

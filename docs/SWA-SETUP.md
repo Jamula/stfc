@@ -125,6 +125,11 @@ production deployment. PR preview events may skip without a repository secret,
 but their workflow summary must also be checked before assuming a preview or
 teardown completed.
 
+After the deployment token is provisioned, use **Rerun all jobs** on a fresh
+workflow run or push a new authorized commit. Do not use **Re-run failed jobs**
+on the missing-token run: GitHub may reuse the old successful preflight output
+that reported `has-token=false`, leaving deploy and teardown skipped again.
+
 ---
 
 ## 4. Invite the first operator (role assignment)

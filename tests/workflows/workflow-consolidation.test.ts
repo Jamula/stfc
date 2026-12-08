@@ -1072,6 +1072,11 @@ describe("workflow consolidation", () => {
       /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
       "the block job must publish a redacted visible failure",
     );
+    assert.match(
+      (blocked.steps ?? []).map((step) => step.run ?? "").join("\n"),
+      /Rerun all jobs[\s\S]*Re-run failed jobs/,
+      "the rerun instructions must not allow stale preflight reuse",
+    );
     const deploySteps = deploy.steps ?? [];
     const webBuild = deploySteps.findIndex((step) =>
       step.run?.trim() === "npm run build" && step["working-directory"] === "web",

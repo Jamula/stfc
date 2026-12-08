@@ -249,6 +249,7 @@ describe("scripts/discord-handler.ts", () => {
     const gitCalls: Array<{ args: string[]; stdin?: string }> = [];
     let discordPatch = "";
     let r2Put: { url: string; init: any } | undefined;
+    let r2Get: { url: string; init: any } | undefined;
 
     const code = await mod.runCli({
       env: baseEnv(gameStatePayload()),
@@ -279,6 +280,7 @@ describe("scripts/discord-handler.ts", () => {
         if (isHost(url, "account123.r2.cloudflarestorage.com")) {
           if (init.method === "PUT") r2Put = { url, init };
           if (init.method === "GET") {
+            r2Get = { url, init };
             return {
               ok: true,
               status: 200,
@@ -310,6 +312,17 @@ describe("scripts/discord-handler.ts", () => {
       "36bbe50ed96841d10443bcb670d6554f0a34b761be67ec9c4a8ad2c0c44ca42c",
     );
     assert.ok(r2Put?.init.signal instanceof AbortSignal);
+    assert.equal(r2Get?.url, "https://account123.r2.cloudflarestorage.com/stfc-game-state/2026-06-02/064800000-state.png");
+    assert.equal(r2Get?.init.method, "GET");
+    assert.equal(
+      r2Get?.init.headers["x-amz-content-sha256"],
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    );
+    assert.equal(r2Get?.init.headers["x-amz-date"], "20260602T064800Z");
+    assert.equal(
+      r2Get?.init.headers.Authorization,
+      "AWS4-HMAC-SHA256 Credential=r2-access-key/20260602/auto/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=f39ec2792c4a76f8f255291c67c9b6b0b2ac36458491056ca6d95056b4599985",
+    );
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/064800000-state.png"), false);
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/064800000-state.png.lineage.json"), true);
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/_index.json"), true);
@@ -458,6 +471,295 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.deepEqual(gitCalls, []);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
+  });
+
+  it("game-state rejects R2 size mismatches and cleans up the uploaded object", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("abcd"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: init.method === "DELETE" ? 204 : 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /R2 verification failed: retrieved object size mismatch/);
+    assert.match(discordPatch, /cleanup succeeded/);
+  });
+
+  it("game-state handles GET 404 and cleanup of a missing R2 object", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return { ok: false, status: 404, text: async () => "not found" };
+          }
+          return { ok: true, status: init.method === "DELETE" ? 404 : 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /R2 verification failed: status 404/);
+  });
+
+  it("game-state preserves an R2 object and records a reservation after GET timeout", async () => {
+    const mem = createMemFs();
+    const r2Methods: string[] = [];
+    const gitCalls: string[][] = [];
+    let discordPatch = "";
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => {
+        gitCalls.push(args);
+        return args[0] === "rev-parse" ? "abc123" : "";
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            const error = new Error("response lost");
+            error.name = "AbortError";
+            throw error;
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.match(discordPatch, /R2 verification failed: request timed out/);
+    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /reconciliation required/);
+    const index = JSON.parse(await mem.readFile("data/discord/game-state/2026-06-02/_index.json", "utf8"));
+    assert.equal(index.files[0].status, "verification-preserved");
+    assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
+    assert.equal(index.files[0].reconciliation, "required");
+    assert.equal(mem.files.has("data/discord/game-state/2026-06-02/manifest.json"), false);
+    assert.equal(mem.files.has("data/discord/game-state/2026-06-02/064800000-state.png.lineage.json"), false);
+  });
+
+  it("game-state preserves an R2 object after a GET network failure", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") throw new Error("network unavailable");
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.match(discordPatch, /R2 verification failed: network unavailable/);
+  });
+
+  it("game-state preserves an R2 object and reports a failed cleanup DELETE", async () => {
+    const mem = createMemFs();
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("xxxxx"),
+              text: async () => "",
+            };
+          }
+          if (init.method === "DELETE") {
+            return { ok: false, status: 403, text: async () => "delete denied" };
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /cleanup failed: R2 cleanup failed: status 403 delete denied/);
+    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /reconciliation required/);
+  });
+
+  it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const mem = createMemFs({
+      [indexPath]: JSON.stringify({
+        files: [{
+          filename: "064800000-state.png",
+          size_bytes: 5,
+          status: "verification-preserved",
+          r2_key: "2026-06-02/064800000-state.png",
+          sha256: "abc",
+          reconciliation: "required",
+        }],
+      }),
+    });
+    let r2Requests = 0;
+    let cdnRequests = 0;
+    let discordPatch = "";
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async () => "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) cdnRequests++;
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) r2Requests++;
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.equal(cdnRequests, 0);
+    assert.equal(r2Requests, 0);
+    assert.match(discordPatch, /R2 reconciliation required before another capture/);
+    assert.match(discordPatch, /2026-06-02\/064800000-state\.png/);
   });
 
   it("game-state preserves R2 objects when retrieval verification is denied", async () => {
@@ -837,7 +1139,12 @@ describe("scripts/discord-handler.ts", () => {
             ? ["PUT", "GET", "DELETE"]
             : ["PUT", "GET"],
         );
-        assert.equal(attempts, scenario.startsWith("retry") ? 2 : 1);
+        assert.equal(
+          attempts,
+          scenario.endsWith("uncertain")
+            ? (scenario.startsWith("retry") ? 3 : 2)
+            : (scenario.startsWith("retry") ? 2 : 1),
+        );
         assert.equal(reconciliations, scenario.startsWith("retry") ? 1 : 0);
         if (scenario !== "not-published") {
           const manifest = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/2026-06-02/manifest.json"]));
@@ -845,8 +1152,14 @@ describe("scripts/discord-handler.ts", () => {
           assert.equal(manifest.files[0].r2_bucket, "stfc-game-state");
         }
         if (scenario.endsWith("uncertain")) {
-          assert.match(stderr.text(), /publication uncertain; preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png/);
-          assert.match(response, /publication uncertain; preserved R2 object/);
+          if (scenario.startsWith("retry")) {
+            assert.match(stderr.text(), /publication uncertain;.*preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png/);
+            assert.match(stderr.text(), /recovery reservation: data\/discord\/game-state\/2026-06-02\/_index\.json/);
+            assert.match(response, /publication uncertain;.*preserved R2 object/);
+          } else {
+            assert.match(stderr.text(), /R2 reconciliation reservation publication uncertain; object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
+            assert.match(response, /R2 reconciliation reservation publication uncertain/);
+          }
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });
@@ -1185,7 +1498,9 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(code, 1);
     assert.deepEqual(methods, ["PUT", "GET", "DELETE"]);
     assert.deepEqual(gitCalls, []);
-    assert.match(discordPatch, /❌ disk write failed/);
+    assert.match(discordPatch, /Game-state save failed \(disk write failed\)/);
+    assert.match(discordPatch, /R2 object cleanup succeeded/);
+    assert.match(discordPatch, /object location: stfc-game-state\/2026-06-02\/064800000-state\.png/);
   });
 
   it("game-state reports both persistence and R2 cleanup failures", async () => {

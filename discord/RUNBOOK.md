@@ -490,6 +490,28 @@ Each companion `.lineage.json` currently has this shape:
 
 `manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"`, `retention: "owner-decision-pending"`, and a retrieval verification marker. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
 
+After a successful R2 PUT, the handler retrieves the object and records
+`verification: "retrieved-byte-match"`, `verified_sha256`, and
+`verified_size_bytes` in both the lineage and manifest. Verification mismatch
+or missing-object outcomes attempt cleanup: size/SHA mismatch and a successful
+DELETE remove the bad or absent object. A GET timeout, network failure, HTTP
+403/500, unreadable response body, or DELETE failure preserves the object
+rather than guessing whether it exists. Preserved uploads are written to
+`data/discord/game-state/YYYY-MM-DD/_index.json` as
+`status: "verification-preserved"` entries with `r2_key`, `sha256`,
+`verification: "preserved"`, and `reconciliation: "required"`; they count against
+the existing 20-file/100 MiB daily quota and block later `/game-state` uploads
+until reconciled. The Discord follow-up includes the complete R2 bucket/key
+and cleanup outcome.
+
+**Reconciliation:** Before retrying, inspect the preserved R2 object through
+approved private-storage access and compare a fresh retrieval to its SHA-256.
+If it matches, add the normal lineage and manifest entries and remove the
+preserved `_index.json` reservation. If it is invalid or already deleted, remove
+the object if present and remove only that reservation. Reconciliation must be
+committed to `automation-state` and independently verified before a new capture
+is allowed.
+
 The handler supports manifest version 1; a legacy manifest with no `version` is treated as version 1, while any explicit unsupported version is rejected before download, upload, or metadata writes. Unknown fields in a supported version 1 manifest are preserved when a capture is appended.
 
 After an R2 upload, metadata-save failures attempt object cleanup. A failed git push first triggers a remote publication check: an accepted commit with a lost acknowledgement counts as success. If remote publication cannot be confirmed, the handler preserves the object, reports its bucket/key through the failure follow-up and exits nonzero. A PUT timeout, network failure, or server error is also ambiguous: the failure follow-up reports the possible object's exact `bucket/key` and exits nonzero. Other PUT errors include the bucket/key for diagnosis. Operators should inspect `automation-state` and the reported R2 object before retrying, reconciling, or deleting; never delete an object referenced by published metadata.

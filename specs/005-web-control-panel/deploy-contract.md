@@ -145,8 +145,10 @@ Until Phase 3 ships and passes acceptance:
 2. Go to **Environments** → **Production** → **Swap / Redeploy prior version**.
    SWA retains the last N deployment zips; select the previous one and
    click **Deploy**.
-3. If portal is unavailable: re-run the last known-good workflow run
-   (`gh run rerun <run-id>`) to re-push the prior artifact.
+3. If portal is unavailable: rerun the last known-good workflow run and select
+   **Rerun all jobs** (`gh run rerun <run-id> --failed` is not sufficient for
+   the SWA preflight contract). Re-push the prior artifact through a fresh
+   authorized run.
 
 **Preview environment stuck:**
 - Close and reopen the PR, or manually delete the preview slot in the portal
@@ -176,4 +178,6 @@ verification are complete.
 If `AZURE_STATIC_WEB_APPS_API_TOKEN` is absent, deploy and teardown skip. A
 push to `main` is additionally blocked by a failing `deployment-blocked` job;
 the run summary identifies the missing secret without exposing any credential
-value. A skipped preview or teardown is not deployment evidence.
+value. A skipped preview or teardown is not deployment evidence. After
+provisioning, use **Rerun all jobs**, not **Re-run failed jobs**; a failed-job
+rerun can reuse the old `has-token=false` preflight output and skip deploy.

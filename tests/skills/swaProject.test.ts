@@ -62,6 +62,11 @@ describe("SWA project structure (T-SWA-002)", () => {
       blocked.steps?.map((step) => step.run ?? "").join("\n") ?? "",
       /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
     );
+    assert.match(
+      blocked.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /Rerun all jobs[\s\S]*Re-run failed jobs/,
+      "rerun guidance must prevent reuse of a stale missing-token preflight",
+    );
   });
 
   it("limits the Node 22 API validation job to contents: read", () => {

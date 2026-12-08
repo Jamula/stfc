@@ -204,5 +204,10 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
       block.steps?.map((step) => step.run ?? "").join("\n") ?? "",
       /GITHUB_STEP_SUMMARY[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN[\s\S]*exit 1/,
     );
+    assert.match(
+      block.steps?.map((step) => step.run ?? "").join("\n") ?? "",
+      /Rerun all jobs[\s\S]*Re-run failed jobs/,
+      "missing-token rerun guidance must prevent reuse of a stale preflight output",
+    );
   });
 });
