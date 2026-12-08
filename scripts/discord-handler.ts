@@ -1808,9 +1808,8 @@ async function handleGameStateCommand({
         const failure = error instanceof Error ? error.message : String(error);
         const cleanupFailure =
           cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-        let reservationCommit: string;
         try {
-          reservationCommit = await persistPreservedR2Reservation({
+          await persistPreservedR2Reservation({
             indexPath,
             r2Bucket: r2Config.bucket,
             r2Key,
