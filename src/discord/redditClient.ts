@@ -794,9 +794,12 @@ export async function runRedditDiscoveryScan(
           transientRetries += 1;
           const delayMs =
             retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** (transientRetries - 1));
-          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + delayMs);
+          const existingQuotaDeadline = nextPermittedRequestAtMs;
+          nextPermittedRequestAtMs = Math.max(existingQuotaDeadline, nowMs + delayMs);
           await sleep(delayMs);
-          nextPermittedRequestAtMs = 0;
+          if (existingQuotaDeadline <= nowMs + delayMs) {
+            nextPermittedRequestAtMs = 0;
+          }
           continue;
         }
         if (retryAfterMs !== undefined) {

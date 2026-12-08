@@ -183,6 +183,17 @@ describe("safeCodeRecord — common multi-source promo candidate record (#369, #
     });
     assert.equal(datedAttemptEvidence.success, true);
 
+    const contradictoryAttemptEvidence = SafePromoCodeRecordSchema.safeParse({
+      ...reported,
+      redemptionStatus: "attempted",
+      redemptionEvidence: {
+        verified: true,
+        outcome: Outcomes.CODE_INVALID_OR_EXPIRED,
+        checkedAt: "2026-11-20T13:05:00Z",
+      },
+    });
+    assert.equal(contradictoryAttemptEvidence.success, false);
+
     const impossibleCheckedAt = SafePromoCodeRecordSchema.safeParse({
       ...reported,
       redemptionStatus: "successful",

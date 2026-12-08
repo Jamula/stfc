@@ -138,6 +138,12 @@ export const SafePromoCodeRecordSchema = z
   })
   .strict()
   .superRefine((record, ctx) => {
+    if (record.redemptionEvidence?.verified && record.redemptionStatus !== "successful") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "redemptionEvidence.verified may only be true when redemptionStatus is 'successful'",
+      });
+    }
     if (record.redemptionStatus === "attempted") {
       if (
         !record.redemptionEvidence ||
@@ -160,11 +166,6 @@ export const SafePromoCodeRecordSchema = z
           message: `redemptionStatus 'successful' requires verified, dated redemptionEvidence with outcome '${Outcomes.CODE_REDEEMED}'`,
         });
       }
-    } else if (record.redemptionEvidence?.verified) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: "redemptionEvidence.verified may only be true when redemptionStatus is 'successful'",
-      });
     }
     const expectedHash = computePromoDedupHash(record.code);
     if (record.dedupHash !== expectedHash) {

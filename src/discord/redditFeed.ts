@@ -65,6 +65,7 @@ function stripXmlCommentsAndCdata(input: string): string {
     if (input.startsWith("<![CDATA[", i)) {
       const end = input.indexOf("]]>", i + 9);
       if (end === -1) return output;
+      output += input.slice(i + 9, end).replace(/</g, "&lt;").replace(/>/g, "&gt;");
       i = end + 3;
       continue;
     }

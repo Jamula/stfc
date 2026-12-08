@@ -58,9 +58,16 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
     <updated>2026-11-23T10:00:00Z</updated>
     <content type="html">&lt;p&gt;Claim SPACED26&lt;/p&gt;</content>
   </entry >
+  <entry>
+    <id>t3_cdata_content</id>
+    <title>Promo code CDATA26</title>
+    <link href="https://www.reddit.com/r/startrekfleetcommand/comments/cdata/code/" />
+    <updated>2026-11-23T10:01:00Z</updated>
+    <content type="html"><![CDATA[Promo code CDATA26]]></content>
+  </entry>
 </feed>`;
     const spaced = parseRedditAtomFeedDetailed(spacedClosingXml);
-    assert.equal(spaced.rawEntries, 1);
+    assert.equal(spaced.rawEntries, 2);
     assert.equal(spaced.rejectedEntries, 0);
     assert.equal(spaced.posts[0]?.id, "t3_spaced");
 

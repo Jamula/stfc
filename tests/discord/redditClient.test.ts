@@ -443,6 +443,34 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.equal(overBudget.status, "network_error");
     assert.equal(overBudgetCalls, 1);
     assert.deepEqual(overBudgetDelays, []);
+
+    const resetDelays: number[] = [];
+    let resetCalls = 0;
+    const resetConflict = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 2,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        resetDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        resetCalls += 1;
+        return new Response("Temporarily unavailable", {
+          status: 503,
+          headers: {
+            "content-type": "application/json",
+            "retry-after": "1",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "90",
+          },
+        });
+      },
+    });
+    assert.equal(resetConflict.status, "rate_limited");
+    assert.equal(resetCalls, 1);
+    assert.deepEqual(resetDelays, [1000]);
   });
 
   it("marks partial failure when one feed succeeds and another fails, and fails closed on partial OAuth config", async () => {
