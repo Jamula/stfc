@@ -1029,7 +1029,7 @@ async function deleteR2Object(options: SignedR2RequestOptions): Promise<{
   return signedR2Request({ ...options, method: "DELETE" });
 }
 
-async function prepareReservationWorktree(
+export async function prepareReservationWorktree(
   runGit: RunGitLike,
   ref: string,
 ): Promise<boolean> {
@@ -1048,7 +1048,7 @@ async function prepareReservationWorktree(
   return true;
 }
 
-async function persistPreservedR2Reservation({
+export async function persistPreservedR2Reservation({
   indexPath,
   r2Bucket,
   r2Key,
@@ -1219,7 +1219,7 @@ async function persistPreservedR2Reservation({
   );
 }
 
-async function clearPostOutcomeReservation({
+export async function clearPostOutcomeReservation({
   r2Key,
   ref,
   runGit,

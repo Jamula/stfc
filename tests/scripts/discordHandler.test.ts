@@ -112,6 +112,20 @@ describe("scripts/discord-handler.ts", () => {
     assert.ok(source.includes('["push", "--no-verify", "origin", `HEAD:${ref}`]'));
   });
 
+  it("reservation prep allows an orphan automation-state worktree", async () => {
+    const calls: string[][] = [];
+    const hasHead = await mod.prepareReservationWorktree(
+      async (args) => {
+        calls.push(args);
+        if (args[0] === "rev-parse") throw new Error("HEAD unavailable");
+        return "";
+      },
+      "automation-state",
+    );
+    assert.equal(hasHead, false);
+    assert.deepEqual(calls, [["rev-parse", "--verify", "HEAD"]]);
+  });
+
   it("redeem-status command reads history and patches Discord", async () => {
     const stdout = makeStdout();
     const stderr = makeStdout();
@@ -1123,10 +1137,10 @@ describe("scripts/discord-handler.ts", () => {
         await git(writer, ["init", "-b", "automation-state"]);
         await git(writer, ["config", "user.name", "Test"]);
         await git(writer, ["config", "user.email", "test@example.invalid"]);
+        await git(writer, ["remote", "add", "origin", remote]);
         writeFileSync(path.join(writer, "seed.txt"), "seed");
         await git(writer, ["add", "."]);
         await git(writer, ["commit", "--no-verify", "-m", "seed"]);
-        await git(writer, ["remote", "add", "origin", remote]);
         await git(writer, ["push", "--no-verify", "origin", "HEAD:automation-state"]);
         const mem = createMemFs();
         const methods: string[] = [];
