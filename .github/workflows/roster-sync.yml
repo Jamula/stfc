@@ -7,6 +7,10 @@ on:
         description: "Roster account filename (for example main)"
         required: true
         type: string
+      capture_batch:
+        description: "Daily /game-state batch to process (YYYY-MM-DD)"
+        required: true
+        type: string
       mode:
         description: "Observed-field merge mode"
         required: true
@@ -82,7 +86,9 @@ jobs:
 
       - name: Sync approved R2 captures and optionally open a draft PR
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROSTER_SYNC_ACCOUNT: ${{ inputs.account }}
+          ROSTER_SYNC_CAPTURE_BATCH: ${{ inputs.capture_batch }}
           STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
           STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
           STFC_R2_SECRET_ACCESS_KEY: ${{ secrets.STFC_R2_SECRET_ACCESS_KEY }}
@@ -91,6 +97,8 @@ jobs:
           set -euo pipefail
           npm run skill:roster-sync -- \
             --account "$ROSTER_SYNC_ACCOUNT" \
+            --capture-classification roster \
+            --capture-batch "$ROSTER_SYNC_CAPTURE_BATCH" \
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \
             --open-pr ${{ inputs.open_pr }}

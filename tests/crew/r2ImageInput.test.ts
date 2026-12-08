@@ -24,7 +24,7 @@ describe("crew R2 image input", () => {
         account: "main",
         roster_class: true,
       }), "utf8");
-      await fs.writeFile(path.join(dir, "other.json"), JSON.stringify({
+      await fs.writeFile(path.join(dir, "2026-12-06", "other.json"), JSON.stringify({
         capture_id: "capture-002",
         object_key: "game-state/2026-12-06/capture-002.png",
         bucket: "stfc-captures",
@@ -34,7 +34,7 @@ describe("crew R2 image input", () => {
         roster_class: false,
         classes: ["other"],
       }), "utf8");
-      await fs.writeFile(path.join(dir, "missing-account.json"), JSON.stringify({
+      await fs.writeFile(path.join(dir, "2026-12-06", "missing-account.json"), JSON.stringify({
         capture_id: "capture-003",
         object_key: "game-state/2026-12-06/capture-003.png",
         bucket: "stfc-captures",
@@ -43,11 +43,111 @@ describe("crew R2 image input", () => {
         roster_class: true,
       }), "utf8");
 
-      const captures = await loadR2CaptureManifest({ metadataDir: dir, account: "main" });
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+      });
       assert.deepEqual(captures.map((capture) => capture.capture_id), ["capture-001"]);
       assert.equal(validateR2ObjectKey("game-state/capture.png"), true);
       assert.equal(validateR2ObjectKey("../capture.png"), false);
       assert.equal(validateR2ObjectKey("https://cdn.discordapp.com/capture.png"), false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes a producer-shaped daily manifest under the explicit selection contract", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-producer-metadata-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        version: 1,
+        bucket: "stfc-game-state",
+        files: [{
+          filename: "204500000-roster.png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-12-06/204500000-roster.png",
+          sha256: "a".repeat(64),
+          size_bytes: 123,
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:45:00.000Z",
+          uploader: "operator",
+          note: "main roster",
+          access: "signed-url-required",
+          retention: "forever",
+        }],
+      }), "utf8");
+      await fs.writeFile(path.join(batchDir, "204500000-roster.png.lineage.json"), JSON.stringify({
+        discord_message_id: "123",
+        captured_at_utc: "2026-12-06T20:45:00.000Z",
+        content_type: "image/png",
+        sha256: "a".repeat(64),
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-12-06/204500000-roster.png",
+        filename_stored: "roster.png",
+      }), "utf8");
+      const oldBatch = path.join(dir, "2026-12-05");
+      await fs.mkdir(oldBatch, { recursive: true });
+      await fs.writeFile(path.join(oldBatch, "manifest.json"), JSON.stringify({
+        files: [{
+          filename: "old.png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-12-05/old.png",
+          content_type: "image/png",
+          captured_at: "2026-12-05T20:45:00.000Z",
+        }],
+      }), "utf8");
+
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+      });
+
+      assert.deepEqual(captures, [{
+        capture_id: "204500000-roster",
+        object_key: "2026-12-06/204500000-roster.png",
+        bucket: "stfc-game-state",
+        mime_type: "image/png",
+        created_at: "2026-12-06T20:45:00.000Z",
+        account: "main",
+        roster_class: true,
+        classes: ["roster"],
+        checksum_sha256: "a".repeat(64),
+      }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a capture batch larger than the producer daily cap", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-large-batch-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: Array.from({ length: 21 }, (_, index) => ({
+          filename: `capture-${index}.png`,
+          r2_bucket: "stfc-game-state",
+          r2_key: `2026-12-06/capture-${index}.png`,
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:45:00.000Z",
+        })),
+      }), "utf8");
+
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+        }),
+        /exceeds 20 captures/,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -115,6 +215,76 @@ describe("crew R2 image input", () => {
         /does not match image\/png/,
       );
       await assert.rejects(fs.access(output), /ENOENT/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("cancels a body as soon as streamed bytes exceed the limit", async () => {
+    let cancelled = false;
+    const source = createAuthorizedR2CaptureSource({
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      accessKeyId: "test-access-key",
+      secretAccessKey: "test-secret-key",
+      bucket: "stfc-captures",
+      maxBytes: 10,
+      fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array([
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+          ]));
+          controller.enqueue(new Uint8Array([1, 2, 3]));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      }), { status: 200 }),
+    });
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-stream-limit-"));
+    try {
+      await assert.rejects(
+        source.download({
+          capture_id: "capture-001",
+          object_key: "game-state/capture-001.png",
+          bucket: "stfc-captures",
+          mime_type: "image/png",
+          created_at: "2026-12-06T20:00:00Z",
+        }, path.join(dir, "capture.png")),
+        /exceeds 10 bytes/,
+      );
+      assert.equal(cancelled, true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps the download deadline active while consuming the body", async () => {
+    let cancelled = false;
+    const source = createAuthorizedR2CaptureSource({
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      accessKeyId: "test-access-key",
+      secretAccessKey: "test-secret-key",
+      bucket: "stfc-captures",
+      timeoutMs: 25,
+      fetchImpl: async () => new Response(new ReadableStream<Uint8Array>({
+        cancel() {
+          cancelled = true;
+        },
+      }), { status: 200 }),
+    });
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-stream-timeout-"));
+    try {
+      await assert.rejects(
+        source.download({
+          capture_id: "capture-001",
+          object_key: "game-state/capture-001.png",
+          bucket: "stfc-captures",
+          mime_type: "image/png",
+          created_at: "2026-12-06T20:00:00Z",
+        }, path.join(dir, "capture.png")),
+        /timed out after 25ms/,
+      );
+      assert.equal(cancelled, true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -127,6 +127,12 @@ export function renderRosterSyncPrBody(args: {
     field: "name" | "level" | "rank" | "promotions";
     confidence: number;
   }>;
+  incompleteOfficerCards?: Array<{
+    captureRef: string;
+    officerName: string;
+    officerId: string;
+    missingFields: Array<"level" | "rank">;
+  }>;
   unmatchedNames: string[];
 }): string {
   const lines: string[] = [
@@ -173,6 +179,16 @@ export function renderRosterSyncPrBody(args: {
         `- **Review required** ${field.officerName || field.officerId || "(unknown)"}: ` +
           `\`${field.field}\` confidence ${field.confidence.toFixed(2)} ` +
           `(capture: \`${field.captureRef}\`)`,
+      );
+    }
+  }
+
+  if ((args.incompleteOfficerCards?.length ?? 0) > 0) {
+    lines.push("", "## OCR incomplete officer cards", "");
+    for (const card of args.incompleteOfficerCards ?? []) {
+      lines.push(
+        `- **Review required** ${card.officerName}: missing ` +
+          `${card.missingFields.join(", ")} in \`${card.captureRef}\``,
       );
     }
   }
@@ -235,36 +251,54 @@ export async function createAndPushRosterSyncBranch(args: {
   const cwd = args.cwd ?? process.cwd();
   const branch = createRosterSyncBranch(args.account, args.now);
 
+  await runner.run({
+    command: "git",
+    args: [
+      "fetch",
+      "--no-tags",
+      "origin",
+      "refs/heads/main:refs/remotes/origin/main",
+    ],
+    cwd,
+  });
+  const head = await runner.run({
+    command: "git",
+    args: ["rev-parse", "--verify", "HEAD"],
+    cwd,
+  });
+  const main = await runner.run({
+    command: "git",
+    args: ["rev-parse", "--verify", "refs/remotes/origin/main"],
+    cwd,
+  });
+  const headSha = head.stdout.trim();
+  const mainSha = main.stdout.trim();
+  if (!headSha || !mainSha || headSha !== mainSha) {
+    throw new RosterSyncError(
+      "Refusing to create roster-sync branch: HEAD does not match fetched origin/main.",
+    );
+  }
+
+  const stagedBefore = await runner.run({
+    command: "git",
+    args: ["diff", "--cached", "--name-only"],
+    cwd,
+  });
+  if (stagedBefore.stdout.trim() !== "") {
+    throw new RosterSyncError(
+      "Refusing to create roster-sync branch while the Git index contains staged changes.",
+    );
+  }
+
   await runner.run({ command: "git", args: ["switch", "-c", branch], cwd });
   await runner.run({ command: "git", args: ["add", "--", args.rosterPath], cwd });
 
-  let diffResult: CommandResult;
-  try {
-    diffResult = await runner.run({
-      command: "git",
-      args: ["diff", "--cached", "--quiet"],
-      cwd,
-    });
-  } catch {
-    diffResult = { stdout: "", stderr: "changes-present" };
-  }
-  if (diffResult.stderr !== "changes-present" && diffResult.stdout === "") {
-    // The exec runner usually throws on non-zero diff. This fallback is for
-    // injected runners that represent a clean diff with an empty result.
-  }
-
-  let changed: boolean;
-  try {
-    await runner.run({
-      command: "git",
-      args: ["diff", "--cached", "--quiet", "--exit-code"],
-      cwd,
-    });
-    changed = false;
-  } catch {
-    changed = true;
-  }
-  if (!changed) return { branch, changed: false };
+  const stagedAfter = await runner.run({
+    command: "git",
+    args: ["diff", "--cached", "--name-only"],
+    cwd,
+  });
+  if (stagedAfter.stdout.trim() === "") return { branch, changed: false };
 
   await runner.run({
     command: "git",

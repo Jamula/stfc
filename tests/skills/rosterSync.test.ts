@@ -1,16 +1,43 @@
 import assert from "node:assert/strict";
 import { promises as fs } from "node:fs";
-import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
 import {
   buildRosterSyncPrArgs,
+  createAndPushRosterSyncBranch,
   createRosterSyncBranch,
   createSafeRosterSyncTimestamp,
+  openRosterSyncDraftPr,
   renderRosterSyncPrBody,
+  type CommandResult,
+  type CommandRunner,
 } from "../../src/crew/rosterSync.ts";
-import { loadRoster } from "../../src/crew/roster.ts";
+import { loadRoster, saveRoster } from "../../src/crew/roster.ts";
 import { rosterSync } from "../../src/skills/rosterSync.ts";
+
+type CommandCall = Parameters<CommandRunner["run"]>[0];
+
+function recordingRunner(
+  respond: (call: CommandCall, index: number) => CommandResult = () => ({
+    stdout: "",
+    stderr: "",
+  }),
+): { runner: CommandRunner; calls: CommandCall[] } {
+  const calls: CommandCall[] = [];
+  return {
+    calls,
+    runner: {
+      async run(call) {
+        calls.push(call);
+        return respond(call, calls.length - 1);
+      },
+    },
+  };
+}
+
+async function rosterSyncTestDirectory(label: string): Promise<string> {
+  return fs.mkdtemp(path.join(process.cwd(), `.roster-sync-${label}-`));
+}
 
 function parsedUrls(text: string): URL[] {
   return text
@@ -20,6 +47,112 @@ function parsedUrls(text: string): URL[] {
 }
 
 describe("roster sync PR automation", () => {
+  it("requires an explicit bounded R2 batch contract", async () => {
+    const dir = await rosterSyncTestDirectory("r2-contract");
+    try {
+      const writer = {
+        log: () => undefined,
+        error: () => undefined,
+      };
+      const missingBatch = await rosterSync({
+        argv: ["--account", "main", "--metadata-dir", dir],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer,
+      });
+      assert.equal(missingBatch.exitCode, 2);
+      assert.deepEqual(missingBatch.result, { error: "missing-or-invalid-capture-contract" });
+
+      const invalidDate = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          dir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-02-30",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer,
+      });
+      assert.equal(invalidDate.exitCode, 2);
+      assert.deepEqual(invalidDate.result, { error: "missing-or-invalid-capture-contract" });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("processes only the selected producer batch for the account", async () => {
+    const dir = await rosterSyncTestDirectory("batch-selection");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const metadataDir = path.join(dir, "metadata");
+      await fs.mkdir(rosterDir, { recursive: true });
+      const selectedBatch = path.join(metadataDir, "2026-12-06");
+      const olderBatch = path.join(metadataDir, "2026-12-05");
+      await fs.mkdir(selectedBatch, { recursive: true });
+      await fs.mkdir(olderBatch, { recursive: true });
+      for (const [directory, key] of [
+        [selectedBatch, "2026-12-06/current.png"],
+        [olderBatch, "2026-12-05/old.png"],
+      ] as const) {
+        await fs.writeFile(path.join(directory, "manifest.json"), JSON.stringify({
+          files: [{
+            r2_bucket: "stfc-captures",
+            r2_key: key,
+            content_type: "image/png",
+            captured_at: `${path.posix.dirname(key)}T20:00:00.000Z`,
+          }],
+        }), "utf8");
+      }
+
+      const downloaded: string[] = [];
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--mode",
+          "overwrite",
+          "--dry-run",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T21:00:00Z"),
+        r2Source: {
+          async download(capture, outputPath) {
+            downloaded.push(capture.object_key);
+            await fs.writeFile(outputPath, Buffer.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            ]));
+          },
+        },
+        extractor: {
+          async extract({ bytes }) {
+            assert.ok(bytes.length > 0);
+            return {
+              text: "James T. Kirk Level 45 Rank 4 Promotions 3",
+              confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+            };
+          },
+        },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.deepEqual(downloaded, ["2026-12-06/current.png"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("creates a safe branch and timestamp", () => {
     const now = new Date("2026-12-06T20:38:36.045Z");
     assert.equal(createSafeRosterSyncTimestamp(now), "2026-12-06T20-38-36Z");
@@ -27,6 +160,127 @@ describe("roster sync PR automation", () => {
       createRosterSyncBranch("main", now),
       "roster-sync/main-2026-12-06T20-38-36Z",
     );
+  });
+
+  it("fetches main, rejects a stale HEAD, and never creates a branch", async () => {
+    const { runner, calls } = recordingRunner((call) => ({
+      stdout:
+        call.args[0] === "rev-parse"
+          ? call.args.at(-1) === "HEAD"
+            ? "head-sha\n"
+            : "main-sha\n"
+          : "",
+      stderr: "",
+    }));
+
+    await assert.rejects(
+      createAndPushRosterSyncBranch({
+        account: "main",
+        rosterPath: "data/crew/roster/main.yaml",
+        now: new Date("2026-12-06T20:38:36Z"),
+        runner,
+      }),
+      /HEAD does not match fetched origin\/main/,
+    );
+    assert.equal(calls.some((call) => call.args[0] === "switch"), false);
+    assert.deepEqual(calls[0], {
+      command: "git",
+      args: [
+        "fetch",
+        "--no-tags",
+        "origin",
+        "refs/heads/main:refs/remotes/origin/main",
+      ],
+      cwd: process.cwd(),
+    });
+  });
+
+  it("rejects a pre-staged index before staging the generated roster", async () => {
+    const { runner, calls } = recordingRunner((call) => {
+      if (call.args[0] === "rev-parse") return { stdout: "same-sha\n", stderr: "" };
+      if (call.args[0] === "diff") {
+        return { stdout: "docs/already-staged.md\n", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+
+    await assert.rejects(
+      createAndPushRosterSyncBranch({
+        account: "main",
+        rosterPath: "data/crew/roster/main.yaml",
+        now: new Date("2026-12-06T20:38:36Z"),
+        runner,
+      }),
+      /index contains staged changes/,
+    );
+    assert.equal(calls.some((call) => call.args[0] === "switch"), false);
+    assert.equal(calls.some((call) => call.args[0] === "add"), false);
+  });
+
+  it("creates and pushes a roster-only branch through a recording runner", async () => {
+    let diffCalls = 0;
+    const { runner, calls } = recordingRunner((call) => {
+      if (call.args[0] === "rev-parse") return { stdout: "same-sha\n", stderr: "" };
+      if (call.args[0] === "diff") {
+        diffCalls++;
+        return {
+          stdout: diffCalls === 1 ? "" : "data/crew/roster/main.yaml\n",
+          stderr: "",
+        };
+      }
+      return { stdout: "", stderr: "" };
+    });
+
+    const result = await createAndPushRosterSyncBranch({
+      account: "main",
+      rosterPath: "data/crew/roster/main.yaml",
+      now: new Date("2026-12-06T20:38:36Z"),
+      runner,
+      cwd: "C:\\repo",
+    });
+
+    assert.deepEqual(result, {
+      branch: "roster-sync/main-2026-12-06T20-38-36Z",
+      changed: true,
+    });
+    assert.ok(
+      calls.some((call) =>
+        call.command === "git" &&
+        call.args.join(" ") ===
+          "switch -c roster-sync/main-2026-12-06T20-38-36Z"
+      ),
+    );
+    assert.ok(
+      calls.some((call) =>
+        call.args.join(" ") === "add -- data/crew/roster/main.yaml"
+      ),
+    );
+    assert.ok(
+      calls.some((call) =>
+        call.args.join(" ") ===
+          "push --no-verify -u origin HEAD:roster-sync/main-2026-12-06T20-38-36Z"
+      ),
+    );
+    assert.ok(calls.every((call) => call.cwd === "C:\\repo"));
+  });
+
+  it("does not commit or push when the staged roster diff is clean", async () => {
+    const { runner, calls } = recordingRunner((call) => ({
+      stdout: call.args[0] === "rev-parse" ? "same-sha\n" : "",
+      stderr: "",
+    }));
+
+    const result = await createAndPushRosterSyncBranch({
+      account: "main",
+      rosterPath: "data/crew/roster/main.yaml",
+      now: new Date("2026-12-06T20:38:36Z"),
+      runner,
+    });
+
+    assert.equal(result.changed, false);
+    assert.equal(calls.some((call) => call.args[0] === "add"), true);
+    assert.equal(calls.some((call) => call.args.includes("commit")), false);
+    assert.equal(calls.some((call) => call.args[0] === "push"), false);
   });
 
   it("renders the exact draft PR title inputs and never requests ready or merge", () => {
@@ -40,6 +294,55 @@ describe("roster sync PR automation", () => {
     assert.ok(request.args.includes("--draft"));
     assert.ok(request.args.includes("main"));
     assert.doesNotMatch(request.args.join(" "), /--ready|--merge|merge-pull-request/i);
+  });
+
+  it("invokes draft PR creation and parses its URL", async () => {
+    const { runner, calls } = recordingRunner(() => ({
+      stdout: "https://github.com/Jamula/stfc/pull/499\n",
+      stderr: "",
+    }));
+
+    const result = await openRosterSyncDraftPr({
+      account: "main",
+      branch: "roster-sync/main-2026-12-06T20-38-36Z",
+      title: "Roster sync (main): 1 changes from 1 screenshots",
+      body: "Human review required.",
+      runner,
+    });
+
+    assert.equal(result.url, "https://github.com/Jamula/stfc/pull/499");
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.command, "gh");
+    assert.ok(calls[0]?.args.includes("--draft"));
+  });
+
+  it("propagates Git and gh command failures with context", async () => {
+    const gitRecording = recordingRunner(() => {
+      throw new Error("git fetch failed");
+    });
+    await assert.rejects(
+      createAndPushRosterSyncBranch({
+        account: "main",
+        rosterPath: "data/crew/roster/main.yaml",
+        now: new Date("2026-12-06T20:38:36Z"),
+        runner: gitRecording.runner,
+      }),
+      /git fetch failed/,
+    );
+
+    const ghRecording = recordingRunner(() => {
+      throw new Error("gh authentication failed");
+    });
+    await assert.rejects(
+      openRosterSyncDraftPr({
+        account: "main",
+        branch: "roster-sync/main-2026-12-06T20-38-36Z",
+        title: "Roster sync",
+        body: "Review",
+        runner: ghRecording.runner,
+      }),
+      /Could not open draft roster-sync PR: gh authentication failed/,
+    );
   });
 
   it("PR body includes diff, confidence, stable R2 refs, and no Discord CDN URL", () => {
@@ -116,7 +419,7 @@ describe("roster sync PR automation", () => {
   });
 
   it("bootstraps a missing account roster through an OCR fixture", async () => {
-    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-roster-sync-new-account-"));
+    const dir = await rosterSyncTestDirectory("new-account");
     try {
       const rosterDir = path.join(dir, "roster");
       await fs.mkdir(rosterDir, { recursive: true });
@@ -145,6 +448,64 @@ describe("roster sync PR automation", () => {
       const created = await loadRoster(path.join(rosterDir, "new-account.yaml"));
       assert.equal(created.account, "new-account");
       assert.equal(created.officers[0]?.owned, true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reports OCR warnings when the roster has no data changes", async () => {
+    const dir = await rosterSyncTestDirectory("no-change-warnings");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-05T00:00:00Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [
+          {
+            name: "James T. Kirk",
+            owned: true,
+            level: 45,
+            rank: 4,
+            promotions: 3,
+            confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.4 },
+          },
+          {
+            name: "Unknown Officer",
+            owned: true,
+            level: 10,
+            rank: 1,
+            promotions: 0,
+          },
+        ],
+      }), "utf8");
+      const logs: string[] = [];
+
+      const result = await rosterSync({
+        argv: ["--account", "main", "--screenshots", fixture],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        now: () => new Date("2026-12-06T20:38:36Z"),
+        writer: {
+          log: (...parts) => logs.push(parts.join(" ")),
+          error: (...parts) => logs.push(parts.join(" ")),
+        },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
+      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 1/);
+      assert.match(logs.join("\n"), /found no changes/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

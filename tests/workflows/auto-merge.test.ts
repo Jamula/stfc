@@ -10,7 +10,7 @@ type PullRequest = {
   auto_merge: object | null;
   user: { login: string } | null;
   base: { ref: string };
-  head: { repo: { id: number } | null; sha: string };
+  head: { ref: string; repo: { id: number } | null; sha: string };
 };
 
 const workflow = parse(readFileSync(".github/workflows/auto-merge.yml", "utf8")) as {
@@ -46,7 +46,8 @@ function pr(number: number, overrides: Partial<PullRequest> = {}): PullRequest {
   return {
     number, state: "open", draft: false, auto_merge: null,
     user: { login: "contributor" },
-    base: { ref: "main" }, head: { repo: { id: 1 }, sha: `sha-${number}` },
+    base: { ref: "main" },
+    head: { ref: `feature-${number}`, repo: { id: 1 }, sha: `sha-${number}` },
     ...overrides,
   };
 }
@@ -171,8 +172,10 @@ describe("auto-merge workflow", () => {
   it("reconciles only open, ready, same-repository default-branch PRs", async () => {
     const h = harness([
       pr(1), pr(2, { draft: true }), pr(3, { state: "closed" }),
-      pr(4, { base: { ref: "other" } }), pr(5, { head: { repo: { id: 2 }, sha: "fork" } }),
-      pr(6, { head: { repo: null, sha: "deleted" } }), pr(7, { auto_merge: {} }),
+      pr(4, { base: { ref: "other" } }),
+      pr(5, { head: { ref: "fork", repo: { id: 2 }, sha: "fork" } }),
+      pr(6, { head: { ref: "deleted", repo: null, sha: "deleted" } }),
+      pr(7, { auto_merge: {} }),
       pr(8),
     ]);
     await h.run("schedule");
@@ -186,6 +189,23 @@ describe("auto-merge workflow", () => {
     assert.deepEqual(event.commands, []);
 
     const sweep = harness([dependabotPr, pr(2)]);
+    await sweep.run("schedule");
+    assert.deepEqual(sweep.commands.map((command) => command[3]), ["2"]);
+  });
+
+  it("does not enroll roster-sync PRs on events or scheduled sweeps", async () => {
+    const rosterSyncPr = pr(1, {
+      head: {
+        ref: "roster-sync/main-2026-12-06T20-38-36Z",
+        repo: { id: 1 },
+        sha: "roster-sync",
+      },
+    });
+    const event = harness([rosterSyncPr]);
+    await event.run("pull_request_target");
+    assert.deepEqual(event.commands, []);
+
+    const sweep = harness([rosterSyncPr, pr(2)]);
     await sweep.run("schedule");
     assert.deepEqual(sweep.commands.map((command) => command[3]), ["2"]);
   });

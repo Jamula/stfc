@@ -21,6 +21,7 @@ import {
 } from "../crew/rosterSync.ts";
 import {
   createR2CaptureSourceFromEnv,
+  isValidR2CaptureBatch,
   loadR2CaptureManifest,
   R2CaptureError,
   type R2CaptureMetadata,
@@ -37,6 +38,8 @@ export interface RosterSyncOptions {
   rosterDir?: string;
   officerDatabasePath?: string;
   metadataDir?: string;
+  captureBatch?: string;
+  captureClassification?: "roster";
   screenshotsDir?: string;
   now?: () => Date;
   writer?: Writer;
@@ -154,10 +157,24 @@ export async function rosterSync(
       ?? opts.screenshotsDir;
     const metadataDir = parsed.values["metadata-dir"]?.trim()
       ?? opts.metadataDir;
+    const captureBatch = parsed.values["capture-batch"]?.trim()
+      ?? opts.captureBatch;
+    const captureClassification = parsed.values["capture-classification"]?.trim()
+      ?? opts.captureClassification;
 
     if (!screenshots && !metadataDir) {
       writer.error("roster-sync requires --screenshots <path> or --metadata-dir <path>");
       return { result: { error: "missing-screenshot-source" }, exitCode: 2 };
+    }
+    if (metadataDir && !screenshots && (
+      captureClassification !== "roster" ||
+      !captureBatch ||
+      !isValidR2CaptureBatch(captureBatch)
+    )) {
+      writer.error(
+        "R2 roster sync requires --capture-classification roster and --capture-batch YYYY-MM-DD",
+      );
+      return { result: { error: "missing-or-invalid-capture-contract" }, exitCode: 2 };
     }
 
     const rosterPath = path.join(rosterDir, `${account}.yaml`);
@@ -189,7 +206,12 @@ export async function rosterSync(
       if (screenshots) {
         screenshotPaths = await resolveScreenshots(screenshots);
       } else if (metadataDir) {
-        captures = await loadR2CaptureManifest({ metadataDir, account });
+        captures = await loadR2CaptureManifest({
+          metadataDir,
+          account,
+          classification: "roster",
+          batch: captureBatch!,
+        });
         if (captures.length === 0) {
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
           return { result: { error: "no-captures" }, exitCode: 1 };
@@ -232,6 +254,7 @@ export async function rosterSync(
       observations: extraction.observations,
       mode,
       now: now(),
+      unmatchedNames: extraction.unmatchedNames,
     });
     const diff = diffRosters(existingRoster, nextRoster);
     const spocksExport = exportSpocksClubRoster({
@@ -239,6 +262,22 @@ export async function rosterSync(
       database,
       now: now(),
     });
+
+    if (extraction.unmatchedNames.length > 0) {
+      writer.log(
+        `WARNING unmatched OCR names: ${extraction.unmatchedNames.join(", ")}`,
+      );
+    }
+    if (extraction.lowConfidenceFields.length > 0) {
+      writer.log(
+        `WARNING low-confidence OCR fields: ${extraction.lowConfidenceFields.length}`,
+      );
+    }
+    if (extraction.incompleteOfficerCards.length > 0) {
+      writer.log(
+        `WARNING incomplete OCR officer cards: ${extraction.incompleteOfficerCards.length}`,
+      );
+    }
 
     if (diff.changes.length === 0) {
       writer.log(`Roster sync '${account}' found no changes.`);
@@ -261,16 +300,6 @@ export async function rosterSync(
     writer.log(
       `${dryRun ? "Dry-run" : "Updated"} roster '${account}' with ${diff.changes.length} change(s) from ${extraction.screenshotCount} screenshot(s).`,
     );
-    if (extraction.unmatchedNames.length > 0) {
-      writer.log(
-        `WARNING unmatched OCR names: ${extraction.unmatchedNames.join(", ")}`,
-      );
-    }
-    if (extraction.lowConfidenceFields.length > 0) {
-      writer.log(
-        `WARNING low-confidence OCR fields: ${extraction.lowConfidenceFields.length}`,
-      );
-    }
 
     let pr:
       | { opened: boolean; branch: string; url?: string; title: string }
@@ -293,6 +322,7 @@ export async function rosterSync(
           screenshotCount: extraction.screenshotCount,
           captureRefs,
           lowConfidenceFields: extraction.lowConfidenceFields,
+          incompleteOfficerCards: extraction.incompleteOfficerCards,
           unmatchedNames: extraction.unmatchedNames,
         });
         pr = await openRosterSyncDraftPr({

@@ -17,7 +17,16 @@ describe("roster-sync workflow guardrails", () => {
     const source = readFileSync(file, "utf8");
     const workflow = parse(source) as {
       on: Record<string, unknown>;
-      jobs: Record<string, { steps: Array<{ uses?: string; run?: string }> }>;
+      jobs: Record<
+        string,
+        {
+          steps: Array<{
+            uses?: string;
+            run?: string;
+            env?: Record<string, string>;
+          }>;
+        }
+      >;
     };
 
     assert.deepEqual(Object.keys(workflow.on), ["workflow_dispatch"]);
@@ -30,6 +39,13 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ref:\s+main/);
     assert.match(source, /ROSTER_SYNC_ACCOUNT: \$\{\{ inputs\.account \}\}/);
     assert.match(source, /--account "\$ROSTER_SYNC_ACCOUNT"/);
+    assert.match(source, /ROSTER_SYNC_CAPTURE_BATCH: \$\{\{ inputs\.capture_batch \}\}/);
+    assert.match(source, /--capture-classification roster/);
+    assert.match(source, /--capture-batch "\$ROSTER_SYNC_CAPTURE_BATCH"/);
+    const syncStep = workflow.jobs.sync?.steps.find((step) =>
+      step.run?.includes("npm run skill:roster-sync"),
+    );
+    assert.equal(syncStep?.env?.GH_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);
     assert.equal(
       parsedUrls(source).some((url) => url.hostname === "cdn.discordapp.com"),

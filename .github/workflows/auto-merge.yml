@@ -80,6 +80,10 @@ jobs:
                 core.notice(`Skipping ineligible or already configured PR #${pull_number}.`);
                 continue;
               }
+              if (pr.head.ref.startsWith("roster-sync/")) {
+                core.notice(`Skipping roster-sync PR #${pull_number}; human review is required.`);
+                continue;
+              }
               if (!pr.user?.login) {
                 throw new Error(`Cannot determine author of PR #${pull_number}; refusing auto-merge enrollment.`);
               }

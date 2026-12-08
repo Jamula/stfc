@@ -4,6 +4,9 @@ import * as path from "node:path";
 import { z } from "zod";
 
 export const R2_CAPTURE_MAX_BYTES = 20 * 1024 * 1024;
+export const R2_CAPTURE_MAX_BATCH_FILES = 20;
+
+export type R2CaptureClassification = "roster";
 
 export const R2CaptureMetadataSchema = z
   .object({
@@ -55,77 +58,145 @@ function isRosterCapture(capture: R2CaptureMetadata, account?: string): boolean 
   return capture.roster_class === true || capture.classes?.includes("roster") === true;
 }
 
-async function readCaptureFile(filePath: string): Promise<R2CaptureMetadata | undefined> {
+const ProducerR2CaptureSchema = z
+  .object({
+    r2_key: z.string().min(1).max(1024),
+    r2_bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/),
+    content_type: z.enum(["image/png", "image/jpeg", "image/webp"]),
+    captured_at: z.string().datetime().optional(),
+    captured_at_utc: z.string().datetime().optional(),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    filename: z.string().optional(),
+    filename_stored: z.string().optional(),
+  })
+  .passthrough()
+  .refine((value) => value.captured_at !== undefined || value.captured_at_utc !== undefined);
+
+function captureIdFromObjectKey(objectKey: string): string {
+  const filename = path.posix.basename(objectKey);
+  const extension = path.posix.extname(filename);
+  const stem = extension ? filename.slice(0, -extension.length) : filename;
+  if (/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(stem)) return stem;
+  return createHash("sha256").update(objectKey).digest("hex").slice(0, 32);
+}
+
+function normalizeProducerCapture(
+  value: unknown,
+  selection: {
+    account: string;
+    classification: R2CaptureClassification;
+  },
+): R2CaptureMetadata | undefined {
+  const producer = ProducerR2CaptureSchema.safeParse(value);
+  if (!producer.success) return undefined;
+  return {
+    capture_id: captureIdFromObjectKey(producer.data.r2_key),
+    object_key: producer.data.r2_key,
+    bucket: producer.data.r2_bucket,
+    mime_type: producer.data.content_type,
+    created_at: producer.data.captured_at ?? producer.data.captured_at_utc!,
+    account: selection.account,
+    roster_class: selection.classification === "roster",
+    classes: [selection.classification],
+    ...(producer.data.sha256 ? { checksum_sha256: producer.data.sha256 } : {}),
+  };
+}
+
+export function isValidR2CaptureBatch(batch: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(batch)) return false;
+  const parsed = new Date(`${batch}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === batch;
+}
+
+async function readCaptureFile(
+  filePath: string,
+  selection: {
+    account: string;
+    classification: R2CaptureClassification;
+  },
+): Promise<R2CaptureMetadata[]> {
   let raw: string;
   try {
     raw = await fs.readFile(filePath, "utf8");
   } catch {
-    return undefined;
+    return [];
   }
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    return undefined;
+    return [];
   }
   const direct = R2CaptureMetadataSchema.safeParse(parsed);
-  if (direct.success) return direct.data;
-
-  if (parsed && typeof parsed === "object" && "captures" in parsed) {
-    return undefined;
+  if (direct.success) {
+    return isRosterCapture(direct.data, selection.account) ? [direct.data] : [];
   }
-  return undefined;
+
+  const normalizedProducer = normalizeProducerCapture(parsed, selection);
+  if (normalizedProducer) return [normalizedProducer];
+
+  if (!parsed || typeof parsed !== "object") return [];
+  const entries =
+    "files" in parsed && Array.isArray(parsed.files)
+      ? parsed.files
+      : "captures" in parsed && Array.isArray(parsed.captures)
+        ? parsed.captures
+        : undefined;
+  if (!entries) return [];
+  const normalized: R2CaptureMetadata[] = [];
+  for (const entry of entries) {
+    const capture = R2CaptureMetadataSchema.safeParse(entry);
+    if (capture.success) {
+      if (isRosterCapture(capture.data, selection.account)) normalized.push(capture.data);
+      continue;
+    }
+    const producerCapture = normalizeProducerCapture(entry, selection);
+    if (producerCapture) normalized.push(producerCapture);
+  }
+  return normalized;
 }
 
 export async function loadR2CaptureManifest(args: {
   metadataDir: string;
-  account?: string;
+  account: string;
+  classification: R2CaptureClassification;
+  batch: string;
 }): Promise<R2CaptureMetadata[]> {
-  const captures: R2CaptureMetadata[] = [];
-  async function visit(directory: string): Promise<void> {
-    let entries;
-    try {
-      entries = await fs.readdir(directory, { withFileTypes: true });
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw new R2CaptureError(
-        `Could not read capture metadata directory '${directory}': ${(err as Error).message}`,
-      );
-    }
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const entryPath = path.join(directory, entry.name);
-      if (entry.isDirectory()) {
-        await visit(entryPath);
-      } else if (entry.isFile() && entry.name.toLowerCase().endsWith(".json")) {
-        const capture = await readCaptureFile(entryPath);
-        if (capture && isRosterCapture(capture, args.account)) captures.push(capture);
-
-        let raw: string;
-        try {
-          raw = await fs.readFile(entryPath, "utf8");
-        } catch {
-          continue;
-        }
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(raw);
-        } catch {
-          continue;
-        }
-        if (!parsed || typeof parsed !== "object" || !("captures" in parsed)) continue;
-        const capturesValue = (parsed as { captures?: unknown }).captures;
-        if (!Array.isArray(capturesValue)) continue;
-        for (const item of capturesValue) {
-          const result = R2CaptureMetadataSchema.safeParse(item);
-          if (result.success && isRosterCapture(result.data, args.account)) {
-            captures.push(result.data);
-          }
-        }
-      }
-    }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(args.account)) {
+    throw new R2CaptureError(
+      `R2 capture account '${args.account}' is not a 1..64-character portable name.`,
+    );
+  }
+  if (args.classification !== "roster") {
+    throw new R2CaptureError(
+      `Unsupported R2 capture classification '${String(args.classification)}'.`,
+    );
+  }
+  if (!isValidR2CaptureBatch(args.batch)) {
+    throw new R2CaptureError(
+      `R2 capture batch '${args.batch}' must be a calendar date in YYYY-MM-DD format.`,
+    );
   }
 
-  await visit(args.metadataDir);
+  const captures: R2CaptureMetadata[] = [];
+  const batchDirectory = path.join(args.metadataDir, args.batch);
+  let entries;
+  try {
+    entries = await fs.readdir(batchDirectory, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw new R2CaptureError(
+      `Could not read capture metadata batch '${batchDirectory}': ${(err as Error).message}`,
+    );
+  }
+  for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+    if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
+    captures.push(...await readCaptureFile(path.join(batchDirectory, entry.name), {
+      account: args.account,
+      classification: args.classification,
+    }));
+  }
+
   const unique = new Map<string, R2CaptureMetadata>();
   for (const capture of captures) {
     if (!validateR2ObjectKey(capture.object_key)) {
@@ -139,6 +210,11 @@ export async function loadR2CaptureManifest(args: {
       );
     }
     unique.set(capture.capture_id, capture);
+  }
+  if (unique.size > R2_CAPTURE_MAX_BATCH_FILES) {
+    throw new R2CaptureError(
+      `R2 capture batch '${args.batch}' exceeds ${R2_CAPTURE_MAX_BATCH_FILES} captures.`,
+    );
   }
   return [...unique.values()].sort((a, b) =>
     a.created_at.localeCompare(b.created_at) ||
@@ -261,9 +337,19 @@ export function createAuthorizedR2CaptureSource(args: {
       const url = new URL(canonicalPath, endpoint);
       const abort = new AbortController();
       const timer = setTimeout(() => abort.abort(), timeoutMs);
-      let response: Response;
+      const deadline = new Promise<never>((_, reject) => {
+        abort.signal.addEventListener("abort", () => {
+          reject(new R2CaptureAccessError(
+            `R2 download timed out after ${timeoutMs}ms for capture '${capture.capture_id}'.`,
+          ));
+        }, { once: true });
+      });
+      const beforeDeadline = <T>(operation: Promise<T>): Promise<T> =>
+        Promise.race([operation, deadline]);
+      let response: Response | undefined;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       try {
-        response = await fetchImpl(url, {
+        response = await beforeDeadline(fetchImpl(url, {
           method: "GET",
           headers: {
             Host: host,
@@ -272,47 +358,79 @@ export function createAuthorizedR2CaptureSource(args: {
             Authorization: authorization,
           },
           signal: abort.signal,
-        });
+        }));
+
+        if (!response.ok) {
+          await response.body?.cancel("R2 returned a non-success response");
+          throw new R2CaptureAccessError(
+            `R2 returned HTTP ${response.status} for capture '${capture.capture_id}'.`,
+          );
+        }
+        const length = response.headers.get("content-length");
+        if (length && Number(length) > maxBytes) {
+          await response.body?.cancel("R2 capture exceeded the size limit");
+          throw new R2CaptureAccessError(
+            `R2 capture '${capture.capture_id}' exceeds ${maxBytes} bytes.`,
+          );
+        }
+        if (!response.body) {
+          throw new R2CaptureAccessError(
+            `R2 returned no body for capture '${capture.capture_id}'.`,
+          );
+        }
+
+        reader = response.body.getReader();
+        const chunks: Buffer[] = [];
+        let totalBytes = 0;
+        while (true) {
+          const { done, value } = await beforeDeadline(reader.read());
+          if (done) break;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel("R2 capture exceeded the size limit");
+            throw new R2CaptureAccessError(
+              `R2 capture '${capture.capture_id}' exceeds ${maxBytes} bytes.`,
+            );
+          }
+          chunks.push(Buffer.from(value));
+        }
+        const bytes = Buffer.concat(chunks, totalBytes);
+        if (!hasExpectedImageSignature(capture.mime_type, bytes)) {
+          throw new R2CaptureAccessError(
+            `R2 capture '${capture.capture_id}' does not match ${capture.mime_type}.`,
+          );
+        }
+        if (capture.checksum_sha256) {
+          const actual = sha256Hex(bytes);
+          if (actual !== capture.checksum_sha256) {
+            throw new R2CaptureAccessError(
+              `SHA-256 mismatch for R2 capture '${capture.capture_id}'.`,
+            );
+          }
+        }
+        await fs.mkdir(path.dirname(outputPath), { recursive: true });
+        await fs.writeFile(outputPath, bytes, { flag: "wx", mode: 0o600 });
       } catch (err) {
+        if (reader) {
+          try {
+            await reader.cancel("R2 download rejected");
+          } catch {
+            // Preserve the original download failure.
+          }
+        } else if (response?.body && !response.body.locked) {
+          try {
+            await response.body.cancel("R2 download rejected");
+          } catch {
+            // Preserve the original download failure.
+          }
+        }
+        if (err instanceof R2CaptureAccessError) throw err;
         throw new R2CaptureAccessError(
           `R2 download failed for capture '${capture.capture_id}': ${(err as Error).message}`,
         );
       } finally {
         clearTimeout(timer);
       }
-
-      if (!response.ok) {
-        throw new R2CaptureAccessError(
-          `R2 returned HTTP ${response.status} for capture '${capture.capture_id}'.`,
-        );
-      }
-      const length = response.headers.get("content-length");
-      if (length && Number(length) > maxBytes) {
-        throw new R2CaptureAccessError(
-          `R2 capture '${capture.capture_id}' exceeds ${maxBytes} bytes.`,
-        );
-      }
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (bytes.length > maxBytes) {
-        throw new R2CaptureAccessError(
-          `R2 capture '${capture.capture_id}' exceeds ${maxBytes} bytes.`,
-        );
-      }
-      if (!hasExpectedImageSignature(capture.mime_type, bytes)) {
-        throw new R2CaptureAccessError(
-          `R2 capture '${capture.capture_id}' does not match ${capture.mime_type}.`,
-        );
-      }
-      if (capture.checksum_sha256) {
-        const actual = sha256Hex(bytes);
-        if (actual !== capture.checksum_sha256) {
-          throw new R2CaptureAccessError(
-            `SHA-256 mismatch for R2 capture '${capture.capture_id}'.`,
-          );
-        }
-      }
-      await fs.mkdir(path.dirname(outputPath), { recursive: true });
-      await fs.writeFile(outputPath, bytes, { flag: "wx", mode: 0o600 });
     },
   };
 }

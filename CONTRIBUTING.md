@@ -197,11 +197,11 @@ root package and `worker/`, plus `typecheck` for `pwa-browser/` and
 the pull request. The pre-commit hook runs the root test suite.
 
 Ready PRs from branches in this repository targeting the default branch are
-automatically enrolled in squash auto-merge, except Dependabot PRs. The workflow
-also reconciles open PRs every 15 minutes, including those created by GitHub
-Actions, and will re-enable auto-merge if it is manually disabled. Drafts and fork
-PRs are excluded. Use a draft to keep an eligible same-repository PR from being
-enrolled.
+automatically enrolled in squash auto-merge, except Dependabot and `roster-sync/`
+PRs. The workflow also reconciles open PRs every 15 minutes, including those
+created by GitHub Actions, and will re-enable auto-merge if it is manually
+disabled. Drafts and fork PRs are excluded. Use a draft to keep an otherwise
+eligible same-repository PR from being enrolled.
 
 The default-branch ruleset must strictly require the GitHub Actions checks
 `npm test (required)` and `verify` (Protected paths). GitHub also enforces any
