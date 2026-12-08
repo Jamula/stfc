@@ -1632,6 +1632,32 @@ describe("scripts/discord-handler.ts", () => {
     assert.match(discordPatch, /R2 cleanup failed: status 403 delete denied/);
   });
 
+  it("R2 conditional PUT signs If-None-Match and rejects an existing object", async () => {
+    let capturedHeaders: Record<string, string> | undefined;
+    await assert.rejects(
+      mod.uploadR2Object({
+        config: {
+          accountId: "account123",
+          accessKeyId: "r2-access-key",
+          secretAccessKey: "r2-secret-key",
+          bucket: "stfc-game-state",
+        },
+        key: "2026-06-02/state.png",
+        buffer: Buffer.from("abcde"),
+        contentType: "image/png",
+        ifNoneMatch: "*",
+        now: new Date("2026-06-02T06:48:00Z"),
+        fetchImpl: async (_url, init) => {
+          capturedHeaders = init.headers;
+          return { ok: false, status: 412, text: async () => "Precondition Failed" };
+        },
+      }),
+      /rejected existing object/,
+    );
+    assert.equal(capturedHeaders?.["If-None-Match"], "*");
+    assert.match(capturedHeaders?.Authorization ?? "", /SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date/);
+  });
+
   it("game-state R2 uploads time out and abort their network request", async () => {
     await assert.rejects(
       mod.uploadR2Object({

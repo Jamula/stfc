@@ -808,7 +808,7 @@ async function signedR2Request({
   fetchImpl = fetch as unknown as SignedR2FetchImpl,
   now = new Date(),
   timeoutMs = R2_REQUEST_TIMEOUT_MS,
-}: SignedR2RequestOptions & { method: "PUT" | "DELETE" | "GET" }): Promise<{
+}: SignedR2RequestOptions & { method: "PUT" | "GET" | "DELETE" }): Promise<{
   bucket: string;
   key: string;
   sha256: string;
@@ -924,6 +924,18 @@ async function signedR2Request({
       throw new R2ExistingObjectError(
         `R2 upload rejected existing object at ${config.bucket}/${key}`,
       );
+    }
+    if (method === "GET") {
+      if (!response.ok) {
+        throw new Error(`R2 object read failed: status ${String(response.status)}`);
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      return {
+        bucket: config.bucket,
+        key,
+        sha256: sha256Hex(bytes),
+        size: bytes.length,
+      };
     }
     if (response.status === 404 && method === "DELETE") {
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };

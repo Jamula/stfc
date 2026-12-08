@@ -8,6 +8,7 @@ import {
   open,
   readFile,
   readdir,
+  realpath,
   rename,
   rm,
   writeFile,
@@ -18,6 +19,7 @@ import { pathToFileURL } from "node:url";
 import {
   deleteR2Object,
   uploadR2Object,
+  getR2Object,
   type R2Config,
   type SignedR2FetchImpl,
 } from "./discord-handler.ts";
@@ -114,6 +116,14 @@ interface UploadImpl {
 }
 
 interface DeleteImpl {
+  (options: {
+    config: R2Config;
+    key: string;
+    fetchImpl?: SignedR2FetchImpl;
+  }): Promise<{ bucket: string; key: string; sha256: string; size: number }>;
+}
+
+interface RemoteVerifyImpl {
   (options: {
     config: R2Config;
     key: string;
@@ -244,6 +254,9 @@ export async function buildHistoricalMigrationPlan({
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) {
+        throw new Error(`historical migration inventory contains a symlink: ${normalizeRelativePath(path.relative(resolvedSource, absolute))}`);
+      }
       if (entry.isDirectory()) {
         await walk(absolute);
         continue;
@@ -588,7 +601,8 @@ export async function writeHistoricalMigrationManifests({
         sha256: file.sha256,
         size_bytes: file.size_bytes,
         content_type:
-          typeof existingLineage?.["content_type"] === "string"
+          typeof existingLineage?.["content_type"] === "string" &&
+          existingLineage["content_type"].trim()
             ? existingLineage["content_type"]
             : file.content_type,
         r2_bucket: file.r2_bucket,
@@ -963,12 +977,18 @@ export async function applyHistoricalMigrationRepository({
   plan,
   authorization,
   execution,
+  remoteConfig,
+  fetchImpl,
+  remoteVerifyImpl = getR2Object,
   onExecutionUpdate,
 }: {
   sourceDir: string;
   plan: HistoricalMigrationPlan;
   authorization: MigrationMutationAuthorization;
   execution: HistoricalMigrationExecution;
+  remoteConfig: R2Config;
+  fetchImpl?: SignedR2FetchImpl;
+  remoteVerifyImpl?: RemoteVerifyImpl;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ backupDir: string }> {
   return withMigrationLifecycleLock(`execution:${execution.execution_sha256}`, async () => {
@@ -1061,6 +1081,26 @@ export async function applyHistoricalMigrationRepository({
       const backupBuffer = await readFile(backupPath);
       if (backupBuffer.length !== file.size_bytes || sha256Hex(backupBuffer) !== file.sha256) {
         throw new Error(`historical blob backup verification failed: ${file.relative_path}`);
+      }
+    }
+    if (remoteConfig.accountId !== execution.account_id) {
+      throw new Error(
+        `R2 account mismatch for migration apply: execution=${execution.account_id}, requested=${remoteConfig.accountId}`,
+      );
+    }
+    for (const file of plan.files) {
+      const remote = await remoteVerifyImpl({
+        config: remoteConfig,
+        key: file.r2_key,
+        fetchImpl,
+      });
+      if (
+        remote.bucket !== remoteConfig.bucket ||
+        remote.key !== file.r2_key ||
+        remote.sha256 !== file.sha256 ||
+        remote.size !== file.size_bytes
+      ) {
+        throw new Error(`historical remote object changed before repository apply: ${file.r2_key}`);
       }
     }
     execution.repository_applied = true;
@@ -1342,9 +1382,6 @@ export async function runHistoricalMigrationCli({
     }
     const resolvedSourceDir = path.resolve(args.sourceDir);
     const resolvedOutDir = path.resolve(args.outDir);
-    if (pathsOverlap(resolvedSourceDir, resolvedOutDir)) {
-      throw new Error("--out-dir must not overlap the historical migration source directory");
-    }
     try {
       const outInfo = await lstat(resolvedOutDir);
       if (!outInfo.isDirectory() || outInfo.isSymbolicLink()) {
@@ -1357,7 +1394,12 @@ export async function runHistoricalMigrationCli({
         throw error;
       }
     }
-    const executionPath = path.join(resolvedOutDir, "historical-migration-execution.json");
+    const realSourceDir = await realpath(resolvedSourceDir);
+    const realOutDir = await realpath(resolvedOutDir);
+    if (pathsOverlap(realSourceDir, realOutDir)) {
+      throw new Error("--out-dir must not overlap the historical migration source directory");
+    }
+    const executionPath = path.join(realOutDir, "historical-migration-execution.json");
     try {
       await lstat(executionPath);
       throw new Error(`execution file already exists: ${executionPath}`);
@@ -1431,11 +1473,23 @@ export async function runHistoricalMigrationCli({
       if (JSON.stringify(lockedExecution.plan.files) !== JSON.stringify(plan.files)) {
         throw new Error("execution file inventory differs from the current source");
       }
+      const accountId = env["CLOUDFLARE_ACCOUNT_ID"];
+      const accessKeyId = env["CLOUDFLARE_R2_ACCESS_KEY_ID"];
+      const secretAccessKey = env["CLOUDFLARE_R2_SECRET_ACCESS_KEY"];
+      if (!accountId || !accessKeyId || !secretAccessKey) {
+        throw new Error("R2 verification requires Cloudflare account ID and R2 access credentials");
+      }
       return applyHistoricalMigrationRepository({
         sourceDir: args.sourceDir,
         plan: lockedExecution.plan,
         authorization,
         execution: lockedExecution,
+        remoteConfig: {
+          accountId,
+          accessKeyId,
+          secretAccessKey,
+          bucket: lockedExecution.plan.bucket,
+        },
         onExecutionUpdate: async (updatedExecution) => {
           await writeJsonAtomic(executionPath, updatedExecution);
         },

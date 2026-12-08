@@ -320,6 +320,18 @@ describe("historical game-state migration", () => {
         plan,
         authorization,
         execution,
+        remoteConfig: {
+          accountId: "account",
+          accessKeyId: "access",
+          secretAccessKey: "secret",
+          bucket: "stfc-game-state",
+        },
+        remoteVerifyImpl: async ({ key }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: plan.files[0]?.sha256 ?? "",
+          size: plan.files[0]?.size_bytes ?? 0,
+        }),
       });
       await verifyHistoricalMigrationInvariants({
         sourceDir: fixture.sourceDir,
