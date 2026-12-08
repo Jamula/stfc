@@ -271,6 +271,7 @@ export async function buildHistoricalMigrationPlan({
       if (
         path.posix.basename(relativePath) === "manifest.json" ||
         path.posix.basename(relativePath) === "_index.json" ||
+        path.posix.basename(relativePath) === "_verification-reservations.json" ||
         path.posix.basename(relativePath) === ".gitkeep" ||
         relativePath.includes("/.git/")
       ) {
@@ -520,6 +521,17 @@ export async function writeHistoricalMigrationManifests({
     for (const file of dayFiles) {
       const existingIndex = mergedFiles.findIndex((entry) => entry["r2_key"] === file.r2_key);
       const existing = existingIndex >= 0 ? mergedFiles[existingIndex] : undefined;
+      const day = file.relative_path.split("/")[0];
+      const existingCapturedAt =
+        existing && typeof existing["captured_at_utc"] === "string"
+          ? existing["captured_at_utc"]
+          : existing && typeof existing["captured_at"] === "string"
+            ? existing["captured_at"]
+            : undefined;
+      const capturedAt =
+        existingCapturedAt && existingCapturedAt.trim()
+          ? existingCapturedAt
+          : `${day ?? "1970-01-01"}T00:00:00Z`;
       const entry: Record<string, unknown> = {
         filename:
           existing && typeof existing["filename"] === "string"
@@ -530,6 +542,8 @@ export async function writeHistoricalMigrationManifests({
         sha256: file.sha256,
         size_bytes: file.size_bytes,
         content_type: file.content_type,
+        captured_at: capturedAt,
+        captured_at_utc: capturedAt,
         access: file.access,
         retention: file.retention,
         migration_source: "historical-automation-state-git",
