@@ -17,6 +17,7 @@ describe("redactString", () => {
     const out = redactString(`Authorization: Bearer ${LONG_JWT}`);
     assert.match(out, /\[REDACTED\]/);
     assert.doesNotMatch(out, /Bearer .{3,}/);
+    assert.equal(out, "Authorization: [REDACTED]");
   });
 
   it("redacts a JSON-style authorization field value", () => {

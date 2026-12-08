@@ -1,11 +1,8 @@
 // Redaction helpers. The fetch client and orchestrator funnel any string
 // destined for stdout/stderr/summary through these so a runaway log line
-// can never leak a Bearer token.
+// can never leak a Bearer, Basic, or Bot credential.
 
 const JWT_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-// Matches both HTTP-style `Authorization: Bearer/Basic/Bot <tok>` and JSON-style
-// `"authorization":"Bearer/Basic/Bot <tok>"`. The optional quotes between the
-// field name and `:` let us catch the JSON form.
 const AUTH_HEADER_RE =
   /(authorization\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Bot)\s+)?(?!["']?\[REDACTED\])[^"',\s}]+/gi;
 const CREDENTIAL_KEY_PATTERN =
@@ -73,4 +70,3 @@ export function redactForLog(value: unknown): string {
   }
   return redactString(raw);
 }
-
