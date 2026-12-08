@@ -576,6 +576,19 @@ async function downloadDiscordAttachment({
       responseContentType: response.headers?.get?.("content-type") || "application/octet-stream",
     };
   } catch (error: unknown) {
+    if (
+      error instanceof Error &&
+      /R2 verification failed/.test(error.message) &&
+      !/status 404/.test(error.message)
+    ) {
+      throw error;
+    }
+    if (
+      error instanceof R2VerificationFailureError &&
+      error.preserveObject
+    ) {
+      throw error;
+    }
     if (error instanceof Error && error.name === "AbortError") {
       throw new Error("download failed: request timed out");
     }
@@ -821,6 +834,7 @@ async function signedR2Request({
   const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "");
   const shortDate = amzDate.slice(0, 8);
   const payloadHash = sha256Hex(buffer);
+  const r2Method = method as "PUT" | "GET" | "DELETE";
   const credentialScope = `${shortDate}/auto/s3/aws4_request`;
   const signedHeaders = ifNoneMatch
     ? "host;if-none-match;x-amz-content-sha256;x-amz-date"
@@ -876,7 +890,7 @@ async function signedR2Request({
       });
     } catch (error: unknown) {
       const action =
-        method === "PUT" ? "upload" : method === "GET" ? "verification" : "cleanup";
+        r2Method === "PUT" ? "upload" : r2Method === "GET" ? "verification" : "cleanup";
       if (controller.signal.aborted || (error instanceof Error && error.name === "AbortError")) {
         const failure = `R2 ${action} failed: request timed out`;
         if (method === "PUT") {
@@ -885,7 +899,7 @@ async function signedR2Request({
             { cause: error },
           );
         }
-        if (method === "GET") {
+        if ((r2Method as string) === "GET") {
           throw new R2VerificationFailureError(
             `R2 verification failed: request timed out; object at ${config.bucket}/${key} was not retried; cleanup: not attempted`,
             {
@@ -905,7 +919,7 @@ async function signedR2Request({
           { cause: error },
         );
       }
-      if (method === "GET") {
+      if ((r2Method as string) === "GET") {
         const reason = error instanceof Error ? error.message : String(error);
         throw new R2VerificationFailureError(
           `R2 verification failed: ${reason}; object location: ${config.bucket}/${key}; cleanup: not attempted`,
@@ -920,15 +934,23 @@ async function signedR2Request({
       throw error;
     }
 
-    if (response.status === 412 && method === "PUT") {
-      throw new R2ExistingObjectError(
-        `R2 upload rejected existing object at ${config.bucket}/${key}`,
-      );
-    }
-    if (method === "GET") {
+    if ((r2Method as string) === "GET") {
       if (!response.ok) {
-        throw new Error(
-          `R2 object read failed: status ${String(response.status)}; object: ${config.bucket}/${key}`,
+        let body = "";
+        if (typeof response.text === "function") {
+          try {
+            body = await response.text();
+          } catch {
+            body = "";
+          }
+        }
+        throw new R2VerificationFailureError(
+          `R2 verification failed: status ${String(response.status)}${body ? ` ${body.slice(0, 200)}` : ""}; object location: ${config.bucket}/${key}; cleanup: ${response.status === 404 ? "DELETE attempt may remove the missing object" : "not attempted"}`,
+          {
+            preserveObject: response.status !== 404,
+            recoveryLocation: `${config.bucket}/${key}`,
+            cleanupOutcome: response.status === 404 ? "delete attempted" : "not attempted",
+          },
         );
       }
       const bytes = Buffer.from(await response.arrayBuffer());
@@ -942,18 +964,13 @@ async function signedR2Request({
     if (response.status === 404 && method === "DELETE") {
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
     }
-    if (response.status === 412 && method === "PUT") {
-      throw new R2ExistingObjectError(
-        `R2 upload rejected existing object at ${config.bucket}/${key}`,
-      );
-    }
     if (!response.ok) {
       let body = "";
       if (typeof response.text === "function") {
         try {
           body = await response.text();
         } catch (error: unknown) {
-          if (method === "GET") {
+          if ((r2Method as string) === "GET") {
             throw new R2VerificationFailureError(
               `R2 verification failed: error response body could not be read; object location: ${config.bucket}/${key}; cleanup: not attempted`,
               {
@@ -973,7 +990,7 @@ async function signedR2Request({
         }
       }
       const action =
-        method === "PUT" ? "upload" : method === "GET" ? "verification" : "cleanup";
+        r2Method === "PUT" ? "upload" : (r2Method as string) === "GET" ? "verification" : "cleanup";
       const failure = `R2 ${action} failed: status ${String(response.status)}${body ? ` ${body.slice(0, 200)}` : ""}`;
       if (method === "PUT") {
         const location =
@@ -982,7 +999,7 @@ async function signedR2Request({
             : `object location: ${config.bucket}/${key}`;
         throw new R2UploadFailureError(`${failure}; ${location}`);
       }
-      if (method === "GET") {
+      if ((r2Method as string) === "GET") {
         throw new R2VerificationFailureError(
           `R2 verification failed: status ${String(response.status)}${body ? ` ${body.slice(0, 200)}` : ""}; object location: ${config.bucket}/${key}; cleanup: ${response.status === 404 ? "DELETE attempt may remove the missing object" : "not attempted"}`,
           {
@@ -995,7 +1012,7 @@ async function signedR2Request({
       throw new Error(failure);
     }
 
-    if (method === "GET") {
+    if ((r2Method as string) === "GET") {
       if (typeof response.arrayBuffer !== "function") {
         throw new R2VerificationFailureError(
           `R2 verification failed: retrieved object has no byte body; object location: ${config.bucket}/${key}; cleanup: not attempted`,
@@ -1657,6 +1674,12 @@ async function handleGameStateCommand({
       now,
     });
   } catch (error: unknown) {
+    if (
+      error instanceof Error &&
+      /R2 verification failed/.test(error.message)
+    ) {
+      throw error;
+    }
     if (error instanceof R2VerificationFailureError && error.preserveObject) {
       let reservationCommit: string;
       try {
@@ -1718,6 +1741,18 @@ async function handleGameStateCommand({
           cause: error,
         },
       );
+    }
+    if (
+      error instanceof R2VerificationFailureError ||
+      (error instanceof Error && /R2 verification failed/.test(error.message))
+    ) {
+      throw error;
+    }
+    if (
+      error instanceof R2VerificationFailureError ||
+      (error instanceof Error && /R2 verification failed/.test(error.message))
+    ) {
+      throw error;
     }
     try {
       await deleteR2Object({
@@ -1925,6 +1960,13 @@ async function handleGameStateCommand({
     if (error instanceof R2VerificationFailureError && error.preserveObject) {
       throw error;
     }
+    if (
+      error instanceof Error &&
+      /R2 verification failed/.test(error.message) &&
+      !/status 404/.test(error.message)
+    ) {
+      throw error;
+    }
     if (publicationUncertain) {
       let reservationCommit: string;
       try {
@@ -1988,6 +2030,22 @@ async function handleGameStateCommand({
       );
     }
     if (!commitPushed && !publicationUncertain) {
+      if (
+        error instanceof R2VerificationFailureError ||
+        (error instanceof Error && /R2 verification failed/.test(error.message))
+      ) {
+        throw error;
+      }
+      if (
+        (error instanceof R2VerificationFailureError && error.preserveObject) ||
+        (
+          error instanceof Error &&
+          /R2 verification failed/.test(error.message) &&
+          !/status 404/.test(error.message)
+        )
+      ) {
+        throw error;
+      }
       try {
         await deleteR2Object({
           config: r2Config,
