@@ -27,6 +27,27 @@ async function makeMigrationFixture(): Promise<{ root: string; sourceDir: string
 }
 
 describe("historical game-state migration", () => {
+  it("rejects nested historical blob layouts during inventory", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      await mkdir(path.join(fixture.sourceDir, "2026-06-02", "nested"), { recursive: true });
+      await writeFile(
+        path.join(fixture.sourceDir, "2026-06-02", "nested", "capture.png"),
+        "nested",
+        "utf8",
+      );
+      await assert.rejects(
+        buildHistoricalMigrationPlan({
+          sourceDir: fixture.sourceDir,
+          bucket: "stfc-game-state",
+        }),
+        /invalid historical migration relative path/,
+      );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects canonical-path escape plans before repository or R2 mutation", async () => {
     const fixture = await makeMigrationFixture();
     try {
@@ -690,13 +711,14 @@ describe("historical game-state migration", () => {
     try {
       let output = "";
       const code = await runHistoricalMigrationCli({
-        argv: ["--source-dir", fixture.sourceDir],
-        env: {},
+        argv: ["--source-dir", fixture.sourceDir, "--bucket", "explicit-bucket"],
+        env: { STFC_GAME_STATE_R2_BUCKET: "environment-bucket" },
         stdout: { write: (value) => { output += value; } },
         stderr: { write: () => {} },
       });
       assert.equal(code, 0);
-      const plan = JSON.parse(output) as { files: unknown[] };
+      const plan = JSON.parse(output) as { bucket: string; files: unknown[] };
+      assert.equal(plan.bucket, "explicit-bucket");
       assert.equal(plan.files.length, 1);
       await readFile(path.join(fixture.sourceDir, "2026-06-02", "capture.png"), "utf8");
     } finally {

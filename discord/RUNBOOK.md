@@ -535,7 +535,13 @@ It inventories only `YYYY-MM-DD/<filename>` blobs, verifies SHA-256 and size,
 preserves existing manifest and index fields, and writes a backup before staged
 blob removal.
 
-- Plan only (default): `npm run migrate:historical-game-state -- --source-dir data/discord/game-state --bucket stfc-game-state`
+- - Prepare the live historical data from the `automation-state` branch in a
+ separate worktree, for example:
+ `git worktree add ../stfc-automation-state automation-state`
+ Invoke this script from the source checkout, but pass the automation-state
+ worktree's game-state directory:
+ `--source-dir ../stfc-automation-state/data/discord/game-state`
+- Plan only (default): `npm run migrate:historical-game-state -- --source-dir ../stfc-automation-state/data/discord/game-state --bucket stfc-game-state`
 - No live R2 or repository mutation occurs in plan mode.
 - Mutation is threshold-gated: activation is the 100 MiB storage monitor
   (`STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1`) or an explicit owner
@@ -543,7 +549,7 @@ blob removal.
   monitor trigger in the staged invocation.
 - Upload mode requires both `--owner-authorized` and
   `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`, plus Cloudflare R2 credentials:
-  `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir data/discord/game-state --out-dir <private-output-dir>`
+  `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --out-dir <private-output-dir>`
 - Upload writes `historical-migration-execution.json` outside the repository.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
@@ -551,11 +557,13 @@ blob removal.
   authorization. It writes manifests, lineage JSON, and `_index.json`, removes
   listed blobs only after metadata and invariants pass, and prints a backup
   directory:
-  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
+  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
-- Repository rollback is forward-only: inspect and `git revert` the migration
-  commit. The apply stage also leaves a local backup outside the repository.
+- R2 rollback is rejected after repository application. Restore the repository
+  migration and published manifests before retrying R2 rollback. Repository
+  rollback is forward-only: inspect and `git revert` the migration commit.
+  The apply stage also leaves a local backup outside the repository.
 
 Do not run upload or apply mode for an owner decision that has not been
 explicitly authorized. There is no workflow trigger and no automatic migration

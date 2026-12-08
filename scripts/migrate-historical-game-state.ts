@@ -13,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import path from "node:path";
+import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
   deleteR2Object,
@@ -47,6 +48,7 @@ export interface HistoricalMigrationPlan {
 export interface HistoricalMigrationExecution {
   version: 1;
   account_id: string;
+  threshold_exceeded: boolean;
   rolled_back: boolean;
   repository_applied: boolean;
   attempted_r2_keys: string[];
@@ -81,6 +83,11 @@ export function authorizeHistoricalMigrationMutation({
   if (!ownerAuthorized || env[MIGRATION_OWNER_AUTH_ENV] !== "1") {
     throw new Error(
       "historical migration mutation requires --owner-authorized and STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1",
+    );
+  }
+  if (thresholdExceeded && env[MIGRATION_THRESHOLD_ENV] !== "1") {
+    throw new Error(
+      "historical migration threshold trigger requires STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1",
     );
   }
   return { [MIGRATION_MUTATION_AUTH]: true };
@@ -221,8 +228,16 @@ export async function buildHistoricalMigrationPlan({
 
   const resolvedSource = path.resolve(sourceDir);
   const files: HistoricalMigrationFile[] = [];
+  const sourceInfo = await lstat(resolvedSource);
+  if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink()) {
+    throw new Error(`historical migration source is not a real directory: ${resolvedSource}`);
+  }
 
   async function walk(directory: string): Promise<void> {
+    const directoryInfo = await lstat(directory);
+    if (!directoryInfo.isDirectory() || directoryInfo.isSymbolicLink()) {
+      throw new Error(`historical migration directory is not real: ${directory}`);
+    }
     const entries = await readdir(directory, { withFileTypes: true });
     for (const entry of entries) {
       const absolute = path.join(directory, entry.name);
@@ -243,6 +258,7 @@ export async function buildHistoricalMigrationPlan({
       ) {
         continue;
       }
+      assertCanonicalMigrationPath(relativePath);
 
       const parts = relativePath.split("/");
       const day = parts[0];
@@ -275,7 +291,9 @@ export async function buildHistoricalMigrationPlan({
   }
 
   await walk(resolvedSource);
-  files.sort((a, b) => a.relative_path.localeCompare(b.relative_path));
+  files.sort((a, b) => (
+    a.relative_path < b.relative_path ? -1 : a.relative_path > b.relative_path ? 1 : 0
+  ));
 
   const seenKeys = new Set<string>();
   for (const file of files) {
@@ -338,6 +356,25 @@ function resolveContainedMigrationPath(sourceDir: string, relativePath: string):
     throw new Error(`historical migration path escapes source: ${relativePath}`);
   }
   return absolute;
+}
+
+async function verifyRealMigrationDirectoryChain(
+  sourceDir: string,
+  relativePath: string,
+): Promise<void> {
+  assertCanonicalMigrationPath(relativePath);
+  const resolvedSource = path.resolve(sourceDir);
+  const sourceInfo = await lstat(resolvedSource);
+  if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink()) {
+    throw new Error(`historical migration source is not a real directory: ${resolvedSource}`);
+  }
+  const day = relativePath.split("/")[0];
+  if (!day) throw new Error(`migration file has no day folder: ${relativePath}`);
+  const dayDir = path.join(resolvedSource, day);
+  const dayInfo = await lstat(dayDir);
+  if (!dayInfo.isDirectory() || dayInfo.isSymbolicLink()) {
+    throw new Error(`historical migration day folder is not a real directory: ${dayDir}`);
+  }
 }
 
 export function verifyHistoricalMigrationPlan(plan: HistoricalMigrationPlan): void {
@@ -650,6 +687,7 @@ export async function executeHistoricalMigrationUpload({
   plan,
   config,
   authorization,
+  thresholdExceeded = false,
   fetchImpl,
   uploadImpl = uploadR2Object,
   deleteImpl = deleteR2Object,
@@ -658,6 +696,7 @@ export async function executeHistoricalMigrationUpload({
   plan: HistoricalMigrationPlan;
   config: R2Config;
   authorization: MigrationMutationAuthorization;
+  thresholdExceeded?: boolean;
   fetchImpl?: SignedR2FetchImpl;
   uploadImpl?: UploadImpl;
   deleteImpl?: DeleteImpl;
@@ -678,6 +717,7 @@ export async function executeHistoricalMigrationUpload({
     const execution: HistoricalMigrationExecution = {
       version: 1,
       account_id: config.accountId,
+      threshold_exceeded: thresholdExceeded,
       rolled_back: false,
       repository_applied: false,
       attempted_r2_keys: [...attempted_r2_keys],
@@ -776,6 +816,9 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
   }
   if (!execution.account_id.trim()) {
     throw new Error("migration execution account id is empty");
+  }
+  if (typeof execution.threshold_exceeded !== "boolean") {
+    throw new Error("migration execution threshold state is invalid");
   }
   if (typeof execution.rolled_back !== "boolean" || typeof execution.repository_applied !== "boolean") {
     throw new Error("migration execution lifecycle state is invalid");
@@ -907,8 +950,11 @@ export async function applyHistoricalMigrationRepository({
     throw new Error("migration execution does not match the current repository plan");
   }
   const resolvedSource = path.resolve(sourceDir);
+  for (const file of plan.files) {
+    await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
+  }
   const backupDir = await mkdtemp(
-    path.join(process.env["TMP"] || process.env["TEMP"] || "/tmp", "stfc-game-state-migration-"),
+    path.join(tmpdir(), "stfc-game-state-migration-"),
   );
   const existingMetadata: string[] = [];
   const missingMetadata: string[] = [];
@@ -967,6 +1013,7 @@ export async function applyHistoricalMigrationRepository({
       await onExecutionUpdate(execution);
     }
     for (const file of plan.files) {
+      await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
       await rm(resolveContainedMigrationPath(resolvedSource, file.relative_path), { force: true });
     }
     await verifyHistoricalMigrationInvariants({ sourceDir: resolvedSource, plan, requireBlobsRemoved: true });
@@ -1048,6 +1095,7 @@ interface ParsedMigrationArgs {
   mode: "plan" | "upload" | "apply-repo" | "rollback";
   sourceDir: string;
   bucket: string;
+  bucketExplicit: boolean;
   outDir: string | undefined;
   executionFile: string | undefined;
   ownerAuthorized: boolean;
@@ -1061,6 +1109,7 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
     mode: "plan",
     sourceDir: HISTORICAL_GAME_STATE_DIR,
     bucket: "stfc-game-state",
+    bucketExplicit: false,
     outDir: undefined,
     executionFile: undefined,
     ownerAuthorized: false,
@@ -1086,6 +1135,7 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
       out.sourceDir = argv[++index] ?? "";
     } else if (arg === "--bucket") {
       out.bucket = argv[++index] ?? "";
+      out.bucketExplicit = true;
     } else if (arg === "--out-dir") {
       out.outDir = argv[++index] ?? "";
     } else if (arg === "--execution-file") {
@@ -1099,6 +1149,15 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
   if (!out.sourceDir.trim()) out.invalid = "--source-dir requires a path";
   if (!out.bucket.trim()) out.invalid = "--bucket requires a value";
   return out;
+}
+
+function effectiveMigrationBucket(
+  args: ParsedMigrationArgs,
+  env: Record<string, string | undefined>,
+): string {
+  return args.bucketExplicit
+    ? args.bucket
+    : env["STFC_GAME_STATE_R2_BUCKET"] || args.bucket;
 }
 
 function printMigrationUsage(write: (value: string) => unknown): void {
@@ -1150,7 +1209,7 @@ export async function runHistoricalMigrationCli({
   if (args.mode === "plan") {
     const plan = await buildHistoricalMigrationPlan({
       sourceDir: args.sourceDir,
-      bucket: env["STFC_GAME_STATE_R2_BUCKET"] || args.bucket,
+      bucket: effectiveMigrationBucket(args, env),
     });
     stdout.write(stableJson(plan));
     return 0;
@@ -1165,7 +1224,7 @@ export async function runHistoricalMigrationCli({
   if (args.mode === "upload") {
     const plan = await buildHistoricalMigrationPlan({
       sourceDir: args.sourceDir,
-      bucket: env["STFC_GAME_STATE_R2_BUCKET"] || args.bucket,
+      bucket: effectiveMigrationBucket(args, env),
     });
     if (!args.outDir) throw new Error("--upload requires --out-dir");
     const accountId = env["CLOUDFLARE_ACCOUNT_ID"];
@@ -1203,6 +1262,7 @@ export async function runHistoricalMigrationCli({
     const provisionalExecution: HistoricalMigrationExecution = {
       version: 1,
       account_id: accountId,
+      threshold_exceeded: args.thresholdExceeded,
       rolled_back: false,
       repository_applied: false,
       attempted_r2_keys: [],
@@ -1224,6 +1284,7 @@ export async function runHistoricalMigrationCli({
         secretAccessKey,
         bucket: plan.bucket,
       },
+      thresholdExceeded: args.thresholdExceeded,
       onExecutionUpdate: async (updatedExecution) => {
         await writeJsonAtomic(executionPath, updatedExecution);
       },
@@ -1247,7 +1308,7 @@ export async function runHistoricalMigrationCli({
   if (args.mode === "apply-repo") {
     const plan = await buildHistoricalMigrationPlan({
       sourceDir: args.sourceDir,
-      bucket: env["STFC_GAME_STATE_R2_BUCKET"] || args.bucket,
+      bucket: effectiveMigrationBucket(args, env),
     });
     if (execution.plan.source_dir !== plan.source_dir) {
       throw new Error("execution file source inventory differs from the current source");
