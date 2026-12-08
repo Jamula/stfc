@@ -91,6 +91,18 @@ function collectManifests(dir: string, predicate: (fileName: string) => boolean)
 
 describe("coding style & repository manifest invariants", () => {
   it("persists the owner-approved Dependabot maintenance policy", () => {
+    const trackedPolicyArtifacts = spawnSync(
+      "git",
+      ["ls-files", "--error-unmatch", "--", ".github/dependabot.yml", "CONTRIBUTING.md"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    assert.ifError(trackedPolicyArtifacts.error);
+    assert.equal(
+      trackedPolicyArtifacts.status,
+      0,
+      `expected Dependabot policy artifacts to be tracked: ${trackedPolicyArtifacts.stderr}`,
+    );
+
     const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8").replace(/\r\n/g, "\n");
     assert.match(contributing, /## Dependency maintenance and Dependabot policy/);
     assert.match(contributing, /owner-approved \[policy in #316\]/);
