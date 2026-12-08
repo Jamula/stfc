@@ -1375,7 +1375,11 @@ export async function clearPostOutcomeReservation({
     }
   }
   if (!matchingReservation && !matchingPreservedIndex) {
-    return (await runGit(["rev-parse", "HEAD"])).trim();
+    try {
+      return (await runGit(["rev-parse", "HEAD"])).trim();
+    } catch {
+      return "unborn";
+    }
   }
   const filtered = existing.filter((entry) => entry.r2_key !== r2Key);
   try {
