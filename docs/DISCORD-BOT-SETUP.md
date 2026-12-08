@@ -335,16 +335,17 @@ therefore does not prove R2 publication succeeded.
    the Worker allowlist remains the runtime guard, but cross-guild command
    visibility should not be assumed to be private.
 
-6. Verify the R2 repository secrets and bucket variable are configured:
+6. Verify the R2 repository secrets. The bucket variable is optional:
 
    ```bash
    gh secret list | grep -E 'ALLOWED_GUILD_IDS|CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)'
-   gh variable list | grep STFC_GAME_STATE_R2_BUCKET
    ```
 
    See `worker/README.md` for the one-time secret setup. The intended bucket
    is `stfc-game-state`; new objects are private and metadata declares
-   `signed-url-required`.
+   `signed-url-required`. `STFC_GAME_STATE_R2_BUCKET` only needs to be set
+   when overriding that default. If it is unset, the handler uses
+   `stfc-game-state` and the setup is complete.
 
 7. Run one synthetic or explicitly redacted test image. Do not upload a real
    account screenshot until the operator is comfortable with the privacy
@@ -365,7 +366,9 @@ therefore does not prove R2 publication succeeded.
    media-duration limit. Verify the Discord attachment yourself before
    uploading.
 5. Confirm the bot's follow-up shows the `automation-state` manifest link and
-   R2 key. Do not publish or forward the R2 key outside the operator group.
+   R2 key. The key is a non-secret object identifier committed to public
+   metadata; do not publish a signed URL or screenshot, or imply that the key
+   itself grants public access.
 6. Inspect metadata only in `automation-state`:
 
    - `_index.json` for the daily capture index;
