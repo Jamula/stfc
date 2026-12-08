@@ -1312,6 +1312,7 @@ export async function applyHistoricalMigrationRepository({
   execution.backup_dir = backupDir;
   const existingMetadata: string[] = [];
   const missingMetadata: string[] = [];
+  const metadataHashes: Record<string, string> = {};
   const metadataPaths = new Set<string>();
 
   for (const file of plan.files) {
@@ -1335,6 +1336,8 @@ export async function applyHistoricalMigrationRepository({
       }
       await mkdir(path.dirname(snapshotPath), { recursive: true });
       await copyFile(metadataPath, snapshotPath);
+      const snapshotBuffer = await readFile(snapshotPath);
+      metadataHashes[relativeMetadata] = sha256Hex(snapshotBuffer);
       existingMetadata.push(relativeMetadata);
     } catch (error: unknown) {
       if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
@@ -1348,6 +1351,9 @@ export async function applyHistoricalMigrationRepository({
   await writeJsonAtomic(path.join(backupDir, "historical-migration-backup.json"), {
     version: 1,
     plan_sha256: hashHistoricalMigrationPlan(plan),
+    existing_metadata: [...existingMetadata].sort(),
+    missing_metadata: [...missingMetadata].sort(),
+    metadata_hashes: metadataHashes,
     plan,
   });
 
@@ -1402,6 +1408,11 @@ export async function applyHistoricalMigrationRepository({
       const originalPath = path.join(resolvedSource, ...relativeMetadata.split("/"));
       const snapshotPath = path.join(snapshotRoot, ...relativeMetadata.split("/"));
       try {
+        const snapshotBuffer = await readFile(snapshotPath);
+        const expectedHash = metadataHashes[relativeMetadata];
+        if (!expectedHash || sha256Hex(snapshotBuffer) !== expectedHash) {
+          throw new Error(`historical metadata snapshot verification failed: ${relativeMetadata}`);
+        }
         await mkdir(path.dirname(originalPath), { recursive: true });
         await copyFile(snapshotPath, originalPath);
       } catch (restoreError: unknown) {
