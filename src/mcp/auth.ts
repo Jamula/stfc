@@ -278,14 +278,14 @@ export class McpAuthenticator {
 export function assertAccountAccess(
   principal: AuthenticatedPrincipal,
   requestedAccount?: string,
-): { allowAll: boolean; allowedLower: Set<string> } {
+): { allowAll: boolean; allowedExact: Set<string> } {
   if (principal.allowedAccounts === "*") {
-    return { allowAll: true, allowedLower: new Set() };
+    return { allowAll: true, allowedExact: new Set() };
   }
-  const allowedLower = new Set(principal.allowedAccounts.map((a) => a.toLowerCase()));
+  const allowedExact = new Set(principal.allowedAccounts);
   if (requestedAccount !== undefined) {
-    const target = requestedAccount.trim().toLowerCase();
-    if (target.length === 0 || !allowedLower.has(target)) {
+    const target = requestedAccount.trim();
+    if (target.length === 0 || !allowedExact.has(target)) {
       throw new McpAuthError(
         403,
         "ACCOUNT_SCOPE_DENIED",
@@ -293,7 +293,7 @@ export function assertAccountAccess(
       );
     }
   }
-  return { allowAll: false, allowedLower };
+  return { allowAll: false, allowedExact };
 }
 
 /**

@@ -73,8 +73,8 @@ function assignmentValueEnd(input: string, start: number, key: string): number {
   const quote = input[cursor];
   if (quote !== "\"" && quote !== "'") {
     if (key.toLowerCase() === "authorization") {
-      const bearer = /^bearer\s+[^\s,}\]]+/i.exec(input.slice(cursor));
-      if (bearer?.[0]) return cursor + bearer[0].length;
+      const schemeCredential = /^(?:bearer|basic)\s+[^\s,}\]]+/i.exec(input.slice(cursor));
+      if (schemeCredential?.[0]) return cursor + schemeCredential[0].length;
     }
     while (cursor < input.length && !/[\s,}\]]/.test(input[cursor]!)) cursor += 1;
     return cursor;

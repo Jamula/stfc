@@ -1770,6 +1770,7 @@ describe("MCP tool: get_redeem_history", () => {
           "| --- | --- | --- | --- |",
           `| 2026-12-06 | 22:30 | Main | Daily Chest ${fakeToken}, Officer \\| Pack player_id=999888777, Daily Chest password="prefix,private-suffix" |`,
           "| 2026-12-05 | 10:15 | Alt | Secret Alt Gift |",
+          "| 2026-12-05 | 09:15 | main | Lowercase account gift |",
           "",
         ].join("\r\n"),
       );
@@ -1827,7 +1828,7 @@ describe("MCP tool: get_redeem_history", () => {
         { since: "2026-12-05", until: "2026-12-06" },
         { dataSource: ds, principal: OWNER_PRINCIPAL, now: () => new Date("2026-12-06T23:00:00.000Z") },
       );
-      assert.equal(ownerAll.entries.length, 2);
+      assert.equal(ownerAll.entries.length, 3);
       assert.equal(ownerAll.accountScope, "owner_all");
     } finally {
       fx.cleanup();

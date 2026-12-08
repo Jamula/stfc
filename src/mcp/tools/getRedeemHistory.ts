@@ -349,18 +349,17 @@ export async function runGetRedeemHistory(
       `Skipped ${parsed.malformedRowCount} malformed claim row(s) in docs/redeem-history.md.`,
     );
   }
-  if (!access.allowAll && access.allowedLower.size === 0) {
+  if (!access.allowAll && access.allowedExact.size === 0) {
     notes.push("Caller principal has no account scopes granted; no per-account history rows returned.");
   }
 
   const sinceMs = input.since ? parseBoundaryMs(input.since, "start") : null;
   const untilMs = input.until ? parseBoundaryMs(input.until, "end") : null;
-  const requestedLower = input.account?.trim().toLowerCase();
+  const requestedExact = input.account?.trim();
 
   const matched = parsed.rows.filter((row) => {
-    const rowAccountLower = row.account.toLowerCase();
-    if (!access.allowAll && !access.allowedLower.has(rowAccountLower)) return false;
-    if (requestedLower && rowAccountLower !== requestedLower) return false;
+    if (!access.allowAll && !access.allowedExact.has(row.account)) return false;
+    if (requestedExact && row.account !== requestedExact) return false;
     const ts = Date.parse(row.timestampUtc);
     if (sinceMs !== null && ts < sinceMs) return false;
     if (untilMs !== null && ts > untilMs) return false;

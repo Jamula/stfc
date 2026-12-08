@@ -283,9 +283,16 @@ describe("MCP authentication and account-scope authorization", () => {
 
   it("enforces account-scope boundaries via assertAccountAccess", () => {
     const alice = auth.authenticateHeaders(makeHeaders({ authorization: `Bearer ${scopedSecret}` }));
-    const ok = assertAccountAccess(alice, "main");
+    const ok = assertAccountAccess(alice, "Main");
     assert.equal(ok.allowAll, false);
-    assert.ok(ok.allowedLower.has("main"));
+    assert.ok(ok.allowedExact.has("Main"));
+    assert.throws(
+      () => assertAccountAccess(alice, "main"),
+      (err: unknown) =>
+        err instanceof McpAuthError &&
+        err.status === 403 &&
+        err.code === "ACCOUNT_SCOPE_DENIED",
+    );
 
     assert.throws(
       () => assertAccountAccess(alice, "AltAccount"),
@@ -433,6 +440,7 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     const broaderForms = [
       'password="password value with \\"escaped quotes\\" suffix"',
       ["authorization:", bearerPrefix, "opaqueAuthorizationValue"].join(" "),
+      ["authorization:", ["Bas", "ic"].join(""), "dXNlcjpwYXNz"].join(" "),
       JSON.stringify(
         JSON.stringify({
           authorization: [bearerPrefix, "nestedAuthorizationValue"].join(" "),
@@ -449,7 +457,7 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
       });
       assert.doesNotMatch(
         bounded.json,
-        /password value|escaped quotes|suffix|opaqueAuthorizationValue|nestedAuthorizationValue|nested api key value|nested password value|nestedSecretValue/,
+        /password value|escaped quotes|suffix|opaqueAuthorizationValue|dXNlcjpwYXNz|nestedAuthorizationValue|nested api key value|nested password value|nestedSecretValue/,
       );
       assert.match(bounded.json, /\[REDACTED\]/);
     }
