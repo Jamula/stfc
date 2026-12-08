@@ -317,7 +317,11 @@ therefore does not prove R2 publication succeeded.
    The Worker and handler each fail closed when this value is missing or when
    the invoking guild is not allowlisted.
 
-5. Register `/game-state` guild-scoped on the private server first:
+5. Before guild-scoped registration, a maintainer must manually remove any
+   existing global `/game-state` registration. The repository registration
+   workflow bulk-overwrites the guild or global command scope; it cannot delete
+   only the global `/game-state` command. Stop setup until the global command
+   is verified absent outside the private server, then proceed:
 
    ```bash
    gh workflow run discord-register-commands.yml \
@@ -328,12 +332,6 @@ therefore does not prove R2 publication succeeded.
    Confirm the command is visible only to the intended server and that
    `default_member_permissions: "8"` remains in
    `discord/commands.json`.
-
-   If `/game-state` was registered globally before, remove that global command
-   registration before relying on guild-only visibility. Guild-scoped
-   registration does not delete or replace an existing global registration;
-   the Worker allowlist remains the runtime guard, but cross-guild command
-   visibility should not be assumed to be private.
 
 6. Verify the R2 repository secrets. The bucket variable is optional:
 
