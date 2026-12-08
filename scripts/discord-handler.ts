@@ -1556,31 +1556,6 @@ async function handleGameStateCommand({
       ? payload.jumplink
       : `https://discord.com/channels/${payload.guild_id || "@me"}/${payload.channel_id || "unknown"}/${payload.discord_message_id || "..."}`;
 
-  if (runGit === defaultRunGit) {
-    await persistPreUploadReservation({
-      r2Bucket: r2Config.bucket,
-      r2Key,
-      size: Number(attachment.size),
-      capturedAt: capturedAtUtc,
-      uploader: safeUploaderHandle,
-      note: safeNote,
-      sourceUrl,
-      filenameOriginal: String(attachment.filename),
-      contentType:
-        typeof attachment.content_type === "string" && attachment.content_type.length > 0
-          ? attachment.content_type
-          : "application/octet-stream",
-      guildId: payload.guild_id,
-      channelId: payload.channel_id,
-      discordMessageId: payload.discord_message_id,
-      ref,
-      runGit,
-      readFileImpl,
-      writeFileImpl,
-      renameImpl,
-    });
-  }
-
   await mkdirImpl(outDir, { recursive: true });
   const { buffer, responseContentType } = await downloadDiscordAttachment({ attachment, fetchImpl });
   const contentType =
@@ -1739,27 +1714,6 @@ async function handleGameStateCommand({
         );
       }
     }
-    if (runGit === defaultRunGit) {
-      try {
-        await clearPreUploadReservation({
-          r2Key,
-          ref,
-          runGit,
-          readFileImpl,
-          writeFileImpl,
-          renameImpl,
-        });
-      } catch (reconcileError: unknown) {
-        throw new R2VerificationFailureError(
-          `${error instanceof Error ? error.message : String(error)}; cleanup succeeded; pre-upload reservation reconciliation failed: ${reconcileError instanceof Error ? reconcileError.message : String(reconcileError)}`,
-          {
-            preserveObject: true,
-            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
-            cleanupOutcome: "cleanup succeeded; registry reconciliation failed",
-          },
-        );
-      }
-    }
     throw new R2VerificationFailureError(
       `${error instanceof Error ? error.message : String(error)}; cleanup succeeded`,
       {
@@ -1870,16 +1824,6 @@ async function handleGameStateCommand({
       }
     }
     commitPushed = true;
-    if (runGit === defaultRunGit) {
-      await clearPreUploadReservation({
-        r2Key,
-        ref,
-        runGit,
-        readFileImpl,
-        writeFileImpl,
-        renameImpl,
-      });
-    }
   } catch (error: unknown) {
     if (error instanceof R2VerificationFailureError && error.preserveObject) {
       throw error;
