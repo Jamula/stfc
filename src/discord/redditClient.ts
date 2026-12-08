@@ -726,32 +726,55 @@ export async function runRedditDiscoveryScan(
       };
 
       if (response.status === 429) {
-        if (retryAfterMs !== undefined && retryAfterMs > maxBackoffMs) {
-          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + retryAfterMs);
+        const quotaResetDelayMs =
+          remaining === 0 && resetSeconds !== undefined && resetSeconds > 0
+            ? Math.ceil(resetSeconds * 1000)
+            : undefined;
+        const requiredDelayMs =
+          retryAfterMs !== undefined && quotaResetDelayMs !== undefined
+            ? Math.max(retryAfterMs, quotaResetDelayMs)
+            : retryAfterMs ?? quotaResetDelayMs;
+        if (requiredDelayMs !== undefined && requiredDelayMs > maxBackoffMs) {
+          nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + requiredDelayMs);
           throw new RedditRateLimitError(
-            `Reddit rate-limited request (HTTP 429); server requested ${retryAfterMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
+            `Reddit rate-limited request (HTTP 429); server required ${requiredDelayMs}ms wait which exceeds bounded budget (${maxBackoffMs}ms).`,
             {
-              retryAfterMs,
+              retryAfterMs: requiredDelayMs,
               retriesAttempted: rateLimitRetries,
             },
           );
         }
         if (rateLimitRetries < rateLimitRetryCap) {
           const delayMs =
-            retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
+            requiredDelayMs ??
+            Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
+          const quotaResetAtMs =
+            quotaResetDelayMs !== undefined ? nowMs + quotaResetDelayMs : undefined;
+          nextPermittedRequestAtMs = Math.max(
+            nextPermittedRequestAtMs,
+            nowMs + delayMs,
+            quotaResetAtMs ?? 0,
+          );
           rateLimitRetries += 1;
           await sleep(delayMs);
+          if (
+            quotaResetAtMs === undefined ||
+            quotaResetAtMs <= nowMs + delayMs
+          ) {
+            nextPermittedRequestAtMs = 0;
+          }
           continue;
         }
         const cooldownMs =
-          retryAfterMs ?? Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
+          requiredDelayMs ??
+          Math.min(maxBackoffMs, baseBackoffMs * 2 ** rateLimitRetries);
         if (cooldownMs > 0) {
           nextPermittedRequestAtMs = Math.max(nextPermittedRequestAtMs, nowMs + cooldownMs);
         }
         throw new RedditRateLimitError(
           `Reddit rate-limited request (HTTP 429) after ${rateLimitRetries} retr${rateLimitRetries === 1 ? "y" : "ies"}.`,
           {
-            ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+            ...(requiredDelayMs !== undefined ? { retryAfterMs: requiredDelayMs } : {}),
             retriesAttempted: rateLimitRetries,
           },
         );

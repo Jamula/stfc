@@ -473,6 +473,67 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.deepEqual(resetDelays, [1000]);
   });
 
+  it("honors the longer quota reset deadline on HTTP 429 responses", async () => {
+    const retryDelays: number[] = [];
+    let retryCalls = 0;
+    const recovered = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 2,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        retryDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        retryCalls += 1;
+        if (retryCalls === 1) {
+          return new Response("Too Many Requests", {
+            status: 429,
+            headers: {
+              "retry-after": "1",
+              "x-ratelimit-remaining": "0",
+              "x-ratelimit-reset": "20",
+            },
+          });
+        }
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(recovered.status, "ok");
+    assert.deepEqual(retryDelays, [20_000]);
+
+    const overBudgetDelays: number[] = [];
+    let overBudgetCalls = 0;
+    const overBudget = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 2,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        overBudgetDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        overBudgetCalls += 1;
+        return new Response("Too Many Requests", {
+          status: 429,
+          headers: {
+            "retry-after": "1",
+            "x-ratelimit-remaining": "0",
+            "x-ratelimit-reset": "90",
+          },
+        });
+      },
+    });
+    assert.equal(overBudget.status, "rate_limited");
+    assert.equal(overBudgetCalls, 1);
+    assert.deepEqual(overBudgetDelays, []);
+  });
+
   it("marks partial failure when one feed succeeds and another fails, and fails closed on partial OAuth config", async () => {
     const partial = await runRedditDiscoveryScan({
       mode: "rss",
