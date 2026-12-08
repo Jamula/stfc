@@ -164,6 +164,14 @@ Run locally using Node 26 (`npm run mcp:stdio`). Provide credentials via environ
 
 ```json
 {
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "stfc_mcp_token",
+      "description": "STFC companion MCP bearer token",
+      "password": true
+    }
+  ],
   "servers": {
     "stfc-companion": {
       "type": "stdio",
@@ -172,8 +180,8 @@ Run locally using Node 26 (`npm run mcp:stdio`). Provide credentials via environ
       "env": {
         "STFC_ALLOWED_USERS": "cyrusjamula",
         "STFC_OWNER": "cyrusjamula",
-        "STFC_MCP_AUTH_TOKEN": "<REDACTED_MCP_TOKEN>",
-        "STFC_MCP_TOKENS": "[{\"token\":\"<REDACTED_MCP_TOKEN>\",\"principal\":\"cyrusjamula\",\"scopes\":[\"mcp:read\"],\"allowedAccounts\":\"*\"}]",
+        "STFC_MCP_AUTH_TOKEN": "${input:stfc_mcp_token}",
+        "STFC_MCP_TOKENS": "[{\"token\":\"${input:stfc_mcp_token}\",\"principal\":\"cyrusjamula\",\"scopes\":[\"mcp:read\"],\"allowedAccounts\":\"*\"}]",
         "STFC_MCP_DATA_SOURCE": "github",
         "GITHUB_TOKEN": "<REDACTED_READONLY_GITHUB_PAT>"
       }
@@ -208,6 +216,14 @@ npm run mcp:http
 
 ```json
 {
+  "inputs": [
+    {
+      "type": "promptString",
+      "id": "stfc_mcp_token",
+      "description": "STFC companion MCP bearer token",
+      "password": true
+    }
+  ],
   "servers": {
     "stfc-companion-remote": {
       "type": "http",
