@@ -101,11 +101,11 @@ function gameStatePayload(overrides: Record<string, unknown> = {}) {
 describe("scripts/discord-handler.ts", () => {
   it("scans staged game-state artifacts before bypassing commit hooks", () => {
     const source = readFileSync("scripts/discord-handler.ts", "utf8");
-    const scanAt = source.indexOf("check-artifact-hygiene.ts");
+    const scanAt = source.indexOf("await runArtifactHygieneImpl();");
     const commitAt = source.indexOf('["commit", "--no-verify"');
     assert.ok(scanAt >= 0);
     assert.ok(commitAt >= 0);
-    assert.ok(source.includes("runArtifactHygieneImpl"));
+    assert.ok(scanAt < commitAt, "artifact hygiene must run before the no-verify commit");
   });
 
   it("pins the automation-state push hook bypass in source", () => {
