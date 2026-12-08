@@ -570,6 +570,10 @@ blob removal.
   migration and published manifests before retrying R2 rollback. Repository
   rollback is forward-only: inspect and `git revert` the migration commit.
   The apply stage also leaves a local backup outside the repository.
+- If apply is interrupted, run `--restore-repo --owner-authorized --execution-file`
+  with the matching source and execution file to restore the retained backup.
+- For a timed-out PUT, reconcile the key with `--reconcile --reconcile-key`
+  and `--reconcile-outcome created|absent` before rollback or apply.
 
 Do not run upload or apply mode for an owner decision that has not been
 explicitly authorized. There is no workflow trigger and no automatic migration

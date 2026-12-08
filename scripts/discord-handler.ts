@@ -927,7 +927,9 @@ async function signedR2Request({
     }
     if (method === "GET") {
       if (!response.ok) {
-        throw new Error(`R2 object read failed: status ${String(response.status)}`);
+        throw new Error(
+          `R2 object read failed: status ${String(response.status)}; object: ${config.bucket}/${key}`,
+        );
       }
       const bytes = Buffer.from(await response.arrayBuffer());
       return {

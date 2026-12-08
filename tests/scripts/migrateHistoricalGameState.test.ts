@@ -8,7 +8,10 @@ import {
   authorizeHistoricalMigrationMutation,
   buildHistoricalMigrationPlan,
   executeHistoricalMigrationUpload,
+  hashHistoricalMigrationExecution,
   hashHistoricalMigrationPlan,
+  hashHistoricalMigrationUploads,
+  reconcileHistoricalMigrationExecution,
   rollbackHistoricalMigrationUpload,
   runHistoricalMigrationCli,
   validateHistoricalMigrationExecution,
@@ -646,6 +649,66 @@ describe("historical game-state migration", () => {
         /synthetic delete failure/,
       );
       assert.equal(deleted.length, 2);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("reconciles created and absent uncertain R2 outcomes", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const authorization = authorizeHistoricalMigrationMutation({
+        ownerAuthorized: true,
+        env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+      });
+      const config = {
+        accountId: "account",
+        accessKeyId: "access",
+        secretAccessKey: "secret",
+        bucket: "stfc-game-state",
+      };
+      const key = plan.files[0]!.r2_key;
+      const makeUncertain = async () => {
+        const execution = await executeHistoricalMigrationUpload({
+          plan,
+          authorization,
+          config,
+          uploadImpl: async ({ key, buffer }) => ({
+            bucket: "stfc-game-state",
+            key,
+            sha256: plan.files[0]?.sha256 ?? "",
+            size: buffer.length,
+          }),
+        });
+        execution.uploaded = [];
+        execution.uploaded_sha256 = hashHistoricalMigrationUploads([]);
+        execution.attempted_r2_keys = [key];
+        execution.unresolved_r2_keys = [key];
+        execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+        return execution;
+      };
+
+      const created = await makeUncertain();
+      reconcileHistoricalMigrationExecution({
+        execution: created,
+        key,
+        outcome: "created",
+      });
+      assert.doesNotThrow(() => validateHistoricalMigrationExecution(created));
+      assert.equal(created.uploaded.length, 1);
+
+      const absent = await makeUncertain();
+      reconcileHistoricalMigrationExecution({
+        execution: absent,
+        key,
+        outcome: "absent",
+      });
+      assert.doesNotThrow(() => validateHistoricalMigrationExecution(absent));
+      assert.equal(absent.uploaded.length, 0);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

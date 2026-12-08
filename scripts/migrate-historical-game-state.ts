@@ -274,6 +274,14 @@ export async function buildHistoricalMigrationPlan({
         continue;
       }
       if (relativePath.endsWith(".lineage.json")) {
+        try {
+          const ownCompanion = await lstat(`${absolute}.lineage.json`);
+          if (ownCompanion.isFile()) continue;
+        } catch (error: unknown) {
+          if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+            throw error;
+          }
+        }
         const blobPath = absolute.slice(0, -".lineage.json".length);
         try {
           const blobInfo = await lstat(blobPath);
@@ -1007,6 +1015,94 @@ export function reconcileHistoricalMigrationExecution({
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
 }
 
+export async function restoreHistoricalMigrationRepository({
+  sourceDir,
+  plan,
+  execution,
+  authorization,
+  onExecutionUpdate,
+}: {
+  sourceDir: string;
+  plan: HistoricalMigrationPlan;
+  execution: HistoricalMigrationExecution;
+  authorization: MigrationMutationAuthorization;
+  onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
+}): Promise<{ restored: number }> {
+  if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
+    throw new Error("historical migration repository restore is not owner-authorized");
+  }
+  validateHistoricalMigrationExecution(execution);
+  verifyHistoricalMigrationPlan(plan);
+  if (execution.plan_sha256 !== hashHistoricalMigrationPlan(plan)) {
+    throw new Error("migration execution does not match the restore plan");
+  }
+  if (!execution.backup_dir) {
+    throw new Error("migration execution has no retained backup directory");
+  }
+  if (execution.apply_state !== "applying" && execution.apply_state !== "restored") {
+    throw new Error("migration execution is not in a recoverable apply state");
+  }
+  const backupDir = await realpath(execution.backup_dir);
+  const snapshotRoot = path.join(backupDir, "metadata");
+  const resolvedSource = path.resolve(sourceDir);
+  const metadataPaths = new Set<string>();
+  for (const file of plan.files) {
+    const day = file.relative_path.split("/")[0];
+    if (!day) throw new Error(`migration file has no day folder: ${file.relative_path}`);
+    metadataPaths.add(path.join(resolvedSource, day, "manifest.json"));
+    metadataPaths.add(path.join(resolvedSource, day, "_index.json"));
+    metadataPaths.add(`${resolveContainedMigrationPath(resolvedSource, file.relative_path)}.lineage.json`);
+  }
+  const restoreFailures: string[] = [];
+  for (const metadataPath of metadataPaths) {
+    const relativeMetadata = normalizeRelativePath(path.relative(resolvedSource, metadataPath));
+    const snapshotPath = path.join(snapshotRoot, ...relativeMetadata.split("/"));
+    try {
+      await lstat(snapshotPath);
+      await copyFile(snapshotPath, metadataPath);
+    } catch (error: unknown) {
+      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+        await rm(metadataPath, { force: true });
+      } else {
+        restoreFailures.push(
+          `restore metadata ${relativeMetadata}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  }
+  let restoredBlobs = 0;
+  for (const file of plan.files) {
+    const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
+    const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
+    try {
+      const backupBuffer = await readFile(backupPath);
+      if (backupBuffer.length !== file.size_bytes || sha256Hex(backupBuffer) !== file.sha256) {
+        restoreFailures.push(`restore blob verification failed ${file.relative_path}`);
+        continue;
+      }
+      await mkdir(path.dirname(absolute), { recursive: true });
+      await copyFile(backupPath, absolute);
+      restoredBlobs += 1;
+    } catch (error: unknown) {
+      restoreFailures.push(
+        `restore blob ${file.relative_path}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+  if (restoreFailures.length > 0) {
+    throw new Error(
+      `historical migration repository restore failed: ${restoreFailures.join("; ")}; retained backup: ${backupDir}`,
+    );
+  }
+  execution.repository_applied = false;
+  execution.apply_state = "restored";
+  execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  if (onExecutionUpdate) {
+    await onExecutionUpdate(execution);
+  }
+  return { restored: restoredBlobs };
+}
+
 export async function rollbackHistoricalMigrationUpload({
   execution,
   config,
@@ -1275,12 +1371,6 @@ export async function applyHistoricalMigrationRepository({
         throw new Error(`historical blob backup verification failed: ${file.relative_path}`);
       }
     }
-    execution.repository_applied = true;
-    execution.apply_state = "applied";
-    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-    if (onExecutionUpdate) {
-      await onExecutionUpdate(execution);
-    }
     for (const file of plan.files) {
       await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
       const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
@@ -1291,6 +1381,12 @@ export async function applyHistoricalMigrationRepository({
       await rm(absolute, { force: true });
     }
     await verifyHistoricalMigrationInvariants({ sourceDir: resolvedSource, plan, requireBlobsRemoved: true });
+    execution.repository_applied = true;
+    execution.apply_state = "applied";
+    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    if (onExecutionUpdate) {
+      await onExecutionUpdate(execution);
+    }
   } catch (error: unknown) {
     const restoreFailures: string[] = [];
     for (const relativeMetadata of missingMetadata) {
@@ -1442,17 +1538,17 @@ function pathsOverlap(left: string, right: string): boolean {
   const rightResolved = path.resolve(right);
   const leftToRight = path.relative(leftResolved, rightResolved);
   const rightToLeft = path.relative(rightResolved, leftResolved);
-  return (
-    leftToRight === "" ||
-    (!leftToRight.startsWith("..") && !path.isAbsolute(leftToRight)) ||
-    rightToLeft === "" ||
-    (!rightToLeft.startsWith("..") && !path.isAbsolute(rightToLeft))
-  );
+  const isInside = (relative: string) =>
+    relative === "" ||
+    (relative !== ".." &&
+      !relative.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(relative));
+  return isInside(leftToRight) || isInside(rightToLeft);
 }
 
 interface ParsedMigrationArgs {
   help: boolean;
-  mode: "plan" | "upload" | "apply-repo" | "rollback" | "reconcile";
+  mode: "plan" | "upload" | "apply-repo" | "rollback" | "reconcile" | "restore-repo";
   sourceDir: string;
   bucket: string;
   bucketExplicit: boolean;
@@ -1497,6 +1593,8 @@ function parseMigrationArgs(argv: readonly string[]): ParsedMigrationArgs {
       out.mode = "apply-repo";
     } else if (arg === "--rollback") {
       out.mode = "rollback";
+    } else if (arg === "--restore-repo") {
+      out.mode = "restore-repo";
     } else if (arg === "--reconcile") {
       out.mode = "reconcile";
     } else if (arg === "--reconcile-key") {
@@ -1559,6 +1657,7 @@ function printMigrationUsage(write: (value: string) => unknown): void {
       "                           Requires --owner-authorized and R2 credentials.",
       "  --reconcile              Owner-reconcile an unresolved R2 key in --execution-file.",
       "                           Requires --reconcile-key and --reconcile-outcome created|absent.",
+      "  --restore-repo           Restore repository metadata/blobs from the retained backup.",
       "",
       "  --threshold-exceeded    Record the 100 MiB storage-monitor activation trigger.",
       "                          Owner authorization is the explicit-owner equivalent.",
@@ -1727,6 +1826,29 @@ export async function runHistoricalMigrationCli({
       await writeJsonAtomic(executionPath, lockedExecution);
     });
     stdout.write(stableJson({ reconciled: args.reconcileKey, outcome: args.reconcileOutcome }));
+    return 0;
+  }
+
+  if (args.mode === "restore-repo") {
+    const executionPath = path.resolve(args.executionFile);
+    const result = await withExecutionFileLock(executionPath, async () => {
+      const lockedExecution = await readExistingJson(executionPath) as HistoricalMigrationExecution | undefined;
+      if (!lockedExecution) throw new Error(`execution file not found: ${args.executionFile}`);
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: args.sourceDir,
+        bucket: effectiveMigrationBucket(args, env),
+      });
+      return restoreHistoricalMigrationRepository({
+        sourceDir: args.sourceDir,
+        plan,
+        execution: lockedExecution,
+        authorization,
+        onExecutionUpdate: async (updatedExecution) => {
+          await writeJsonAtomic(executionPath, updatedExecution);
+        },
+      });
+    });
+    stdout.write(stableJson(result));
     return 0;
   }
 
