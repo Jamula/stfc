@@ -1626,6 +1626,7 @@ async function handleGameStateCommand({
       readFileImpl,
       writeFileImpl,
       renameImpl,
+      runArtifactHygieneImpl,
     });
   }
   let upload: { bucket: string; key: string; sha256: string; size: number };
@@ -1649,6 +1650,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       }
     }
@@ -1689,6 +1691,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -1781,6 +1784,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -1827,6 +1831,7 @@ async function handleGameStateCommand({
         readFileImpl,
         writeFileImpl,
         renameImpl,
+        runArtifactHygieneImpl,
       });
     }
     throw new R2VerificationFailureError(
@@ -1952,10 +1957,15 @@ async function handleGameStateCommand({
         readFileImpl,
         writeFileImpl,
         renameImpl,
+        runArtifactHygieneImpl,
       });
     }
   } catch (error: unknown) {
-    if (error instanceof R2VerificationFailureError && error.preserveObject) {
+    if (
+      error instanceof R2VerificationFailureError &&
+      error.preserveObject &&
+      !publicationUncertain
+    ) {
       throw error;
     }
     if (
@@ -1989,6 +1999,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -2091,6 +2102,7 @@ async function handleGameStateCommand({
             readFileImpl,
             writeFileImpl,
             renameImpl,
+            runArtifactHygieneImpl,
           });
         } catch (reservationError: unknown) {
           if (
@@ -2119,6 +2131,15 @@ async function handleGameStateCommand({
             },
           );
         }
+        throw new R2VerificationFailureError(
+          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${cleanupFailure}); save failed (${failure}); recovery reservation publication succeeded`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "failed",
+            cause: new AggregateError([error, cleanupError]),
+          },
+        );
       }
       throw new R2VerificationFailureError(
         `Game-state save failed (${error instanceof Error ? error.message : String(error)}); R2 object cleanup succeeded; object location: ${r2Config.bucket}/${r2Key}`,

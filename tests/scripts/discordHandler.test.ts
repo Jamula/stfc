@@ -718,6 +718,7 @@ describe("scripts/discord-handler.ts", () => {
       renameImpl: mem.rename,
       rmImpl: mem.rm,
       runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      runArtifactHygieneImpl: async () => {},
       fetchImpl: async (url: string, init: any) => {
         if (isHost(url, "cdn.discordapp.com")) {
           return {
@@ -752,9 +753,16 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
-    assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch|R2 verification failed: retrieved object size mismatch/);
-    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
+    assert.match(discordPatch, /object location: stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /cleanup: pending/);
+    assert.match(discordPatch, /cleanup failed: R2 cleanup failed: status 403 delete denied/);
+    assert.match(discordPatch, /reconciliation required before another capture/);
+    const index = JSON.parse(await mem.readFile("data/discord/game-state/2026-06-02/_index.json", "utf8"));
+    assert.equal(index.files[0].status, "verification-preserved");
+    const registry = JSON.parse(await mem.readFile("data/discord/game-state/_verification-reservations.json", "utf8"));
+    assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
@@ -1202,6 +1210,57 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(lineage.uploader_handle, "12345");
   });
 
+  it("game-state lineage falls back to uploader ID for GitHub-token-shaped handle", async () => {
+    const mem = createMemFs();
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload({
+        uploader_handle: undefined,
+        member_handle: "gh" + "p_" + "abcdefghijklmnopqrst",
+        member: "12345",
+      })),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGh: async () => "",
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      runArtifactHygieneImpl: async () => {},
+      fetchImpl: async (url: string) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const lineage = JSON.parse(await mem.readFile(
+      "data/discord/game-state/2026-06-02/064800000-state.png.lineage.json",
+      "utf8",
+    ));
+    assert.equal(lineage.uploader_handle, "12345");
+  });
+
   for (const manifest of [
     { bucket: "old-bucket", files: [{ filename: "old.png", r2_bucket: "old-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
     { bucket: "stfc-game-state", files: [{ filename: "old.png", r2_bucket: "other-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
@@ -1379,7 +1438,7 @@ describe("scripts/discord-handler.ts", () => {
         assert.equal(
           attempts,
           scenario.endsWith("uncertain")
-            ? (scenario.startsWith("retry") ? 2 : 1)
+            ? (scenario.startsWith("retry") ? 3 : 2)
             : (scenario.startsWith("retry") ? 2 : 1),
         );
         assert.equal(reconciliations, scenario.startsWith("retry") ? 1 : 0);
@@ -1397,6 +1456,11 @@ describe("scripts/discord-handler.ts", () => {
             response,
             /R2 recovery: preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png; publication status: uncertain/,
           );
+          const index = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/2026-06-02/_index.json"]));
+          assert.equal(index.files[0].status, "verification-preserved");
+          assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
+          const registry = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json"]));
+          assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });

@@ -457,15 +457,19 @@ describe("/game-state command", () => {
         }
         if (parsed.hostname === "account123.r2.cloudflarestorage.com") {
           if (init.method === "GET") {
+            const stored = r2Objects.get(parsed.pathname.slice(1));
+            if (!stored) {
+              return { ok: false, status: 404, text: async () => "Not Found" };
+            }
             return {
               ok: true,
               status: 200,
               headers: new Headers({
-                "content-length": String(originalBytes.byteLength),
+                "content-length": String(stored.byteLength),
                 "content-type": "image/png",
-                "x-amz-meta-sha256": createHash("sha256").update(originalBytes).digest("hex"),
+                "x-amz-meta-sha256": createHash("sha256").update(stored).digest("hex"),
               }),
-              arrayBuffer: async () => originalBytes,
+              arrayBuffer: async () => stored,
               text: async () => "",
             };
           }
