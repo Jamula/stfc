@@ -106,7 +106,6 @@ export interface SignedR2RequestOptions {
   buffer?: Buffer;
   contentType?: string;
   ifNoneMatch?: "*";
-  ifNoneMatch?: "*";
   fetchImpl?: SignedR2FetchImpl;
   now?: Date;
   timeoutMs?: number;
@@ -198,7 +197,6 @@ const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
 
 class R2UploadFailureError extends Error {}
-export class R2ExistingObjectError extends R2UploadFailureError {}
 export class R2ExistingObjectError extends R2UploadFailureError {}
 class R2VerificationFailureError extends Error {
   readonly preserveObject: boolean;
@@ -929,6 +927,11 @@ async function signedR2Request({
     }
     if (response.status === 404 && method === "DELETE") {
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
+    }
+    if (response.status === 412 && method === "PUT") {
+      throw new R2UploadFailureError(
+        `R2 upload rejected existing object at ${config.bucket}/${key}`,
+      );
     }
     if (!response.ok) {
       let body = "";
