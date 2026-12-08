@@ -29,6 +29,8 @@ const GAME_STATE_PATH_RE = /\bdata\/discord\/game-state\/[^\s"'<>]+/gi;
 const PRIVATE_BLOB_URL_RE = /https?:\/\/[^\s"'<>]*\.blob\.core\.windows\.net[^\s"'<>]*/gi;
 const RAW_TOKEN_FIELD_RE =
   /"(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer)"\s*:\s*"[^"]+"/gi;
+const TOKEN_ASSIGN_KEY_RE =
+  /\b(access_token|refresh_token|id_token|player_token|session_token|client_secret|bearer)(?:\\*["'])?\s*[:=]\s*/gi;
 const SNOWFLAKE_RE = /\b\d{17,20}\b/g;
 
 const REDACTED_KEYS_RE =
@@ -61,6 +63,50 @@ function containsSensitiveUrlPath(pathname: string): boolean {
   return SENSITIVE_URL_PATH_RE.test(candidate);
 }
 
+function assignmentValueEnd(input: string, start: number): number {
+  let cursor = start;
+  let openingEscapeDepth = 0;
+  while (input[cursor] === "\\") {
+    openingEscapeDepth += 1;
+    cursor += 1;
+  }
+  const quote = input[cursor];
+  if (quote !== "\"" && quote !== "'") {
+    while (cursor < input.length && !/[\s,}\]]/.test(input[cursor]!)) cursor += 1;
+    return cursor;
+  }
+
+  cursor += 1;
+  while (cursor < input.length) {
+    if (input[cursor] === quote) {
+      let escapeDepth = 0;
+      let prior = cursor - 1;
+      while (prior >= start && input[prior] === "\\") {
+        escapeDepth += 1;
+        prior -= 1;
+      }
+      if (escapeDepth <= openingEscapeDepth) return cursor + 1;
+    }
+    cursor += 1;
+  }
+  return cursor;
+}
+
+function redactTokenAssignments(input: string): string {
+  TOKEN_ASSIGN_KEY_RE.lastIndex = 0;
+  let out = "";
+  let lastEnd = 0;
+  let match: RegExpExecArray | null;
+  while ((match = TOKEN_ASSIGN_KEY_RE.exec(input)) !== null) {
+    const valueEnd = assignmentValueEnd(input, TOKEN_ASSIGN_KEY_RE.lastIndex);
+    out += input.slice(lastEnd, match.index);
+    out += `${match[1]}=[REDACTED]`;
+    lastEnd = valueEnd;
+    TOKEN_ASSIGN_KEY_RE.lastIndex = valueEnd;
+  }
+  return out + input.slice(lastEnd);
+}
+
 /**
  * Scrub secrets, identifying IDs, private blob/R2 URLs, and confidential
  * store tokens from arbitrary text.
@@ -76,6 +122,7 @@ export function redactMcpString(input: string, opts?: { preserveProvenanceUrl?: 
     .replace(R2_URL_RE, "[REDACTED-PRIVATE-R2-URL]")
     .replace(PRIVATE_BLOB_URL_RE, "[REDACTED-PRIVATE-BLOB-URL]")
     .replace(GAME_STATE_PATH_RE, "[REDACTED-GAME-STATE-PATH]");
+  out = redactTokenAssignments(out);
 
   if (!opts?.preserveProvenanceUrl) {
     out = out.replace(SNOWFLAKE_RE, "[REDACTED-ID]");
