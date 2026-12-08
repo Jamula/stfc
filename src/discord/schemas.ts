@@ -56,7 +56,7 @@ export const GameStateLineageSchema = z
     discord_message_id: z.union([SnowflakeSchema, z.null()]),
     channel_id: z.union([SnowflakeSchema, z.null()]),
     guild_id: z.union([SnowflakeSchema, z.null()]),
-    uploader: z.string().min(1),
+    uploader: z.union([SnowflakeSchema, z.literal("unknown")]),
     uploader_handle: z.string().min(1),
     captured_at_utc: IsoUtcSchema,
     note: z.string(),

@@ -134,7 +134,7 @@ describe("Discord CDN and game-state capture contracts", () => {
       discord_message_id: null,
       channel_id: "509685530108362773",
       guild_id: "509679626763632640",
-      uploader: "12345",
+      uploader: "111111111111111111",
       uploader_handle: "captain",
       captured_at_utc: "2026-06-02T06:48:00.000Z",
       note: "after raid",
@@ -148,6 +148,14 @@ describe("Discord CDN and game-state capture contracts", () => {
       filename_stored: "064800000-state.png",
     };
     assert.equal(GameStateLineageSchema.safeParse(lineage).success, true);
+    assert.equal(
+      GameStateLineageSchema.safeParse({ ...lineage, uploader: "unknown" }).success,
+      true,
+    );
+    assert.equal(
+      GameStateLineageSchema.safeParse({ ...lineage, uploader: "12345" }).success,
+      false,
+    );
 
     const manifest = {
       version: 1,
