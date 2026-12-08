@@ -316,6 +316,15 @@ function sanitizeLine(input: unknown, fallback = "unknown", maxLength = 120): st
   return clean.length > 0 ? clean : fallback;
 }
 
+function redactArtifactText(input: unknown): string {
+  const clean = sanitizeLine(input, "no note", 120);
+  return clean
+    .replace(/\b(?:discord[_-]?bot[_-]?token|github[_-]?token|api[_-]?key|secret|bearer|password|credential)\b/gi, "[redacted]")
+    .replace(/\b[A-Za-z0-9_-]{32,}\b/g, (value) =>
+      value.length >= 32 ? "[redacted]" : value,
+    );
+}
+
 function parseAllowedGuildIds(raw: unknown): string[] {
   if (typeof raw !== "string") return [];
   return raw
@@ -1113,7 +1122,7 @@ export async function persistPreservedR2Reservation({
     filename: r2Key.split("/").at(-1) || "upload.bin",
     captured_at: capturedAt,
     uploader,
-    note,
+    note: redactArtifactText(note),
     size_bytes: size,
     status: "verification-preserved",
     r2_bucket: r2Bucket,
@@ -1121,8 +1130,8 @@ export async function persistPreservedR2Reservation({
     sha256,
     verification: "preserved",
     reconciliation: "required",
-    source_url: sourceUrl,
-    filename_original: filenameOriginal,
+    source_url: "link omitted in reservation",
+    filename_original: sanitizeFilename(filenameOriginal),
     content_type: contentType,
     guild_id: guildId ?? null,
     channel_id: channelId ?? null,
@@ -1138,7 +1147,14 @@ export async function persistPreservedR2Reservation({
 
   const reservations = await readPreservedReservations(readFileImpl);
   const registryEntry = {
-    ...indexEntry,
+    r2_bucket: r2Bucket,
+    r2_key: r2Key,
+    sha256,
+    size_bytes: size,
+    status: "verification-preserved",
+    verification: "preserved",
+    reconciliation: "required",
+    captured_at: capturedAt,
     index_path: indexPath,
   };
   await writeDailyJsonAtomic(

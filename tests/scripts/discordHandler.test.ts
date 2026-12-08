@@ -126,6 +126,26 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(calls, [["rev-parse", "--verify", "HEAD"]]);
   });
 
+  it("clearing an absent reservation is a no-op", async () => {
+    const mem = createMemFs();
+    const calls: string[][] = [];
+    const commit = await mod.clearPostOutcomeReservation({
+      r2Key: "2026-06-02/064800000-state.png",
+      ref: "automation-state",
+      runGit: async (args) => {
+        calls.push(args);
+        if (args[0] === "rev-parse") return "abc123";
+        return "";
+      },
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      renameImpl: mem.rename,
+    });
+    assert.equal(commit, "abc123");
+    assert.equal(calls.some((args) => args[0] === "commit"), false);
+    assert.equal(calls.some((args) => args[0] === "push"), false);
+  });
+
   it("redeem-status command reads history and patches Discord", async () => {
     const stdout = makeStdout();
     const stderr = makeStdout();
@@ -637,10 +657,10 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(mem.files.has("data/discord/game-state/2026-06-02/064800000-state.png.lineage.json"), false);
     const registry = JSON.parse(await mem.readFile("data/discord/game-state/_verification-reservations.json", "utf8"));
     assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
-    assert.equal(registry.reservations[0].filename_original, "state.png");
-    assert.equal(registry.reservations[0].guild_id, "g1");
-    assert.equal(registry.reservations[0].channel_id, "c1");
-    assert.equal(registry.reservations[0].source_url, "https://discord.com/channels/g1/c1/...");
+    assert.equal(registry.reservations[0].filename_original, undefined);
+    assert.equal(registry.reservations[0].guild_id, undefined);
+    assert.equal(registry.reservations[0].channel_id, undefined);
+    assert.equal(registry.reservations[0].source_url, undefined);
   });
 
   it("game-state preserves an R2 object after a GET network failure", async () => {
