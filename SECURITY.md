@@ -37,3 +37,6 @@ There is no fixed response-time commitment.
   patterns, and hosted workflows use GitHub OIDC against private Azure Blob
   Storage rather than echoing tokens in logs, but operators remain responsible
   for keeping `.env` files and live session artifacts local.
+- **Agent history is private repository state.** `.squad/agents/*/history.md`
+  files must never be tracked or committed. The artifact hygiene scanner and
+  the real-repository invariant test reject these paths before they reach a PR.

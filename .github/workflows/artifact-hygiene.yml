@@ -11,37 +11,29 @@ name: Artifact Hygiene
 
 on:
   pull_request:
-    paths:
-      - 'specs/**'
-      - 'plans/**'
-      - 'tasks/**'
-      - 'docs/**'
-      - 'README.md'
-      - 'SECURITY.md'
-      - 'CONTRIBUTING.md'
-      - 'CHANGELOG.md'
-      - 'LICENSE'
-      - 'NOTICE'
-      - 'THIRD_PARTY_NOTICES.md'
-      - 'config/**'
-      - '.github/**'
-      - 'data/digests/**'
-      - 'data/discord/**'
-      - 'data/crew/roster/**'
-      - 'discord/**'
-      - 'src/**'
-      - 'scripts/**'
-      - 'tests/**'
-      - 'api/**'
-      - 'web/**'
-      - 'worker/**'
-      - 'shared/**'
 
 permissions:
   contents: read
   pull-requests: write
 
 jobs:
+  privacy-ref-audit:
+    name: Audit public refs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Audit public branch, tag, and pull refs
+        run: |
+          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-agent-history
+
   hygiene-scan:
     name: Scan for secret leakage
     runs-on: ubuntu-latest
@@ -61,6 +53,7 @@ jobs:
       # not additional commits made on the base branch after the branch point.
       - name: Scan changed files for secrets
         id: scan
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           git fetch --no-tags --quiet origin "${{ github.base_ref }}"
@@ -81,9 +74,9 @@ jobs:
           FILES=()
           for file in "${CANDIDATES[@]}"; do
             case "$file" in
-              README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
+              package.json|README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
               specs/*|plans/*|tasks/*|docs/*|config/*|.github/*|data/digests/*|data/discord/*|\
-              data/crew/roster/*|discord/*|\
+              data/crew/roster/*|discord/*|.squad/*|.squad/**|agents/*|agents/**|\
               src/*|scripts/*|tests/*|api/*|web/*|worker/*|shared/*)
                 FILES+=("$file")
                 ;;
@@ -113,7 +106,7 @@ jobs:
               '',
               'This PR was **blocked by the artifact hygiene scanner**.',
               'One or more changed files contain patterns that match real tokens, API keys,',
-              'bearer credentials, or STFC account data.',
+              'bearer credentials, STFC account data, or private agent-history paths.',
               '',
               '### Why this matters',
               'Committed specs, plans, and tasks are indexed by search engines and AI systems.',

@@ -268,15 +268,16 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
       ),
       "artifact hygiene workflow changed-file case filter must include root provenance files",
     );
+    assert.doesNotMatch(
+      hygieneWorkflow,
+      /on:\r?\n\s+pull_request:\r?\n\s+paths:/,
+      "artifact hygiene must trigger on every pull request",
+    );
     for (const provenanceFile of ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md"]) {
       assert.match(
         hygieneScanner,
         new RegExp(`"${provenanceFile.replace(".", "\\.")}"`),
         `artifact hygiene scanner must watch ${provenanceFile}`,
-      );
-      assert.ok(
-        hygieneWorkflow.includes(`- '${provenanceFile}'`),
-        `artifact hygiene workflow must trigger for ${provenanceFile}`,
       );
       assert.ok(
         hygieneWorkflow.includes(provenanceFile),

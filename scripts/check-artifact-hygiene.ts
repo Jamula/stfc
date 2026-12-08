@@ -32,6 +32,8 @@ const WATCHED_PREFIXES = [
   "tasks/",
   "docs/",
   "config/",
+  ".squad/",
+  "agents/",
   ".github/",
   "data/digests/",
   "data/discord/",
@@ -58,6 +60,9 @@ const WATCHED_ROOT_FILES = new Set([
 
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;
 
+const FORBIDDEN_AGENT_HISTORY_PATH =
+  /(?:^|\/)\.squad\/agents\/[^/]+\/history\.md$/i;
+
 const PATTERNS: readonly SecretPattern[] = [
   {
     name: "JWT",
@@ -71,8 +76,8 @@ const PATTERNS: readonly SecretPattern[] = [
   },
   {
     name: "GITHUB_TOKEN",
-    regex: /gh[pousr]_[A-Za-z0-9]{36}/g,
-    description: "GitHub personal/OAuth/server/user access token (gh[pousr]_...)",
+    regex: /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+    description: "GitHub personal, OAuth, server, user, or fine-grained access token",
   },
   {
     name: "AWS_ACCESS_KEY",
@@ -110,15 +115,15 @@ const PATTERNS: readonly SecretPattern[] = [
 function getStagedFiles(): string[] {
   const out = execFileSync(
     "git",
-    ["diff", "--name-only", "--cached", "--diff-filter=ACMR"],
+    ["diff", "--name-only", "-z", "--cached", "--diff-filter=ACMR"],
     { encoding: "utf8" },
   );
-  return out.split("\n").filter(Boolean);
+  return out.split("\0").filter(Boolean);
 }
 
 function getAllTrackedFiles(): string[] {
-  const out = execFileSync("git", ["ls-files"], { encoding: "utf8" });
-  return out.split("\n").filter(Boolean);
+  const out = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" });
+  return out.split("\0").filter(Boolean);
 }
 
 function getChangedFiles(baseRef: string): string[] {
@@ -140,6 +145,7 @@ function readStagedFile(filePath: string): string {
 function isWatched(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
   return (
+    FORBIDDEN_AGENT_HISTORY_PATH.test(normalized) ||
     WATCHED_ROOT_FILES.has(normalized) ||
     (WATCHED_EXTENSIONS.test(normalized) &&
       WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)))
@@ -168,6 +174,16 @@ function scanFile(filePath: string, { staged = false }: { staged?: boolean } = {
   const normalizedPath = filePath.replace(/\\/g, "/");
   const lines = content.split("\n");
   const found: HygieneViolation[] = [];
+
+  if (FORBIDDEN_AGENT_HISTORY_PATH.test(normalizedPath)) {
+    found.push({
+      file: filePath,
+      line: 1,
+      pattern: "PERSONAL_AGENT_HISTORY",
+      description:
+        "Agent-history files are private session state and must not be tracked in public-facing repository refs",
+    });
+  }
 
   for (const pattern of PATTERNS) {
     if (pattern.appliesTo && !pattern.appliesTo.some((p) => normalizedPath.startsWith(p))) {

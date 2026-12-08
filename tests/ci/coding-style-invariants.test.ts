@@ -369,6 +369,37 @@ describe("coding style & repository manifest invariants", () => {
     assert.equal(checkIgnore.status, 0, "README.md.local-backup must remain gitignored");
   });
 
+  it("keeps agent-history session files out of tracked public-facing repository state", () => {
+    const lsFiles = spawnSync("git", ["ls-files", "-z"], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+    assert.ifError(lsFiles.error);
+    assert.equal(lsFiles.status, 0, `git ls-files failed: ${lsFiles.stderr}`);
+
+    const trackedPaths = lsFiles.stdout.split("\0").filter(Boolean);
+    const agentHistoryPaths = trackedPaths.filter((file) =>
+      /^\.squad\/agents\/[^/]+\/history\.md$/i.test(file.replace(/\\/g, "/")),
+    );
+    assert.deepEqual(
+      agentHistoryPaths,
+      [],
+      "Tracked .squad/agents/*/history.md files are private state and must not be published",
+    );
+
+    const checkIgnore = spawnSync(
+      "git",
+      ["check-ignore", "--no-index", "-q", "--", ".squad/agents/example/history.md"],
+      { cwd: REPO_ROOT },
+    );
+    assert.ifError(checkIgnore.error);
+    assert.equal(
+      checkIgnore.status,
+      0,
+      ".squad/agents/*/history.md must remain gitignored",
+    );
+  });
+
   it("keeps local OCR POC screenshots gitignored and prevents screenshot/video binaries under data/crew and tests", () => {
     const lsFiles = spawnSync("git", ["ls-files", "-z", "--", "data/crew", "tests"], {
       cwd: REPO_ROOT,
