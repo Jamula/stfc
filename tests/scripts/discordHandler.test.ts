@@ -103,8 +103,14 @@ describe("scripts/discord-handler.ts", () => {
     const source = readFileSync("scripts/discord-handler.ts", "utf8");
     const scanAt = source.indexOf("await runArtifactHygieneImpl();");
     const commitAt = source.indexOf('["commit", "--no-verify"');
+    const defaultBindingAt = source.indexOf("runArtifactHygieneImpl = defaultRunArtifactHygiene");
+    const defaultFunctionAt = source.indexOf("async function defaultRunArtifactHygiene()");
+    const scannerCommandAt = source.indexOf('"check-artifact-hygiene.ts"');
     assert.ok(scanAt >= 0);
     assert.ok(commitAt >= 0);
+    assert.ok(defaultBindingAt >= 0);
+    assert.ok(defaultFunctionAt >= 0);
+    assert.ok(scannerCommandAt >= 0);
     assert.ok(scanAt < commitAt, "artifact hygiene must run before the no-verify commit");
   });
 
@@ -1858,6 +1864,7 @@ describe("scripts/discord-handler.ts", () => {
       discordPatch,
       /R2 recovery: possibly remaining at stfc-game-state\/2026-06-02\/064800000-state\.png/,
     );
+    assert.match(discordPatch, /reconciliation required/);
   });
 
   it("R2 GET verification signs a bodyless read and hashes response bytes", async () => {
