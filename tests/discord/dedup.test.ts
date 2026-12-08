@@ -521,4 +521,31 @@ describe("cross-source discovery merge", () => {
     assert.equal(merged.invalidSightings, 2);
     assert.equal(merged.candidates.length, 0);
   });
+
+  it("redacts credential assignments retained in evidence snippets", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "SNIP26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/snippet/",
+        timestamp: "2026-11-20T10:00:00Z",
+        evidenceSnippet: "Use SNIP26 https://example.com/?access_token=secret123",
+      },
+      {
+        code: "CLNT26",
+        source: "discord-announcement",
+        permalink: "https://discord.com/channels/1/2/9",
+        timestamp: "2026-11-20T10:00:00Z",
+        evidenceSnippet: "Use CLNT26 client_secret=secret123",
+      },
+    ]);
+
+    const snip = merged.candidates.find((candidate) => candidate.code === "SNIP26");
+    assert.match(snip?.evidenceSnippet ?? "", /access_token=\[REDACTED\]/);
+    assert.doesNotMatch(snip?.evidenceSnippet ?? "", /secret123/);
+
+    const clnt = merged.candidates.find((candidate) => candidate.code === "CLNT26");
+    assert.match(clnt?.evidenceSnippet ?? "", /client_secret=\[REDACTED\]/);
+    assert.doesNotMatch(clnt?.evidenceSnippet ?? "", /secret123/);
+  });
 });

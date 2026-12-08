@@ -28,6 +28,16 @@ describe("redactString", () => {
   it("leaves benign strings alone", () => {
     assert.equal(redactString("plain string with no secrets"), "plain string with no secrets");
   });
+
+  it("redacts credential assignments in query strings and key-value snippets", () => {
+    const query = redactString("Use HONOR26 https://example.com/?access_token=secret123");
+    assert.doesNotMatch(query, /secret123/);
+    assert.match(query, /access_token=\[REDACTED\]/);
+
+    const assignment = redactString("Use HONOR26 client_secret=secret123");
+    assert.doesNotMatch(assignment, /secret123/);
+    assert.match(assignment, /client_secret=\[REDACTED\]/);
+  });
 });
 
 describe("redactValue", () => {
