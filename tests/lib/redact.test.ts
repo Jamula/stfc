@@ -39,6 +39,20 @@ describe("redactString", () => {
     assert.doesNotMatch(assignment, /secret123/);
     assert.match(assignment, /client_secret=\[REDACTED\]/);
   });
+
+  it("redacts complete quoted credential values including escaped characters", () => {
+    const password = redactString('password="first second"');
+    assert.equal(password, 'password="[REDACTED]"');
+
+    const json = redactString('{"client_secret":"left\\u0026right"}');
+    assert.equal(json, '{"client_secret":"[REDACTED]"}');
+
+    const escaped = redactString('password="first \\"second\\" third"');
+    assert.equal(escaped, 'password="[REDACTED]"');
+
+    const singleQuoted = redactString("password='first second'");
+    assert.equal(singleQuoted, "password='[REDACTED]'");
+  });
 });
 
 describe("redactValue", () => {
