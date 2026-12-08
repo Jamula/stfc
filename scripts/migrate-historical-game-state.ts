@@ -268,11 +268,21 @@ export async function buildHistoricalMigrationPlan({
       if (
         path.posix.basename(relativePath) === "manifest.json" ||
         path.posix.basename(relativePath) === "_index.json" ||
-        relativePath.endsWith(".lineage.json") ||
-        relativePath.endsWith(".gitkeep") ||
+        path.posix.basename(relativePath) === ".gitkeep" ||
         relativePath.includes("/.git/")
       ) {
         continue;
+      }
+      if (relativePath.endsWith(".lineage.json")) {
+        const blobPath = absolute.slice(0, -".lineage.json".length);
+        try {
+          const blobInfo = await lstat(blobPath);
+          if (blobInfo.isFile()) continue;
+        } catch (error: unknown) {
+          if (!(error && typeof error === "object" && "code" in error && error.code === "ENOENT")) {
+            throw error;
+          }
+        }
       }
       assertCanonicalMigrationPath(relativePath);
 
@@ -764,6 +774,12 @@ export async function executeHistoricalMigrationUpload({
         throw new Error(`historical blob changed during migration: ${file.relative_path}`);
       }
       currentUploadKey = file.r2_key;
+      if (!attempted_r2_keys.includes(file.r2_key)) {
+        attempted_r2_keys.push(file.r2_key);
+      }
+      if (!unresolved_r2_keys.includes(file.r2_key)) {
+        unresolved_r2_keys.push(file.r2_key);
+      }
       if (onExecutionUpdate) {
         await onExecutionUpdate(makeExecution());
       }
@@ -784,9 +800,12 @@ export async function executeHistoricalMigrationUpload({
         sha256: result.sha256,
         size_bytes: result.size,
       });
-      attempted_r2_keys.push(file.r2_key);
       if (result.sha256 !== file.sha256 || result.size !== file.size_bytes) {
         throw new Error(`R2 upload verification failed: ${file.r2_key}`);
+      }
+      const unresolvedIndex = unresolved_r2_keys.indexOf(file.r2_key);
+      if (unresolvedIndex >= 0) {
+        unresolved_r2_keys.splice(unresolvedIndex, 1);
       }
       journalFailureAfterSuccess = true;
       if (onExecutionUpdate) {
@@ -800,6 +819,12 @@ export async function executeHistoricalMigrationUpload({
     const cleanupFailures: string[] = [];
     const existingObjectRejection =
       error instanceof Error && /rejected existing object/.test(error.message);
+    if (existingObjectRejection && currentUploadKey) {
+      const unresolvedIndex = unresolved_r2_keys.indexOf(currentUploadKey);
+      if (unresolvedIndex >= 0) {
+        unresolved_r2_keys.splice(unresolvedIndex, 1);
+      }
+    }
     if (journalFailureAfterSuccess && currentUploadKey) {
       const journalFailure = `post-upload journal write failed for ${currentUploadKey}`;
       cleanup_failures.push(journalFailure);
@@ -1034,6 +1059,29 @@ export async function applyHistoricalMigrationRepository({
       JSON.stringify(execution.plan.files) !== JSON.stringify(plan.files)) {
     throw new Error("migration execution does not match the current repository plan");
   }
+  if (remoteConfig.accountId !== execution.account_id) {
+    throw new Error(
+      `R2 account mismatch for migration apply: execution=${execution.account_id}, requested=${remoteConfig.accountId}`,
+    );
+  }
+  if (remoteConfig.bucket !== plan.bucket) {
+    throw new Error(`R2 config bucket mismatch: ${remoteConfig.bucket} !== ${plan.bucket}`);
+  }
+  for (const file of plan.files) {
+    const remote = await remoteVerifyImpl({
+      config: remoteConfig,
+      key: file.r2_key,
+      fetchImpl,
+    });
+    if (
+      remote.bucket !== plan.bucket ||
+      remote.key !== file.r2_key ||
+      remote.sha256 !== file.sha256 ||
+      remote.size !== file.size_bytes
+    ) {
+      throw new Error(`historical remote object changed before repository apply: ${file.r2_key}`);
+    }
+  }
   const resolvedSource = path.resolve(sourceDir);
   for (const file of plan.files) {
     await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
@@ -1101,29 +1149,6 @@ export async function applyHistoricalMigrationRepository({
       const backupBuffer = await readFile(backupPath);
       if (backupBuffer.length !== file.size_bytes || sha256Hex(backupBuffer) !== file.sha256) {
         throw new Error(`historical blob backup verification failed: ${file.relative_path}`);
-      }
-    }
-    if (remoteConfig.accountId !== execution.account_id) {
-      throw new Error(
-        `R2 account mismatch for migration apply: execution=${execution.account_id}, requested=${remoteConfig.accountId}`,
-      );
-    }
-    if (remoteConfig.bucket !== plan.bucket) {
-      throw new Error(`R2 config bucket mismatch: ${remoteConfig.bucket} !== ${plan.bucket}`);
-    }
-    for (const file of plan.files) {
-      const remote = await remoteVerifyImpl({
-        config: remoteConfig,
-        key: file.r2_key,
-        fetchImpl,
-      });
-      if (
-        remote.bucket !== remoteConfig.bucket ||
-        remote.key !== file.r2_key ||
-        remote.sha256 !== file.sha256 ||
-        remote.size !== file.size_bytes
-      ) {
-        throw new Error(`historical remote object changed before repository apply: ${file.r2_key}`);
       }
     }
     execution.repository_applied = true;
