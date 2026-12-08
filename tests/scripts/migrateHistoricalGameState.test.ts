@@ -700,6 +700,25 @@ describe("historical game-state migration", () => {
       });
       assert.doesNotThrow(() => validateHistoricalMigrationExecution(created));
       assert.equal(created.uploaded.length, 1);
+      assert.throws(
+        () => reconcileHistoricalMigrationExecution({
+          execution: created,
+          key: "missing-key",
+          outcome: "absent",
+        }),
+        /not an unresolved migration outcome/,
+      );
+      await rollbackHistoricalMigrationUpload({
+        execution: created,
+        authorization,
+        config,
+        deleteImpl: async ({ key }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: "",
+          size: 0,
+        }),
+      });
 
       const absent = await makeUncertain();
       reconcileHistoricalMigrationExecution({
@@ -709,6 +728,18 @@ describe("historical game-state migration", () => {
       });
       assert.doesNotThrow(() => validateHistoricalMigrationExecution(absent));
       assert.equal(absent.uploaded.length, 0);
+      absent.repository_applied = true;
+      absent.unresolved_r2_keys = [key];
+      absent.attempted_r2_keys = [key];
+      absent.execution_sha256 = hashHistoricalMigrationExecution(absent);
+      assert.throws(
+        () => reconcileHistoricalMigrationExecution({
+          execution: absent,
+          key,
+          outcome: "absent",
+        }),
+        /applied migration execution/,
+      );
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

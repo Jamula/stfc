@@ -556,9 +556,11 @@ blob removal.
 - If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
   Verify each key by an owner-authorized R2 reconciliation and remove or retain
   it deliberately; do not edit that state solely to make apply eligible.
-- Apply and rollback use `<execution-file>.lock` to serialize lifecycle work.
-  Remove the lock file only after confirming no migration process is running
-  and inspecting the execution journal. Do not remove it while a process is active.
+- Apply, upload, reconcile, restore, and rollback use both
+  `<execution-file>.lock` and the OS temporary
+  `stfc-migration-lifecycle-<identity>.lock` shared lifecycle lock. Remove stale
+  lock files only after confirming no migration process is running and
+  inspecting the execution journal. Do not remove locks while a process is active.
 - Repository application requires the matching execution file and owner
   authorization. It writes manifests, lineage JSON, and `_index.json`, removes
   listed blobs only after metadata and invariants pass, and prints a backup
