@@ -1540,9 +1540,8 @@ async function handleGameStateCommand({
         error instanceof Error ? error.message : String(error);
       const cleanupFailure =
         cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
-      let reservationCommit: string;
       try {
-        reservationCommit = await persistPreservedR2Reservation({
+        await persistPreservedR2Reservation({
           indexPath,
           r2Bucket: r2Config.bucket,
           r2Key,
@@ -1592,7 +1591,7 @@ async function handleGameStateCommand({
         );
       }
       throw new R2VerificationFailureError(
-        `${verificationFailure}; cleanup failed: ${cleanupFailure}; recovery reservation: ${indexPath} @ ${reservationCommit}; reconciliation required before another capture`,
+        `${verificationFailure}; cleanup failed: ${cleanupFailure}; recovery reservation: ${indexPath}; reconciliation required before another capture`,
         {
           preserveObject: true,
           recoveryLocation: `${r2Config.bucket}/${r2Key}`,
