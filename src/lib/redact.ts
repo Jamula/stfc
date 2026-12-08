@@ -19,7 +19,7 @@ const UNQUOTED_CREDENTIAL_RE = new RegExp(
   `(\\b${CREDENTIAL_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)([^"'\\s&#)}\\[\\],]+)`,
   "gi",
 );
-const QUERY_CODE_RE = /([?&])(code)(["']?\s*[:=]\s*)([^&#\s]+)/gi;
+const QUERY_CODE_RE = /([?&])(code)(["']?\s*[:=]\s*)([^&#\s"'<>},\]]+)/gi;
 
 export function redactString(input: string): string {
   return input

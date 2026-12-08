@@ -522,6 +522,26 @@ describe("cross-source discovery merge", () => {
     assert.equal(merged.candidates.length, 0);
   });
 
+  it("rejects camel-case sensitive token query keys in permalinks", () => {
+    const merged = mergeDiscoverySightings([
+      {
+        code: "CAML26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/camel/?refreshToken=secret123",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+      {
+        code: "IDTK26",
+        source: "reddit-rss",
+        permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/camel/?idToken=secret123",
+        timestamp: "2026-11-20T10:00:00Z",
+      },
+    ]);
+
+    assert.equal(merged.invalidSightings, 2);
+    assert.equal(merged.candidates.length, 0);
+  });
+
   it("redacts credential assignments retained in evidence snippets", () => {
     const merged = mergeDiscoverySightings([
       {

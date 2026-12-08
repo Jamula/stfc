@@ -72,6 +72,15 @@ describe("redactString", () => {
     );
   });
 
+  it("preserves following JSON fields when redacting a query code", () => {
+    const logged = redactForLog({
+      url: "https://example.com/?code=secret123",
+      status: "access-denied",
+    });
+    assert.doesNotMatch(logged, /secret123/);
+    assert.match(logged, /"status":"access-denied"/);
+  });
+
   it("redacts refresh and other sensitive token fields", () => {
     assert.equal(
       redactString("refresh_token=secret123"),

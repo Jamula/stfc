@@ -169,7 +169,10 @@ function normalizePermalink(raw: string, source: DiscoverySource): string | unde
     const credentialKeyPattern =
       /(?:^|[_-])(access[_-]?token|api[_-]?key|auth(?:entication|orization|[_-]?code)?|bearer|client[_-]?secret|code|credential|key|password|secret|session|sig(?:nature)?|token)(?:$|[_-])/i;
     for (const key of parsed.searchParams.keys()) {
-      if (credentialKeyPattern.test(key)) return undefined;
+      const normalizedKey = key
+        .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
+        .toLowerCase();
+      if (credentialKeyPattern.test(normalizedKey)) return undefined;
     }
     const host = parsed.hostname.toLowerCase();
     if (
