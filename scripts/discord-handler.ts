@@ -1914,7 +1914,7 @@ async function handleGameStateCommand({
         } catch (confirmationError: unknown) {
           publicationUncertain = true;
           throw new R2PreservationError(
-            `Game-state publication uncertain; preserved R2 object ${upload.bucket}/${upload.key}: ${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}`,
+            `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain (${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}); original push failed (${error instanceof Error ? error.message : String(error)})`,
             { cause: new AggregateError([error, confirmationError]) },
           );
         }

@@ -439,6 +439,7 @@ describe("/game-state command", () => {
         if (args[0] === "rev-parse") return "abc123\n";
         return "";
       },
+      runArtifactHygieneImpl: async () => {},
       fetchImpl: async (url: string, init: { method?: string; body?: Buffer } = {}) => {
         const parsed = new URL(url);
         if (parsed.hostname === "cdn.discordapp.com" || parsed.hostname === "media.discordapp.net") {

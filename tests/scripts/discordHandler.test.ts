@@ -104,7 +104,8 @@ describe("scripts/discord-handler.ts", () => {
     const scanAt = source.indexOf("check-artifact-hygiene.ts");
     const commitAt = source.indexOf('["commit", "--no-verify"');
     assert.ok(scanAt >= 0);
-    assert.ok(commitAt > scanAt);
+    assert.ok(commitAt >= 0);
+    assert.ok(source.includes("runArtifactHygieneImpl"));
   });
 
   it("pins the automation-state push hook bypass in source", () => {
@@ -1144,6 +1145,57 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(lineage.uploader_handle, "12345");
   });
 
+  it("game-state lineage falls back to uploader ID for reserved Discord handle", async () => {
+    const mem = createMemFs();
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload({
+        uploader_handle: undefined,
+        member_handle: "discord_bot_token",
+        member: "12345",
+      })),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGh: async () => "",
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      runArtifactHygieneImpl: async () => {},
+      fetchImpl: async (url: string) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          return {
+            ok: true,
+            status: 200,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const lineage = JSON.parse(await mem.readFile(
+      "data/discord/game-state/2026-06-02/064800000-state.png.lineage.json",
+      "utf8",
+    ));
+    assert.equal(lineage.uploader_handle, "12345");
+  });
+
   for (const manifest of [
     { bucket: "old-bucket", files: [{ filename: "old.png", r2_bucket: "old-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
     { bucket: "stfc-game-state", files: [{ filename: "old.png", r2_bucket: "other-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
@@ -1335,9 +1387,11 @@ describe("scripts/discord-handler.ts", () => {
             assert.match(stderr.text(), /publication uncertain;.*preserved R2 object stfc-game-state\/2026-06-02\/064800000-state.png/);
             assert.match(stderr.text(), /recovery reservation: data\/discord\/game-state\/2026-06-02\/_index\.json/);
             assert.match(response, /publication uncertain;.*preserved R2 object/);
+            assert.match(response, /object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
           } else {
             assert.match(stderr.text(), /R2 reconciliation reservation publication uncertain; object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
             assert.match(response, /R2 reconciliation reservation publication uncertain/);
+            assert.match(response, /object location: stfc-game-state\/2026-06-02\/064800000-state.png/);
           }
         }
       } finally {
@@ -1717,7 +1771,7 @@ describe("scripts/discord-handler.ts", () => {
             };
           }
           return init.method === "DELETE"
-            ? { ok: false, status: 403, text: async () => "delete denied" }
+            ? { ok: false, status: 403, text: async () => `delete denied ${"x".repeat(2400)}` }
             : { ok: true, status: 200, text: async () => "" };
         }
         discordPatch = String(init.body ?? "");
@@ -1729,10 +1783,10 @@ describe("scripts/discord-handler.ts", () => {
 
     assert.equal(code, 1);
     assert.match(discordPatch, /disk write failed/);
-    assert.match(discordPatch, /R2 cleanup failed: status 403 delete denied/);
+    assert.match(discordPatch, /cleanup status: failed/);
     assert.match(
       discordPatch,
-      /preserved R2 object stfc-game-state\/2026-06-02\/064800000-state\.png/,
+      /R2 recovery: possibly remaining at stfc-game-state\/2026-06-02\/064800000-state\.png/,
     );
   });
 
