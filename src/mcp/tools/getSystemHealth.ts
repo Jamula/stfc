@@ -96,7 +96,7 @@ function computeAgeSeconds(observedAt: string | null, nowMs: number): number | n
   return Math.max(0, Math.round((nowMs - ts) / 1000));
 }
 
-function parseDegradedGiftSummary(raw: string): {
+function parseDegradedGiftSummary(raw: string, nowMs: number): {
   valid: boolean;
   degradedAccountCount: number;
   degradedGiftCount: number;
@@ -152,7 +152,12 @@ function parseDegradedGiftSummary(raw: string): {
           return { valid: false, degradedAccountCount: 0, degradedGiftCount: 0, activeBackoffCount: 0 };
         }
         degradedGiftCount += 1;
-        if (typeof giftState.nextAttemptAt === "string") activeBackoffCount += 1;
+        if (
+          typeof giftState.nextAttemptAt === "string" &&
+          Date.parse(giftState.nextAttemptAt) > nowMs
+        ) {
+          activeBackoffCount += 1;
+        }
       }
     }
     return { valid: true, degradedAccountCount, degradedGiftCount, activeBackoffCount };
@@ -258,7 +263,7 @@ export async function runGetSystemHealth(
       : null;
   const degradedSummary =
     degradedStateFile.status === "available" && degradedStateFile.content !== undefined
-      ? parseDegradedGiftSummary(degradedStateFile.content)
+      ? parseDegradedGiftSummary(degradedStateFile.content, nowMs)
       : null;
   const latestRedeemRun = redeemRuns.runs[0];
   const latestHistoryTs = parsedHistory?.rows[0]?.timestampUtc ?? null;

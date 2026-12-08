@@ -92,7 +92,7 @@ function isReadOnlyToolName(name: string): name is ReadOnlyToolName {
   return (READ_ONLY_TOOL_NAMES as readonly string[]).includes(name);
 }
 
-function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
+export function isJsonRpcRequest(value: unknown): value is JsonRpcRequest {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const obj = value as Record<string, unknown>;
   if (obj.jsonrpc !== "2.0" || typeof obj.method !== "string" || obj.method.length === 0) {

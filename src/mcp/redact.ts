@@ -18,10 +18,12 @@ export const MAX_GIFT_TITLE_LEN = 120;
 
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AWS_KEY_RE = /\bAKIA[0-9A-Z]{16}\b/g;
-const API_KEY_ASSIGN_RE = /\b(api[_-]?key|secret|password)\s*[:=]\s*["']?[^\s"',}]+["']?/gi;
-const COOKIE_HEADER_RE = /\b(cookie|set-cookie)\s*[:=]\s*[^\r\n]+/gi;
+const API_KEY_ASSIGN_RE =
+  /\b(api[_-]?key|secret|password)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[^\s"',}]+(?:\\*["'])?/gi;
+const COOKIE_HEADER_RE =
+  /\b(cookie|set-cookie)(?:\\*["'])?\s*[:=]\s*[^\r\n]+/gi;
 const SENSITIVE_ID_ASSIGN_RE =
-  /\b(account_id|player_id|user_id|alliance_id|scopely_id|bundle_id|order_id|transaction_id|balance)\s*[:=]\s*["']?[A-Za-z0-9._-]{3,}["']?/gi;
+  /\b(account_id|player_id|user_id|alliance_id|scopely_id|bundle_id|order_id|transaction_id|balance)(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?[A-Za-z0-9._-]{3,}(?:\\*["'])?/gi;
 const R2_URL_RE = /https?:\/\/[^\s"'<>]*r2\.cloudflarestorage\.com[^\s"'<>]*/gi;
 const GAME_STATE_PATH_RE = /\bdata\/discord\/game-state\/[^\s"'<>]+/gi;
 const PRIVATE_BLOB_URL_RE = /https?:\/\/[^\s"'<>]*\.blob\.core\.windows\.net[^\s"'<>]*/gi;

@@ -128,6 +128,12 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const TIME_RE = /^\d{2}:\d{2}$/;
 const SEP_ROW_RE = /^\s*\|\s*-{3,}\s*(\|\s*-{3,}\s*)+\|\s*$/;
 const SEED_BANNER_RE = /frozen seed/i;
+const EXPECTED_HISTORY_HEADER = [
+  "Date (UTC)",
+  "Time (UTC)",
+  "Account",
+  "Gifts claimed",
+] as const;
 
 /**
  * Parse `docs/redeem-history.md` Markdown rows cleanly across LF and CRLF line
@@ -139,7 +145,24 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
   const sepIdx = lines.findIndex((line) => SEP_ROW_RE.test(line));
   const isSeedFile = SEED_BANNER_RE.test(normalized);
 
-  if (sepIdx === -1) {
+  if (sepIdx < 1) {
+    return {
+      rows: [],
+      isSeedFile: false,
+      tableFound: false,
+      malformedRowCount: 0,
+    };
+  }
+  const headerLine = lines[sepIdx - 1]!.trim();
+  const headerCells =
+    headerLine.startsWith("|") && headerLine.endsWith("|") ? splitMarkdownRow(headerLine) : [];
+  if (
+    headerCells.length !== EXPECTED_HISTORY_HEADER.length ||
+    headerCells.some(
+      (cell, index) =>
+        cell.toLowerCase() !== EXPECTED_HISTORY_HEADER[index]!.toLowerCase(),
+    )
+  ) {
     return {
       rows: [],
       isSeedFile: false,
@@ -152,7 +175,13 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
   let malformedRowCount = 0;
   for (let i = sepIdx + 1; i < lines.length; i++) {
     const line = lines[i]!.trim();
-    if (!line.startsWith("|") || !line.endsWith("|")) continue;
+    if (line.length === 0) continue;
+    const looksLikeClaimRow = line.startsWith("|") || /^\d{4}-\d{2}-\d{2}\b/.test(line);
+    if (!looksLikeClaimRow) continue;
+    if (!line.endsWith("|")) {
+      malformedRowCount += 1;
+      continue;
+    }
     const cells = splitMarkdownRow(line);
     if (cells.length !== 4) {
       malformedRowCount += 1;
@@ -181,6 +210,10 @@ export function parseRedeemHistoryMarkdown(markdown: string): ParsedRedeemHistor
       .split(",")
       .map((item) => item.trim())
       .filter((item) => item.length > 0);
+    if (giftsClaimed.length === 0) {
+      malformedRowCount += 1;
+      continue;
+    }
 
     rows.push({ dateUtc, timeUtc, timestampUtc, account, giftsClaimed });
   }

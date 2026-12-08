@@ -13,7 +13,11 @@
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
 import type { McpAuthenticator } from "./auth.ts";
-import { JSON_RPC_ERRORS, StfcCompanionMcpServer } from "./server.ts";
+import {
+  JSON_RPC_ERRORS,
+  StfcCompanionMcpServer,
+  isJsonRpcRequest,
+} from "./server.ts";
 
 export const DEFAULT_MAX_STDIO_LINE_BYTES = 64 * 1024;
 
@@ -46,11 +50,26 @@ export async function runStdioMcpTransport(opts: StdioMcpTransportOptions): Prom
     output.write(`${JSON.stringify(response)}\n`);
   };
 
-  const chargeLine = (action: string): { requestId: string; blocked: boolean } => {
+  const chargeLine = (
+    action: string,
+  ): {
+    requestId: string;
+    blocked: ReturnType<StfcCompanionMcpServer["checkRateLimit"]>;
+  } => {
     const requestId = randomUUID();
     const blocked = opts.mcpServer.checkRateLimit(principal, "stdio", action, requestId);
-    if (blocked?.response) writeResponse(blocked.response);
-    return { requestId, blocked: blocked !== null };
+    return { requestId, blocked };
+  };
+
+  const writeRateLimited = (
+    blocked: NonNullable<ReturnType<StfcCompanionMcpServer["checkRateLimit"]>>,
+    parsed?: unknown,
+  ): void => {
+    if (isJsonRpcRequest(parsed) && parsed.id === undefined) return;
+    const response = blocked.response;
+    if (!response) return;
+    const id = isJsonRpcRequest(parsed) ? (parsed.id ?? null) : null;
+    writeResponse({ ...response, id });
   };
 
   const processLine = async (rawBuf: Buffer): Promise<void> => {
@@ -62,26 +81,13 @@ export async function runStdioMcpTransport(opts: StdioMcpTransportOptions): Prom
     if (lineBuf.length === 0) return;
 
     const charge = chargeLine("mcp:stdio_request");
-    if (charge.blocked) return;
 
     const trimmed = lineBuf.toString("utf8").trim();
     if (trimmed.length === 0) {
-      writeResponse({
-        jsonrpc: "2.0",
-        id: null,
-        error: {
-          code: JSON_RPC_ERRORS.PARSE_ERROR,
-          message: "Invalid JSON-RPC line.",
-        },
-      });
-      return;
-    }
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(trimmed);
-    } catch {
-      writeResponse({
+      if (charge.blocked) {
+        writeRateLimited(charge.blocked);
+      } else {
+        writeResponse({
           jsonrpc: "2.0",
           id: null,
           error: {
@@ -89,18 +95,47 @@ export async function runStdioMcpTransport(opts: StdioMcpTransportOptions): Prom
             message: "Invalid JSON-RPC line.",
           },
         });
+      }
+      return;
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      if (charge.blocked) {
+        writeRateLimited(charge.blocked);
+      } else {
+        writeResponse({
+          jsonrpc: "2.0",
+          id: null,
+          error: {
+            code: JSON_RPC_ERRORS.PARSE_ERROR,
+            message: "Invalid JSON-RPC line.",
+          },
+          });
+      }
       return;
     }
 
     if (Array.isArray(parsed)) {
-      writeResponse({
+      if (charge.blocked) {
+        writeRateLimited(charge.blocked);
+      } else {
+        writeResponse({
           jsonrpc: "2.0",
           id: null,
           error: {
             code: JSON_RPC_ERRORS.INVALID_REQUEST,
             message: "Batch arrays are not supported over stdio transport.",
           },
-        });
+          });
+      }
+      return;
+    }
+
+    if (charge.blocked) {
+      writeRateLimited(charge.blocked, parsed);
       return;
     }
 
@@ -118,15 +153,18 @@ export async function runStdioMcpTransport(opts: StdioMcpTransportOptions): Prom
 
   const emitOversizedError = (): void => {
     const charge = chargeLine("mcp:stdio_oversized");
-    if (charge.blocked) return;
-    writeResponse({
+    if (charge.blocked) {
+      writeRateLimited(charge.blocked);
+    } else {
+      writeResponse({
         jsonrpc: "2.0",
         id: null,
         error: {
           code: JSON_RPC_ERRORS.INVALID_REQUEST,
           message: `Input line exceeds ${maxLineBytes}-byte limit.`,
         },
-      });
+        });
+    }
   };
 
   for await (const rawChunk of input) {

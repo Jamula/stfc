@@ -380,6 +380,7 @@ describe("MCP tool: get_system_health", () => {
           accounts: {
             hashed_key_1: {
               bundle_42: { streak: 3, title: "Daily", nextAttemptAt: "2026-12-07T00:00:00.000Z" },
+              bundle_43: { streak: 2, title: "Old", nextAttemptAt: "2026-12-06T20:00:00.000Z" },
             },
           },
         }),
@@ -1108,7 +1109,17 @@ describe("MCP tool: get_redeem_codes", () => {
             },
           ],
           alreadyKnown: [],
-          deferredCap: [],
+          deferredCap: [
+            {
+              code: "DEFERREDCAP",
+              source: {
+                channelLabel: "promo-codes",
+                timestamp: "2026-12-04T07:00:00.000Z",
+                jumpLink:
+                  "https://discord.com/channels/999999999999999999/222222222222222222/111111111111111114",
+              },
+            },
+          ],
         },
         health: {
           finishedAt: "2026-12-06T22:00:00.000Z",
@@ -1176,6 +1187,12 @@ describe("MCP tool: get_redeem_codes", () => {
       assert.equal(mixedSources.lastKnownAttempt.attemptedAt, null);
       assert.equal(mixedSources.lastKnownAttempt.outcome, "TRANSIENT");
       assert.equal(mixedSources.lifecycleState, "attempted_not_redeemed");
+      const deferredCap = byCode.get("DEFERREDCAP")!;
+      assert.equal(deferredCap.attempted, true);
+      assert.equal(deferredCap.successfullyRedeemed, true);
+      assert.equal(deferredCap.lifecycleState, "successfully_redeemed");
+      assert.equal(deferredCap.lastKnownAttempt.attemptedAt, null);
+      assert.equal(deferredCap.lastKnownAttempt.accountCount, null);
     } finally {
       fx.cleanup();
     }
@@ -1614,6 +1631,9 @@ describe("MCP tool: get_redeem_history", () => {
           "| --- | --- | --- | --- |",
           "| 2026-12-06 | 22:30 | Main | Daily Chest |",
           "| 2026-02-30 | 22:30 | Alt | Invalid |",
+          "| 2026-12-06 | 24:00 | Alt | Invalid time |",
+          "| 2026-12-06 | 23:00 | Main | |",
+          "| 2026-12-06 | 23:30 | Main | truncated",
         ].join("\n"),
       );
       result = await runGetRedeemHistory(
@@ -1626,7 +1646,21 @@ describe("MCP tool: get_redeem_history", () => {
       );
       assert.equal(result.availability, "partial");
       assert.equal(result.entries.length, 1);
-      assert.ok(result.notes.some((note) => /Skipped 1 malformed claim row/.test(note)));
+      assert.ok(result.notes.some((note) => /Skipped 4 malformed claim row/.test(note)));
+
+      writeFileSync(
+        path.join(fx.dir, "docs", "redeem-history.md"),
+        ["| --- | --- | --- | --- |"].join("\n"),
+      );
+      result = await runGetRedeemHistory(
+        {},
+        {
+          dataSource: new LocalFilesystemDataSource({ repoRoot: fx.dir }),
+          principal: OWNER_PRINCIPAL,
+          now: () => new Date("2026-12-06T23:00:00.000Z"),
+        },
+      );
+      assert.equal(result.availability, "unavailable");
     } finally {
       fx.cleanup();
     }

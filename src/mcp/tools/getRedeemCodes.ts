@@ -669,7 +669,9 @@ export async function runGetRedeemCodes(
 
     // Determine attempted vs redeemed vs dead truthfully (never infer from promo-codes.txt or dedup-only alreadyKnown).
     const candidateRedeemed = candidateData.redeemedCodes.has(code);
-    const digestRedeemed = digestObs.some((o) => o.bucket === "redeemed");
+    const digestRedeemed = digestObs.some(
+      (o) => o.bucket === "redeemed" || o.bucket === "deferredCap",
+    );
     const successfullyRedeemed = candidateRedeemed || digestRedeemed;
 
     // Collect every chronological attempt observation across sources so
@@ -815,7 +817,7 @@ export async function runGetRedeemCodes(
     }
 
     for (const obs of digestObs) {
-      if (obs.bucket === "redeemed") {
+      if (obs.bucket === "redeemed" || obs.bucket === "deferredCap") {
         attempts.push({
           outcome: "CODE_REDEEMED",
           attemptedAt: null,

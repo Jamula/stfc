@@ -542,13 +542,14 @@ describe("MCP Stdio protocol end-to-end", () => {
       .join("")
       .split("\n")
       .filter((line) => line.trim().length > 0)
-      .map((line) => JSON.parse(line) as { error?: { code: number } });
+      .map((line) => JSON.parse(line) as { id?: number | null; error?: { code: number } });
     assert.equal(responses.length, 5);
     assert.equal(responses[0]!.error?.code, JSON_RPC_ERRORS.PARSE_ERROR);
     assert.equal(responses[1]!.error?.code, JSON_RPC_ERRORS.INVALID_REQUEST);
     assert.equal(responses[2]!.error?.code, JSON_RPC_ERRORS.INVALID_REQUEST);
     assert.equal(responses[3]!.error?.code, JSON_RPC_ERRORS.PARSE_ERROR);
     assert.equal(responses[4]!.error?.code, JSON_RPC_ERRORS.RATE_LIMITED);
+    assert.equal(responses[4]!.id, 1);
   });
 
   it("charges accepted stdio requests once", async () => {
@@ -593,6 +594,39 @@ describe("MCP Stdio protocol end-to-end", () => {
     assert.equal(responses[0]!.id, 1);
     assert.deepEqual(responses[0]!.result, {});
     assert.equal(responses[1]!.error?.code, JSON_RPC_ERRORS.RATE_LIMITED);
+    assert.equal(responses[1]!.id, 2);
+  });
+
+  it("suppresses rate-limit responses for stdio notifications", async () => {
+    const dataSource = new LocalFilesystemDataSource({ repoRoot: REPO_ROOT });
+    const mcpServer = new StfcCompanionMcpServer({
+      dataSource,
+      rateLimiter: new McpRateLimiter({
+        windowMs: 60_000,
+        maxPerPrincipal: 1,
+        maxGlobal: 10,
+      }),
+    });
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const chunks: string[] = [];
+    output.on("data", (chunk: Buffer) => chunks.push(chunk.toString("utf8")));
+
+    const done = runStdioMcpTransport({
+      mcpServer,
+      authenticator: createTestAuthenticator(),
+      authToken: OWNER_TOKEN,
+      input,
+      output,
+    });
+    input.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) + "\n");
+    input.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
+    input.end();
+    await done;
+
+    const responses = chunks.join("").split("\n").filter((line) => line.trim().length > 0);
+    assert.equal(responses.length, 1);
+    assert.equal((JSON.parse(responses[0]!) as { id: number }).id, 1);
   });
 });
 

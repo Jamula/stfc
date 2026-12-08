@@ -390,6 +390,21 @@ describe("MCP redaction, payload bounds, and audit logging", () => {
     assert.equal(redactMcpString("cookie: session=xyz"), "cookie: [REDACTED]");
     assert.equal(sanitizeGiftTitle("12345"), "[REDACTED-ID]");
     assert.equal(sanitizeGiftTitle("Daily Gift 12345"), "Daily Gift 12345");
+    const embeddedJson = redactMcpString(
+      'note {"player_id":"1234567","api_key":"exampleCredential","cookie":"session=abc"}',
+    );
+    assert.doesNotMatch(embeddedJson, /1234567|exampleCredential|session=abc/);
+    assert.match(embeddedJson, /\[REDACTED-ID\]/);
+    assert.match(embeddedJson, /\[REDACTED\]/);
+    const nestedEmbeddedJson = JSON.stringify(
+      JSON.stringify({
+        player_id: "7654321",
+        api_key: "nestedCredential",
+        cookie: "nestedSession=abc",
+      }),
+    );
+    const redactedNestedJson = redactMcpString(nestedEmbeddedJson);
+    assert.doesNotMatch(redactedNestedJson, /7654321|nestedCredential|nestedSession=abc/);
   });
 
   it("enforces hard byte ceilings across the complete MCP response envelope via deterministic list truncation", () => {
