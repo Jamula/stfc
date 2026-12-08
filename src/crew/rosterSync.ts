@@ -73,7 +73,10 @@ export function createSafeRosterSyncTimestamp(now: Date): string {
 }
 
 export function createRosterSyncBranch(account: string, now: Date): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(account)) {
+  if (
+    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(account) ||
+    account.includes("..")
+  ) {
     throw new RosterSyncError("Invalid roster account for PR branch.");
   }
   return `roster-sync/${account}-${createSafeRosterSyncTimestamp(now)}`;

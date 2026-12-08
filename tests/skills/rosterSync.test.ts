@@ -114,6 +114,15 @@ function parsedUrls(text: string): URL[] {
     .map((token) => new URL(token));
 }
 
+function assertGitHubPullRequestUrl(value: string | undefined): void {
+  assert.ok(value);
+  const url = new URL(value);
+  assert.equal(url.protocol, "https:");
+  assert.equal(url.hostname, "github.com");
+  assert.equal(url.port, "");
+  assert.equal(url.pathname, "/Jamula/stfc/pull/499");
+}
+
 describe("roster sync PR automation", () => {
   it("requires an explicit bounded R2 batch contract", async () => {
     const dir = await rosterSyncTestDirectory("r2-contract");
@@ -446,9 +455,8 @@ describe("roster sync PR automation", () => {
       assert.equal(calls.some((call) => call.args[0] === "add"), true);
       assert.equal(calls.some((call) => call.args.includes("commit")), true);
       assert.equal(calls.some((call) => call.command === "gh"), true);
-      assert.equal(
+      assertGitHubPullRequestUrl(
         (result.result as { pr?: { url?: string } }).pr?.url,
-        "https://github.com/Jamula/stfc/pull/499",
       );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -462,6 +470,40 @@ describe("roster sync PR automation", () => {
       createRosterSyncBranch("main", now),
       "roster-sync/main-2026-12-06T20-38-36Z",
     );
+    assert.throws(
+      () => createRosterSyncBranch("main..backup", now),
+      /Invalid roster account/,
+    );
+  });
+
+  it("rejects double-dot accounts before open-pr work starts", async () => {
+    const dir = await rosterSyncTestDirectory("invalid-pr-account");
+    try {
+      const { runner, calls } = skillPublicationRunner({
+        rosterPath: path.join(dir, "roster", "main..backup.yaml"),
+      });
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main..backup",
+          "--screenshots",
+          path.join(dir, "missing-capture.json"),
+          "--open-pr",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        commandRunner: runner,
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(result.result, { error: "missing-or-invalid-account" });
+      assert.equal(calls.length, 0);
+      await assert.rejects(fs.access(path.join(dir, "missing-capture.json")));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   });
 
   it("fetches main, rejects a stale HEAD, and never creates a branch", async () => {
@@ -612,7 +654,7 @@ describe("roster sync PR automation", () => {
       runner,
     });
 
-    assert.equal(result.url, "https://github.com/Jamula/stfc/pull/499");
+    assertGitHubPullRequestUrl(result.url);
     assert.equal(calls.length, 1);
     assert.equal(calls[0]?.command, "gh");
     assert.ok(calls[0]?.args.includes("--draft"));
@@ -664,10 +706,7 @@ describe("roster sync PR automation", () => {
       const outcome = result.result as {
         pr?: { url?: string; branch?: string };
       };
-      assert.equal(
-        outcome.pr?.url,
-        "https://github.com/Jamula/stfc/pull/499",
-      );
+      assertGitHubPullRequestUrl(outcome.pr?.url);
       assert.equal(
         outcome.pr?.branch,
         "roster-sync/main-2026-12-06T20-38-36Z",
@@ -687,10 +726,15 @@ describe("roster sync PR automation", () => {
       assert.ok(pushIndex < ghIndex);
       assert.deepEqual(calls[ghIndex]?.args.slice(0, 2), ["pr", "create"]);
       assert.ok(calls[ghIndex]?.args.includes("--draft"));
-      assert.ok(logs.some((line) =>
-        line.includes("https://github.com/Jamula/stfc/pull/499") &&
-        line.includes("roster-sync/main-2026-12-06T20-38-36Z")
-      ));
+      assert.ok(logs.some((line) => {
+        const [url] = parsedUrls(line);
+        return (
+          url?.protocol === "https:" &&
+          url.hostname === "github.com" &&
+          url.pathname === "/Jamula/stfc/pull/499" &&
+          line.includes("roster-sync/main-2026-12-06T20-38-36Z")
+        );
+      }));
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -1064,6 +1108,15 @@ describe("roster sync PR automation", () => {
             rank: 1,
             promotions: 0,
           },
+          {
+            name: "James T. Kirk",
+            owned: true,
+            level: 45,
+            confidence: {
+              name: 0.99,
+              level: 0.99,
+            },
+          },
         ],
       }), "utf8");
       const logs: string[] = [];
@@ -1082,6 +1135,15 @@ describe("roster sync PR automation", () => {
       assert.equal(result.exitCode, 0);
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
       assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 1/);
+      assert.match(
+        logs.join("\n"),
+        /WARNING low-confidence OCR field: James T\. Kirk promotions=0\.40 \(capture: capture\.json\)/,
+      );
+      assert.match(logs.join("\n"), /WARNING incomplete OCR officer cards: 1/);
+      assert.match(
+        logs.join("\n"),
+        /WARNING incomplete OCR officer card: James T\. Kirk missing rank \(capture: capture\.json\)/,
+      );
       assert.match(logs.join("\n"), /found no changes/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -1142,7 +1204,7 @@ describe("roster sync PR automation", () => {
         /Refusing overwrite: OCR contains unmatched officer cards/,
       );
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
-      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 4/);
+      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 5/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -1238,6 +1300,53 @@ describe("roster sync PR automation", () => {
       assert.equal(result.exitCode, 2);
       assert.deepEqual(result.result, { error: "invalid-export-output" });
       await assert.rejects(fs.access(rosterPath));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a hard-link export alias for the roster YAML during dry-run", async (t) => {
+    const dir = await rosterSyncTestDirectory("export-hardlink-collision");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const exportPath = path.join(dir, "export-alias.json");
+      const fixture = path.join(dir, "capture.json");
+      await fs.mkdir(rosterDir, { recursive: true });
+      const rosterContents =
+        "account: main\nlast_updated: 2026-12-05T00:00:00Z\nofficers: []\n";
+      await fs.writeFile(rosterPath, rosterContents, "utf8");
+      await fs.writeFile(fixture, JSON.stringify({ officers: [] }), "utf8");
+      try {
+        await fs.link(rosterPath, exportPath);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (["EPERM", "EACCES", "ENOTSUP", "EXDEV"].includes(String(code))) {
+          t.skip(`hard links unavailable: ${code}`);
+          return;
+        }
+        throw err;
+      }
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          fixture,
+          "--dry-run",
+          "--out",
+          exportPath,
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 2);
+      assert.deepEqual(result.result, { error: "invalid-export-output" });
+      assert.equal(await fs.readFile(rosterPath, "utf8"), rosterContents);
+      assert.equal(await fs.readFile(exportPath, "utf8"), rosterContents);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -61,6 +61,11 @@ describe("roster-sync workflow guardrails", () => {
     );
     assert.equal(syncStep?.env?.GH_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
     assert.equal(syncStep?.env?.ROSTER_SYNC_OPEN_PR, "${{ inputs.open_pr }}");
+    assert.equal(
+      syncStep?.env?.STFC_GAME_STATE_R2_BUCKET,
+      "${{ vars.STFC_GAME_STATE_R2_BUCKET }}",
+    );
+    assert.equal(syncStep?.env?.STFC_R2_BUCKET, undefined);
     assert.match(syncStep?.run ?? "", /GITHUB_STEP_SUMMARY/);
     assert.match(syncStep?.run ?? "", /cat "\$ROSTER_PATH"/);
     assert.doesNotMatch(source, /gh pr merge|--ready|enable-auto-merge/i);

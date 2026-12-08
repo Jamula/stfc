@@ -240,6 +240,28 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("includes the not token in ownership marker confidence", async () => {
+    const extractor = createTesseractOcrExtractor({
+      async run() {
+        return {
+          stdout: [
+            "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+            "5\t1\t1\t1\t1\t1\t0\t0\t50\t20\t95\tSpock",
+            "5\t1\t1\t1\t1\t2\t60\t0\t30\t20\t10\tnot",
+            "5\t1\t1\t1\t1\t3\t100\t0\t50\t20\t90\towned",
+          ].join("\n"),
+          stderr: "",
+        };
+      },
+    });
+    const result = await extractor.extract({
+      captureRef: "capture.png",
+      filePath: "capture.png",
+      bytes: Buffer.alloc(0),
+    });
+    assert.equal(result.lines?.[0]?.confidence.owned, 0.1);
+  });
+
   it("does not let a low-confidence ownership marker mark an officer unowned", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-owned-confidence-"));
@@ -287,6 +309,39 @@ describe("crew OCR extraction", () => {
         now: new Date("2026-12-06T20:00:00Z"),
       });
       assert.equal(merged.officers.find((entry) => entry.id === "spock")?.owned, true);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("retains the selected ownership capture's fallback confidence", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-owned-fallback-"));
+    try {
+      const fixture = path.join(dir, "capture.json");
+      await fs.writeFile(fixture, JSON.stringify({
+        officers: [
+          {
+            name: "Spock",
+            owned: false,
+            confidence: { name: 0.95, owned: 0.1 },
+          },
+          {
+            name: "Spock",
+            owned: true,
+            level: 30,
+            rank: 3,
+            confidence: { name: 0.9, level: 0.9, rank: 0.9 },
+          },
+        ],
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      const spock = extraction.observations[0];
+      assert.equal(spock?.owned, true);
+      assert.equal(spock?.confidence.owned, 0.9);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -407,12 +462,18 @@ describe("crew OCR extraction", () => {
       const newer = path.join(dir, "capture-newer.txt");
       await fs.writeFile(
         older,
-        "Spock | Level 30 | Rank 3 | Promotions 2\n",
+        JSON.stringify({
+          text: "Spock | Level 30 | Rank 3 | Promotions 2",
+          confidence: { name: 0.9, level: 0.9, rank: 0.9, promotions: 0.9 },
+        }),
         "utf8",
       );
       await fs.writeFile(
         newer,
-        "Spock | Level 40 | Rank 3 | Promotions 2\n",
+        JSON.stringify({
+          text: "Spock | Level 40 | Rank 3 | Promotions 2",
+          confidence: { name: 0.9, level: 0.9, rank: 0.9, promotions: 0.9 },
+        }),
         "utf8",
       );
 
@@ -624,6 +685,7 @@ describe("crew OCR extraction", () => {
         extraction.lowConfidenceFields.map((item) => [item.field, item.confidence]),
         [
           ["name", 0],
+          ["owned", 0],
           ["level", 0.2],
           ["rank", 0],
           ["promotions", 0],
@@ -641,8 +703,16 @@ describe("crew OCR extraction", () => {
       const fixture = path.join(dir, "capture.txt");
       await fs.writeFile(
         fixture,
-        "TOS Spock locked\nTotal power 1000\nSNW Spock locked\n" +
-          "Unknown Admiral | Level 30\n",
+        JSON.stringify({
+          text: "TOS Spock locked\nTotal power 1000\nSNW Spock locked\n" +
+            "Unknown Admiral | Level 30\n",
+          confidence: {
+            name: 0.9,
+            owned: 0.9,
+            level: 0.9,
+            rank: 0.9,
+          },
+        }),
         "utf8",
       );
 
@@ -660,12 +730,124 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("reports unresolved officer-like OCR names instead of treating them as UI", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-unknown-names-"));
+    try {
+      const fixture = path.join(dir, "capture.txt");
+      await fs.writeFile(fixture, JSON.stringify({
+        text: "KIRX\nK1RK\nSpock",
+        confidence: { name: 0.9, owned: 0.9 },
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [fixture],
+        database,
+      });
+      assert.deepEqual(extraction.unmatchedNames, ["KIRX", "K1RK"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects plain text input without field confidence", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-plain-text-"));
+    try {
+      const fixture = path.join(dir, "capture.txt");
+      await fs.writeFile(fixture, "Spock | Level 30 | Rank 3", "utf8");
+      await assert.rejects(
+        extractRosterObservations({ screenshotPaths: [fixture], database }),
+        /confidence-bearing OCR text JSON/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects text JSON with empty or unknown-only confidence", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-invalid-confidence-"));
+    try {
+      for (const [index, confidence] of [
+        {},
+        { modelScore: 0.9 },
+        { promotions: 0.9, modelScore: 0.9 },
+      ].entries()) {
+        const fixture = path.join(dir, `capture-${index}.txt`);
+        await fs.writeFile(fixture, JSON.stringify({
+          text: "Spock | Level 30 | Rank 3",
+          confidence,
+        }), "utf8");
+        await assert.rejects(
+          extractRosterObservations({ screenshotPaths: [fixture], database }),
+          /recognized field confidence matching its text/,
+        );
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves low-confidence same-ID identities as overwrite blockers", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-uncertain-identity-"));
+    try {
+      const first = path.join(dir, "capture-first.json");
+      const second = path.join(dir, "capture-second.json");
+      await fs.writeFile(first, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          confidence: { name: 0.95, owned: 0.95, level: 0.95, rank: 0.95 },
+        }],
+      }), "utf8");
+      await fs.writeFile(second, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: false,
+          confidence: { name: 0.2, owned: 0.95 },
+        }],
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [first, second],
+        database,
+      });
+      assert.deepEqual(extraction.unmatchedNames, ["Spock"]);
+      assert.ok(extraction.lowConfidenceFields.some((field) =>
+        field.field === "name" &&
+        field.confidence === 0.2 &&
+        field.captureRef === "capture-second.json",
+      ));
+      assert.throws(
+        () => mergeRosterWithOcr({
+          before: {
+            account: "main",
+            last_updated: "2026-01-01T00:00:00Z",
+            officers: [],
+          },
+          observations: extraction.observations,
+          unmatchedNames: extraction.unmatchedNames,
+          mode: "overwrite",
+          now: new Date("2026-12-06T20:00:00Z"),
+        }),
+        /unmatched officer cards/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("recognizes short uppercase officer lines as cards instead of headings", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-uppercase-"));
     try {
       const fixture = path.join(dir, "capture.txt");
-      await fs.writeFile(fixture, "SPOCK\nKIRK LOCKED\n", "utf8");
+      await fs.writeFile(fixture, JSON.stringify({
+        text: "SPOCK\nKIRK LOCKED\n",
+        confidence: { name: 0.9, owned: 0.9 },
+      }), "utf8");
       const extraction = await extractRosterObservations({
         screenshotPaths: [fixture],
         database,
@@ -689,7 +871,10 @@ describe("crew OCR extraction", () => {
       const fixture = path.join(dir, "capture.txt");
       await fs.writeFile(
         fixture,
-        "Spock\nLevel 30\nUnknown Admiral Level 40\nRank 3\n",
+        JSON.stringify({
+          text: "Spock\nLevel 30\nUnknown Admiral Level 40\nRank 3\n",
+          confidence: { name: 0.9, level: 0.9, rank: 0.9 },
+        }),
         "utf8",
       );
       const extraction = await extractRosterObservations({
@@ -998,7 +1183,10 @@ describe("crew OCR extraction", () => {
       const fixture = path.join(dir, "capture.txt");
       await fs.writeFile(
         fixture,
-        "Spock | Level 30 | Rank 10\n",
+        JSON.stringify({
+          text: "Spock | Level 30 | Rank 10",
+          confidence: { name: 0.9, level: 0.9, rank: 0.9 },
+        }),
         "utf8",
       );
       const extraction = await extractRosterObservations({

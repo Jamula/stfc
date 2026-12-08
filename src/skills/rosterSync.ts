@@ -175,7 +175,7 @@ async function assertSafeExportPath(
   const exportResolved = path.resolve(exportPath);
   let exportStat;
   try {
-    exportStat = await fs.lstat(exportResolved);
+    exportStat = await fs.lstat(exportResolved, { bigint: true });
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
   }
@@ -208,6 +208,23 @@ async function assertSafeExportPath(
   if (canonicalExport === canonicalRoster) {
     throw new RosterSyncError("--out must not overwrite the generated roster YAML.");
   }
+
+  let rosterStat;
+  try {
+    rosterStat = await fs.stat(path.resolve(rosterPath), { bigint: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+  if (
+    exportStat &&
+    rosterStat &&
+    String(exportStat.dev) === String(rosterStat.dev) &&
+    String(exportStat.ino) === String(rosterStat.ino)
+  ) {
+    throw new RosterSyncError(
+      "--out must not reference the generated roster YAML by hard link.",
+    );
+  }
 }
 
 export async function rosterSync(
@@ -235,6 +252,10 @@ export async function rosterSync(
     }
     const dryRun = parsed.bools["dry-run"] ?? false;
     const openPr = parsed.bools["open-pr"] ?? false;
+    if (openPr && account.includes("..")) {
+      writer.error("roster-sync --open-pr requires an account valid for a Git ref");
+      return { result: { error: "missing-or-invalid-account" }, exitCode: 2 };
+    }
     const screenshots = parsed.values.screenshots?.trim()
       ?? opts.screenshotsDir;
     const metadataDir = parsed.values["metadata-dir"]?.trim()
@@ -392,11 +413,23 @@ export async function rosterSync(
       writer.log(
         `WARNING low-confidence OCR fields: ${extraction.lowConfidenceFields.length}`,
       );
+      for (const field of extraction.lowConfidenceFields) {
+        writer.log(
+          `WARNING low-confidence OCR field: ${field.officerName || field.officerId || "(unknown)"} ` +
+          `${field.field}=${field.confidence.toFixed(2)} (capture: ${field.captureRef})`,
+        );
+      }
     }
     if (extraction.incompleteOfficerCards.length > 0) {
       writer.log(
         `WARNING incomplete OCR officer cards: ${extraction.incompleteOfficerCards.length}`,
       );
+      for (const card of extraction.incompleteOfficerCards) {
+        writer.log(
+          `WARNING incomplete OCR officer card: ${card.officerName || card.officerId} ` +
+          `missing ${card.missingFields.join(", ")} (capture: ${card.captureRef})`,
+        );
+      }
     }
 
     const nextRoster = mergeRosterWithOcr({

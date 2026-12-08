@@ -49,7 +49,36 @@ export const OcrCaptureTextSchema = z.object({
       promotions: z.number().min(0).max(1).optional(),
     })
     .passthrough()
-    .optional(),
+    .refine(
+      (value) =>
+        ["name", "owned", "level", "rank", "promotions"].some(
+          (field) => value[field as keyof typeof value] !== undefined,
+        ),
+      "confidence must include at least one recognized field",
+    ),
+}).superRefine((value, context) => {
+  const requiredFields: Array<keyof OcrFieldConfidence> = ["name"];
+  if (/\b(?:unowned|not owned|locked|missing)\b/i.test(value.text)) {
+    requiredFields.push("owned");
+  }
+  if (/\b(?:level|lv\.?|lvl)\s*[:=-]?\s*\d+/i.test(value.text)) {
+    requiredFields.push("level");
+  }
+  if (/\b(?:rank|pips?)\s*[:=-]?\s*\d+/i.test(value.text)) {
+    requiredFields.push("rank");
+  }
+  if (/\b(?:promotions?|tiers?)\s*[:=-]?\s*\d+/i.test(value.text)) {
+    requiredFields.push("promotions");
+  }
+  for (const field of requiredFields) {
+    if (value.confidence[field] === undefined) {
+      context.addIssue({
+        code: "custom",
+        path: ["confidence", field],
+        message: `confidence.${field} is required for text containing ${field} data`,
+      });
+    }
+  }
 });
 
 export const OcrCaptureObservationSchema = z.object({
@@ -303,7 +332,7 @@ function confidenceFromTsvWords(
       .map((word) => word.confidence),
   );
   const ownershipWords = normalizedWords.filter((word) =>
-    ["unowned", "owned", "locked", "missing"].includes(word.normalized),
+    ["unowned", "not", "owned", "locked", "missing"].includes(word.normalized),
   );
   if (ownershipWords.length > 0) {
     confidence.owned = scored(ownershipWords.map((word) => word.confidence));
@@ -446,9 +475,28 @@ function ownershipConfidence(
   return observation.confidence.owned ?? observation.confidence.name;
 }
 
+function isKnownUiText(text: string): boolean {
+  return /^(?:total\s+power|power|officers?|roster|crew|owned|unowned|missing)(?:\s+\d+)?$/i
+    .test(text.trim());
+}
+
+function isOfficerLikeText(text: string): boolean {
+  const tokens = text.trim().split(/\s+/);
+  return tokens.length <= 4 &&
+    tokens.every((token) => /^[A-Za-z0-9][A-Za-z0-9.'’-]{1,63}$/.test(token)) &&
+    (
+      tokens.some((token) => /\d/.test(token)) ||
+      tokens.some((token) => token === token.toUpperCase())
+    );
+}
+
 function isOrdinaryUiText(text: string): boolean {
-  return /\d/.test(text) &&
-    !/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?|unowned|not owned|locked|missing)\b/i.test(text);
+  return isKnownUiText(text) ||
+    (
+      /\d/.test(text) &&
+      !isOfficerLikeText(text) &&
+      !/\b(?:level|lv\.?|lvl|rank|pips?|promotions?|tiers?|unowned|not owned|locked|missing)\b/i.test(text)
+    );
 }
 
 function isFieldOrStatusContinuation(text: string): boolean {
@@ -526,7 +574,11 @@ function parseTextObservation(
     }
   }
   if (!officer) {
-    if (/^[A-Z\s:_-]+$/.test(cleaned) && cleaned.length < 12) return {};
+    if (
+      /^[A-Z\s:_-]+$/.test(cleaned) &&
+      cleaned.length < 12 &&
+      !isOfficerLikeText(cleaned)
+    ) return {};
     if (isOrdinaryUiText(cleaned)) return {};
     return { unmatchedName: candidates[0] || cleaned };
   }
@@ -844,7 +896,21 @@ export async function extractRosterObservations(args: {
       continue;
     }
     if (extension === ".txt") {
-      textResult = { text: bytes.toString("utf8") };
+        let encoded: unknown;
+        try {
+          encoded = JSON.parse(bytes.toString("utf8"));
+        } catch {
+          throw new OcrError(
+            `Plain text screenshots are unsupported for '${filePath}'; supply confidence-bearing OCR text JSON.`,
+          );
+        }
+        const parsed = OcrCaptureTextSchema.safeParse(encoded);
+        if (!parsed.success) {
+          throw new OcrError(
+            `Text OCR fixture '${filePath}' must include recognized field confidence matching its text.`,
+          );
+        }
+        textResult = parsed.data;
     } else if (![".png", ".jpg", ".jpeg", ".webp"].includes(extension)) {
       throw new OcrError(
         `Unsupported screenshot type '${extension}' for '${filePath}'. Use PNG, JPG, JPEG, or WEBP.`,
@@ -872,6 +938,30 @@ export async function extractRosterObservations(args: {
   }
 
   const deduplicated = deduplicateObservations(observations);
+  const uncertainIdentityKeys = new Set<string>();
+  for (const id of new Set(observations.map((item) => item.id))) {
+    const values = observations.filter((item) => item.id === id);
+    if (
+      values.some((item) =>
+        item.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR,
+      ) &&
+      values.some((item) =>
+        item.confidence.name < OCR_FIELD_CONFIDENCE_FLOOR,
+      )
+    ) {
+      for (const uncertain of values.filter((item) =>
+        item.confidence.name < OCR_FIELD_CONFIDENCE_FLOOR,
+      )) {
+        if (!seenUnmatched.has(uncertain.name)) {
+          seenUnmatched.add(uncertain.name);
+          unmatchedNames.push(uncertain.name);
+        }
+        uncertainIdentityKeys.add(
+          `${uncertain.captureRef}:${uncertain.id}:name`,
+        );
+      }
+    }
+  }
   const lowConfidenceFields: LowConfidenceOcrField[] = [];
   const incompleteOfficerCards: IncompleteOcrOfficerCard[] = observations
     .filter((observation) =>
@@ -904,6 +994,19 @@ export async function extractRosterObservations(args: {
           confidence,
         });
       }
+    }
+  }
+  for (const observation of observations) {
+    const key = `${observation.captureRef}:${observation.id}:name`;
+    if (uncertainIdentityKeys.has(key)) {
+      lowConfidenceFields.push({
+        captureRef:
+          observation.fieldCaptureRefs?.name ?? observation.captureRef,
+        officerName: observation.name,
+        officerId: observation.id,
+        field: "name",
+        confidence: observation.confidence.name,
+      });
     }
   }
 
@@ -970,9 +1073,10 @@ function deduplicateObservations(
         : undefined,
     };
     merged.owned = ownership?.owned ?? identity.owned;
-    const retainedOwnershipConfidence =
-      ownership?.confidence.owned ?? identity.confidence.owned;
-    if (retainedOwnershipConfidence !== undefined) {
+    const retainedOwnershipConfidence = ownership
+      ? ownershipConfidence(ownership)
+      : ownershipConfidence(identity);
+    if (ownership || identity.confidence.owned !== undefined) {
       merged.confidence.owned = retainedOwnershipConfidence;
     } else {
       delete merged.confidence.owned;

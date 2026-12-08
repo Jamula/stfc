@@ -112,7 +112,7 @@ jobs:
           STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
           STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
           STFC_R2_SECRET_ACCESS_KEY: ${{ secrets.STFC_R2_SECRET_ACCESS_KEY }}
-          STFC_R2_BUCKET: ${{ vars.STFC_R2_BUCKET }}
+          STFC_GAME_STATE_R2_BUCKET: ${{ vars.STFC_GAME_STATE_R2_BUCKET }}
         run: |
           set -euo pipefail
           npm run skill:roster-sync -- \

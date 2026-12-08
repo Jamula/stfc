@@ -53,11 +53,6 @@ export function validateR2ObjectKey(rawKey: string): boolean {
   );
 }
 
-function isRosterCapture(capture: R2CaptureMetadata, account?: string): boolean {
-  if (account && capture.account !== account) return false;
-  return capture.roster_class === true || capture.classes?.includes("roster") === true;
-}
-
 const ProducerR2CaptureSchema = z
   .object({
     r2_key: z.string().min(1).max(1024),
@@ -84,70 +79,24 @@ function captureIdFromObjectKey(objectKey: string): string {
   return createHash("sha256").update(objectKey).digest("hex").slice(0, 32);
 }
 
-function normalizeProducerCapture(
-  value: unknown,
-  selection: {
-    account: string;
-    classification: R2CaptureClassification;
-    producerSelectionApproved: boolean;
-    sourceFile: string;
-  },
-): R2CaptureMetadata | null | undefined {
-  const result = ProducerR2CaptureSchema.safeParse(value);
-  if (!result.success) return undefined;
-  const producer = result.data;
-  if (producer.account !== undefined && producer.account !== selection.account) return null;
-  if (
-    producer.classification !== undefined &&
-    producer.classification !== selection.classification
-  ) {
-    return null;
-  }
-  if (producer.roster_class === false) return null;
-  if (producer.classes && !producer.classes.includes(selection.classification)) return null;
-
-  const accountVerified = producer.account === selection.account;
-  const classificationVerified =
-    producer.classification === selection.classification ||
-    producer.roster_class === true ||
-    producer.classes?.includes(selection.classification) === true;
-  if (
-    (!accountVerified || !classificationVerified) &&
-    !selection.producerSelectionApproved
-  ) {
-    throw new R2CaptureError(
-      `Capture metadata file '${selection.sourceFile}' contains an unlabeled producer record; ` +
-      "an explicit approved capture selection is required.",
-    );
-  }
-
-  return {
-    capture_id: captureIdFromObjectKey(producer.r2_key),
-    object_key: producer.r2_key,
-    bucket: producer.r2_bucket,
-    mime_type: producer.content_type,
-    created_at: producer.captured_at ?? producer.captured_at_utc!,
-    account: selection.account,
-    roster_class: selection.classification === "roster",
-    classes: [selection.classification],
-    ...(producer.sha256 ? { checksum_sha256: producer.sha256 } : {}),
-  };
-}
-
 export function isValidR2CaptureBatch(batch: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(batch)) return false;
   const parsed = new Date(`${batch}T00:00:00.000Z`);
   return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === batch;
 }
 
-async function readCaptureFile(
+interface ProducerCaptureRecord {
+  capture: R2CaptureMetadata;
+  sourceFile: string;
+  hasExplicitAccount: boolean;
+  hasExplicitClassification: boolean;
+  explicitClassification?: boolean;
+  allowsSelectionApproval: boolean;
+}
+
+async function readProducerCaptureFile(
   filePath: string,
-  selection: {
-    account: string;
-    classification: R2CaptureClassification;
-    producerSelectionApproved: boolean;
-  },
-): Promise<R2CaptureMetadata[]> {
+): Promise<ProducerCaptureRecord[]> {
   const sourceFile = path.basename(filePath);
   let raw: string;
   try {
@@ -165,17 +114,35 @@ async function readCaptureFile(
       `Malformed capture metadata JSON in '${sourceFile}': ${(err as Error).message}`,
     );
   }
-  const direct = R2CaptureMetadataSchema.safeParse(parsed);
-  if (direct.success) {
-    return isRosterCapture(direct.data, selection.account) ? [direct.data] : [];
+
+  const directCapture = R2CaptureMetadataSchema.safeParse(parsed);
+  if (directCapture.success) {
+    return [{
+      capture: directCapture.data,
+      sourceFile,
+      hasExplicitAccount: directCapture.data.account !== undefined,
+      hasExplicitClassification:
+        directCapture.data.roster_class !== undefined ||
+        directCapture.data.classes !== undefined,
+      ...classificationFromMetadata(directCapture.data, sourceFile),
+      allowsSelectionApproval: false,
+    }];
   }
 
-  const normalizedProducer = normalizeProducerCapture(parsed, {
-    ...selection,
-    sourceFile,
-  });
-  if (normalizedProducer) return [normalizedProducer];
-  if (normalizedProducer === null) return [];
+  const directProducer = ProducerR2CaptureSchema.safeParse(parsed);
+  if (directProducer.success) {
+    return [{
+      capture: producerRecord(directProducer.data),
+      sourceFile,
+      hasExplicitAccount: directProducer.data.account !== undefined,
+      hasExplicitClassification:
+        directProducer.data.classification !== undefined ||
+        directProducer.data.roster_class !== undefined ||
+        directProducer.data.classes !== undefined,
+      ...classificationFromProducer(directProducer.data, sourceFile),
+      allowsSelectionApproval: true,
+    }];
+  }
 
   if (!parsed || typeof parsed !== "object") {
     throw new R2CaptureError(
@@ -195,27 +162,108 @@ async function readCaptureFile(
       `Capture metadata file '${sourceFile}' has no valid ${entryKind ?? "files/captures"} array.`,
     );
   }
-  const normalized: R2CaptureMetadata[] = [];
+
+  const records: ProducerCaptureRecord[] = [];
   for (const [index, entry] of entries.entries()) {
+    const location = `${sourceFile} ${entryKind}[${index}]`;
     const capture = R2CaptureMetadataSchema.safeParse(entry);
     if (capture.success) {
-      if (isRosterCapture(capture.data, selection.account)) normalized.push(capture.data);
+      records.push({
+        capture: capture.data,
+        sourceFile: location,
+        hasExplicitAccount: capture.data.account !== undefined,
+        hasExplicitClassification:
+          capture.data.roster_class !== undefined ||
+          capture.data.classes !== undefined,
+        ...classificationFromMetadata(capture.data, location),
+        allowsSelectionApproval: false,
+      });
       continue;
     }
-    const producerCapture = normalizeProducerCapture(entry, {
-      ...selection,
-      sourceFile: `${sourceFile} ${entryKind}[${index}]`,
+    const producer = ProducerR2CaptureSchema.safeParse(entry);
+    if (!producer.success) {
+      throw new R2CaptureError(`Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`);
+    }
+    records.push({
+      capture: producerRecord(producer.data),
+      sourceFile: location,
+      hasExplicitAccount: producer.data.account !== undefined,
+      hasExplicitClassification:
+        producer.data.classification !== undefined ||
+        producer.data.roster_class !== undefined ||
+        producer.data.classes !== undefined,
+      ...classificationFromProducer(producer.data, location),
+      allowsSelectionApproval: true,
     });
-    if (producerCapture) {
-      normalized.push(producerCapture);
-      continue;
-    }
-    if (producerCapture === null) continue;
+  }
+  return records;
+}
+
+function agreedClassification(
+  sourceFile: string,
+  values: boolean[],
+): { explicitClassification?: boolean } {
+  const distinct = [...new Set(values)];
+  if (distinct.length > 1) {
     throw new R2CaptureError(
-      `Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`,
+      `Contradictory explicit classifications in capture metadata '${sourceFile}'.`,
     );
   }
-  return normalized;
+  return distinct.length === 1
+    ? { explicitClassification: distinct[0] }
+    : {};
+}
+
+function classificationFromProducer(
+  producer: z.infer<typeof ProducerR2CaptureSchema>,
+  sourceFile: string,
+): { explicitClassification?: boolean } {
+  const values: boolean[] = [];
+  if (producer.classification !== undefined) {
+    values.push(producer.classification === "roster");
+  }
+  if (producer.roster_class !== undefined) values.push(producer.roster_class);
+  if (producer.classes !== undefined) {
+    values.push(...producer.classes.map((classification) => classification === "roster"));
+  }
+  return agreedClassification(sourceFile, values);
+}
+
+function classificationFromMetadata(
+  capture: R2CaptureMetadata,
+  sourceFile: string,
+): { explicitClassification?: boolean } {
+  const values: boolean[] = [];
+  if (capture.roster_class !== undefined) values.push(capture.roster_class);
+  if (capture.classes !== undefined) {
+    values.push(...capture.classes.map((classification) => classification === "roster"));
+  }
+  return agreedClassification(sourceFile, values);
+}
+
+function producerRecord(
+  producer: z.infer<typeof ProducerR2CaptureSchema>,
+): R2CaptureMetadata {
+  return {
+    capture_id: captureIdFromObjectKey(producer.r2_key),
+    object_key: producer.r2_key,
+    bucket: producer.r2_bucket,
+    mime_type: producer.content_type,
+    created_at: producer.captured_at ?? producer.captured_at_utc!,
+    ...(producer.account ? { account: producer.account } : {}),
+    ...(producer.roster_class !== undefined
+      ? { roster_class: producer.roster_class }
+      : {}),
+    ...(producer.classification
+      ? {
+          roster_class: producer.classification === "roster",
+          classes: [producer.classification],
+        }
+      : producer.classes
+        ? { classes: producer.classes }
+        : {}),
+    ...(producer.sha256 ? { checksum_sha256: producer.sha256 } : {}),
+  };
 }
 
 export async function loadR2CaptureManifest(args: {
@@ -241,7 +289,7 @@ export async function loadR2CaptureManifest(args: {
     );
   }
 
-  const captures: R2CaptureMetadata[] = [];
+  const records: ProducerCaptureRecord[] = [];
   const batchDirectory = path.join(args.metadataDir, args.batch);
   let entries;
   try {
@@ -255,15 +303,84 @@ export async function loadR2CaptureManifest(args: {
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isFile() || !entry.name.toLowerCase().endsWith(".json")) continue;
     if (entry.name.toLowerCase() === "_index.json") continue;
-    captures.push(...await readCaptureFile(path.join(batchDirectory, entry.name), {
-      account: args.account,
-      classification: args.classification,
-      producerSelectionApproved: args.producerSelectionApproved === true,
-    }));
+    records.push(...await readProducerCaptureFile(path.join(batchDirectory, entry.name)));
+  }
+
+  const recordsByObject = new Map<string, ProducerCaptureRecord[]>();
+  for (const record of records) {
+    const identity = `${record.capture.bucket}\0${record.capture.object_key}`;
+    const grouped = recordsByObject.get(identity) ?? [];
+    grouped.push(record);
+    recordsByObject.set(identity, grouped);
   }
 
   const unique = new Map<string, R2CaptureMetadata>();
-  for (const capture of captures) {
+  const byCaptureId = new Map<string, string>();
+  for (const objectRecords of recordsByObject.values()) {
+    const newest = objectRecords.reduce((selected, record) =>
+      Date.parse(record.capture.created_at) > Date.parse(selected.capture.created_at)
+        ? record
+        : selected
+    );
+    const explicitAccounts = [
+      ...new Set(
+        objectRecords
+          .filter((record) => record.hasExplicitAccount)
+          .map((record) => record.capture.account!),
+      ),
+    ];
+    const explicitClassifications = [
+      ...new Set(
+        objectRecords
+          .filter((record) => record.hasExplicitClassification)
+          .map((record) => record.explicitClassification!),
+      ),
+    ];
+    const sourceFiles = objectRecords.map((record) => record.sourceFile).join(", ");
+    const allowsSelectionApproval =
+      objectRecords.some((record) => record.allowsSelectionApproval);
+    if (explicitAccounts.length > 1 || explicitClassifications.length > 1) {
+      throw new R2CaptureError(
+        `Conflicting explicit capture labels for R2 object ` +
+        `'${newest.capture.bucket}/${newest.capture.object_key}' in ${sourceFiles}.`,
+      );
+    }
+    const hasExplicitAccount = explicitAccounts.length === 1;
+    const hasExplicitClassification = explicitClassifications.length === 1;
+    if (
+      (!hasExplicitAccount || !hasExplicitClassification) &&
+      !allowsSelectionApproval
+    ) {
+      continue;
+    }
+    const mimeTypes = [
+      ...new Set(objectRecords.map((record) => record.capture.mime_type)),
+    ];
+    const checksums = [
+      ...new Set(
+        objectRecords
+          .map((record) => record.capture.checksum_sha256)
+          .filter((checksum): checksum is string => checksum !== undefined),
+      ),
+    ];
+    if (mimeTypes.length > 1 || checksums.length > 1) {
+      throw new R2CaptureError(
+        `Conflicting capture data for R2 object ` +
+        `'${newest.capture.bucket}/${newest.capture.object_key}' in ${sourceFiles}.`,
+      );
+    }
+    const capture: R2CaptureMetadata = {
+      ...newest.capture,
+      mime_type: mimeTypes[0]!,
+      ...(checksums.length === 1 ? { checksum_sha256: checksums[0] } : {}),
+      ...(hasExplicitAccount ? { account: explicitAccounts[0] } : {}),
+      ...(hasExplicitClassification
+        ? {
+            roster_class: explicitClassifications[0],
+            classes: explicitClassifications[0] ? ["roster"] : ["other"],
+          }
+        : {}),
+    };
     if (!validateR2ObjectKey(capture.object_key)) {
       throw new R2CaptureError(
         `Unsafe R2 object key '${capture.object_key}' in capture '${capture.capture_id}'.`,
@@ -274,7 +391,39 @@ export async function loadR2CaptureManifest(args: {
         `Capture '${capture.capture_id}' exposes a URL instead of an R2 object key.`,
       );
     }
-    unique.set(capture.capture_id, capture);
+    const accountMatches = !hasExplicitAccount || capture.account === args.account;
+    const classificationMatches =
+      !hasExplicitClassification ||
+      capture.roster_class === true ||
+      capture.classes?.includes("roster") === true;
+    if (!accountMatches || !classificationMatches) continue;
+    if (
+      (!hasExplicitAccount || !hasExplicitClassification) &&
+      (
+        args.producerSelectionApproved !== true ||
+        !allowsSelectionApproval
+      )
+    ) {
+      throw new R2CaptureError(
+        `Capture metadata '${sourceFiles}' contains an unlabeled producer record; ` +
+        "an explicit approved capture selection is required.",
+      );
+    }
+    const identity = `${capture.bucket}\0${capture.object_key}`;
+    const priorIdentity = byCaptureId.get(capture.capture_id);
+    if (priorIdentity && priorIdentity !== identity) {
+      throw new R2CaptureError(
+        `Capture id '${capture.capture_id}' collides across distinct R2 objects ` +
+        `'${priorIdentity.split("\0")[1]}' and '${capture.object_key}'.`,
+      );
+    }
+    byCaptureId.set(capture.capture_id, identity);
+    unique.set(identity, {
+      ...capture,
+      account: args.account,
+      roster_class: true,
+      classes: ["roster"],
+    });
   }
   if (unique.size > R2_CAPTURE_MAX_BATCH_FILES) {
     throw new R2CaptureError(
@@ -355,7 +504,9 @@ export function createAuthorizedR2CaptureSource(args: {
     );
   }
   if (!validateR2ObjectKey(args.bucket)) {
-    throw new R2CaptureAccessError("STFC_R2_BUCKET is not a valid R2 bucket name.");
+    throw new R2CaptureAccessError(
+      "STFC_GAME_STATE_R2_BUCKET is not a valid R2 bucket name.",
+    );
   }
 
   return {
@@ -507,10 +658,10 @@ export function createR2CaptureSourceFromEnv(
   const endpoint = env.STFC_R2_ENDPOINT?.trim();
   const accessKeyId = env.STFC_R2_ACCESS_KEY_ID?.trim();
   const secretAccessKey = env.STFC_R2_SECRET_ACCESS_KEY?.trim();
-  const bucket = env.STFC_R2_BUCKET?.trim();
-  if (!endpoint || !accessKeyId || !secretAccessKey || !bucket) {
+  const bucket = env.STFC_GAME_STATE_R2_BUCKET?.trim() || "stfc-game-state";
+  if (!endpoint || !accessKeyId || !secretAccessKey) {
     throw new R2CaptureAccessError(
-      "Authorized R2 access is missing STFC_R2_ENDPOINT, STFC_R2_ACCESS_KEY_ID, STFC_R2_SECRET_ACCESS_KEY, or STFC_R2_BUCKET.",
+      "Authorized R2 access is missing STFC_R2_ENDPOINT, STFC_R2_ACCESS_KEY_ID, or STFC_R2_SECRET_ACCESS_KEY.",
     );
   }
   return createAuthorizedR2CaptureSource({
