@@ -964,6 +964,11 @@ async function signedR2Request({
     if (response.status === 404 && method === "DELETE") {
       return { bucket: config.bucket, key, sha256: payloadHash, size: 0 };
     }
+    if (response.status === 412 && method === "PUT") {
+      throw new R2ExistingObjectError(
+        `R2 upload rejected existing object at ${config.bucket}/${key}`,
+      );
+    }
     if (!response.ok) {
       let body = "";
       if (typeof response.text === "function") {
@@ -1743,6 +1748,20 @@ async function handleGameStateCommand({
       );
     }
     if (
+      error instanceof Error &&
+      /body stream lost/.test(error.message)
+    ) {
+      throw new R2VerificationFailureError(
+        `R2 verification failed: retrieved object body could not be read; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted`,
+        {
+          preserveObject: true,
+          recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+          cleanupOutcome: "not attempted",
+          cause: error,
+        },
+      );
+    }
+    if (
       error instanceof R2VerificationFailureError ||
       (error instanceof Error && /R2 verification failed/.test(error.message))
     ) {
@@ -2030,6 +2049,20 @@ async function handleGameStateCommand({
       );
     }
     if (!commitPushed && !publicationUncertain) {
+      if (
+        error instanceof Error &&
+        /body stream lost/.test(error.message)
+      ) {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: retrieved object body could not be read; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "not attempted",
+            cause: error,
+          },
+        );
+      }
       if (
         error instanceof R2VerificationFailureError ||
         (error instanceof Error && /R2 verification failed/.test(error.message))

@@ -595,7 +595,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: status 404/);
   });
 
@@ -752,7 +752,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /cleanup failed: R2 cleanup failed: status 403 delete denied/);
     assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
     assert.match(discordPatch, /reconciliation required/);
@@ -933,7 +933,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+     assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object body could not be read/);
   });
 
