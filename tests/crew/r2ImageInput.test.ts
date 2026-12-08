@@ -201,6 +201,144 @@ describe("crew R2 image input", () => {
     }
   });
 
+  it("filters unrelated PDF and GIF producer entries before image validation", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-unrelated-media-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            filename: "roster.png",
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/roster.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:45:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            filename: "notes.pdf",
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/notes.pdf",
+            content_type: "application/pdf",
+          },
+          {
+            filename: "reaction.gif",
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/reaction.gif",
+            content_type: "image/gif",
+            account: "other",
+            classification: "other",
+          },
+        ],
+      }), "utf8");
+
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+      });
+      assert.deepEqual(
+        captures.map((capture) => capture.object_key),
+        ["2026-12-06/roster.png"],
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects unsupported MIME conflicts for a selected same-object group", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-same-object-media-conflict-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/shared-object",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:45:00.000Z",
+            account: "main",
+            classification: "roster",
+            sha256: "a".repeat(64),
+          },
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/shared-object",
+            content_type: "image/gif",
+            captured_at: "2026-12-06T20:46:00.000Z",
+            account: "other",
+            classification: "other",
+            sha256: "b".repeat(64),
+          },
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/unrelated.gif",
+            content_type: "image/gif",
+            captured_at: "2026-12-06T20:47:00.000Z",
+            account: "other",
+            classification: "other",
+          },
+        ],
+      }), "utf8");
+
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+        }),
+        /Conflicting explicit capture labels|Conflicting capture data|Invalid capture metadata/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects malformed non-image producer entries that are explicitly selected", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-selected-non-image-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      const manifestPath = path.join(batchDir, "manifest.json");
+      await fs.writeFile(manifestPath, JSON.stringify({
+        files: [{
+          filename: "roster.pdf",
+          r2_bucket: "stfc-game-state",
+          content_type: "application/pdf",
+          captured_at: "2026-12-06T20:45:00.000Z",
+          account: "main",
+          classification: "roster",
+        }],
+      }), "utf8");
+
+      const load = () => loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+        producerSelectionApproved: true,
+      });
+      await assert.rejects(load(), /Invalid capture entry in 'manifest\.json files\[0\]'/);
+
+      await fs.writeFile(manifestPath, JSON.stringify({
+        files: [{
+          filename: "roster.png",
+          r2_bucket: "stfc-game-state",
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:45:00.000Z",
+        }],
+      }), "utf8");
+      await assert.rejects(load(), /Invalid capture entry in 'manifest\.json files\[0\]'/);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects producer capture id collisions across distinct objects", async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-capture-id-collision-"));
     try {
@@ -480,12 +618,11 @@ describe("crew R2 image input", () => {
       await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
         files: [{
           r2_bucket: "stfc-game-state",
-          r2_key: "2026-12-06/roster.png",
-          content_type: "text/plain",
+          content_type: "image/png",
           captured_at: "2026-12-06T20:45:00.000Z",
         }],
       }), "utf8");
-      await assert.rejects(load(), /manifest\.json.*Invalid capture entry|Invalid capture entry.*manifest\.json/);
+      await assert.rejects(load(), /Invalid capture entry.*manifest\.json files\[0\]/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

@@ -41,6 +41,7 @@ export interface RosterSyncOptions {
   officerDatabasePath?: string;
   metadataDir?: string;
   captureBatch?: string;
+  metadataRevision?: string;
   captureClassification?: "roster";
   captureSelectionApproved?: boolean;
   restoreHistory?: boolean;
@@ -262,6 +263,8 @@ export async function rosterSync(
       ?? opts.metadataDir;
     const captureBatch = parsed.values["capture-batch"]?.trim()
       ?? opts.captureBatch;
+    const metadataRevision = parsed.values["metadata-revision"]?.trim()
+      ?? opts.metadataRevision;
     const captureClassification = parsed.values["capture-classification"]?.trim()
       ?? opts.captureClassification;
     const captureSelectionApproved =
@@ -281,10 +284,12 @@ export async function rosterSync(
     if (metadataDir && !screenshots && (
       captureClassification !== "roster" ||
       !captureBatch ||
-      !isValidR2CaptureBatch(captureBatch)
+      !isValidR2CaptureBatch(captureBatch) ||
+      !metadataRevision ||
+      !/^[0-9a-f]{40}$/i.test(metadataRevision)
     )) {
       writer.error(
-        "R2 roster sync requires --capture-classification roster and --capture-batch YYYY-MM-DD",
+        "R2 roster sync requires --capture-classification roster, --capture-batch YYYY-MM-DD, and --metadata-revision <40-character SHA>",
       );
       return { result: { error: "missing-or-invalid-capture-contract" }, exitCode: 2 };
     }
@@ -355,21 +360,19 @@ export async function rosterSync(
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
           return { result: { error: "no-captures" }, exitCode: 1 };
         }
-        const captureTimestamps = captures.map((capture) =>
-          Date.parse(capture.created_at)
-        );
-        const oldestCaptureTimestamp = Math.min(...captureTimestamps);
         const rosterFreshness = Date.parse(existingRoster.last_updated);
-        if (
-          rosterExists &&
-          !restoreHistory &&
-          oldestCaptureTimestamp < rosterFreshness
-        ) {
-          throw new RosterSyncError(
-            `R2 capture batch '${captureBatch}' contains a capture older than roster ` +
-            `'${account}' updated at ${existingRoster.last_updated}; use --restore-history ` +
-            "to approve the rollback.",
+        if (rosterExists && !restoreHistory) {
+          const freshCaptures = captures.filter(
+            (capture) => Date.parse(capture.created_at) >= rosterFreshness,
           );
+          if (freshCaptures.length === 0) {
+            throw new RosterSyncError(
+              `R2 capture batch '${captureBatch}' contains no capture at or after roster ` +
+              `'${account}' updated at ${existingRoster.last_updated}; use --restore-history ` +
+              "to approve the rollback.",
+            );
+          }
+          captures = freshCaptures;
         }
         temporaryDirectory = await fs.mkdtemp(path.join(tmpdir(), "stfc-roster-sync-r2-"));
         const r2Source =

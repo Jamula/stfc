@@ -11,6 +11,10 @@ on:
         description: "Daily /game-state batch to process (YYYY-MM-DD)"
         required: true
         type: string
+      metadata_revision:
+        description: "Approved full automation-state commit SHA for the capture batch"
+        required: true
+        type: string
       capture_selection_approved:
         description: "Confirm every capture in the selected batch is a roster for this account"
         required: true
@@ -64,6 +68,7 @@ jobs:
 
       - name: Verify approved OCR and R2 gates
         env:
+          ROSTER_SYNC_METADATA_REVISION: ${{ inputs.metadata_revision }}
           ROSTER_SYNC_POC_APPROVED: ${{ vars.ROSTER_SYNC_POC_APPROVED }}
           ROSTER_SYNC_R2_AUTHORIZED: ${{ vars.ROSTER_SYNC_R2_AUTHORIZED }}
           ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED: ${{ vars.ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED }}
@@ -73,22 +78,36 @@ jobs:
           if [[ "$ROSTER_SYNC_POC_APPROVED" != "true" ||
                 "$ROSTER_SYNC_R2_AUTHORIZED" != "true" ||
                 "$ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED" != "true" ||
-                "$ROSTER_SYNC_CAPTURE_SELECTION_APPROVED" != "true" ]]; then
-            echo "::error::Roster sync is fail-closed: POC, R2 authorization, and this capture selection must all be approved."
+                "$ROSTER_SYNC_CAPTURE_SELECTION_APPROVED" != "true" ||
+                ! "$ROSTER_SYNC_METADATA_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Roster sync is fail-closed: POC, R2 authorization, and an approved full metadata revision must all be approved."
             exit 1
           fi
 
       - name: Restore capture metadata from automation-state
+        env:
+          ROSTER_SYNC_METADATA_REVISION: ${{ inputs.metadata_revision }}
         run: |
           set -euo pipefail
           RESTORE_DIR="$RUNNER_TEMP/automation-state-restore"
           rm -rf "$RESTORE_DIR"
           git worktree prune
           if git ls-remote --exit-code --heads origin automation-state >/dev/null; then
-            git fetch --depth=1 --no-tags origin \
+            git fetch --no-tags origin \
               refs/heads/automation-state:refs/remotes/origin/automation-state
-            git worktree add --detach "$RESTORE_DIR" origin/automation-state
+            if ! git merge-base --is-ancestor \
+              "$ROSTER_SYNC_METADATA_REVISION" origin/automation-state; then
+              echo "::error::Approved metadata revision is not reachable from automation-state."
+              exit 1
+            fi
+            git worktree add --detach "$RESTORE_DIR" "$ROSTER_SYNC_METADATA_REVISION"
+            ACTUAL_REVISION="$(git -C "$RESTORE_DIR" rev-parse HEAD)"
+            if [[ "$ACTUAL_REVISION" != "$ROSTER_SYNC_METADATA_REVISION" ]]; then
+              echo "::error::Restored automation-state revision does not match the approved metadata revision."
+              exit 1
+            fi
             echo "METADATA_DIR=$RESTORE_DIR/data/discord/game-state" >> "$GITHUB_ENV"
+            echo "METADATA_REVISION=$ACTUAL_REVISION" >> "$GITHUB_ENV"
           else
             echo "::error::automation-state is required for roster capture metadata."
             exit 1
@@ -108,6 +127,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ROSTER_SYNC_ACCOUNT: ${{ inputs.account }}
           ROSTER_SYNC_CAPTURE_BATCH: ${{ inputs.capture_batch }}
+          ROSTER_SYNC_METADATA_REVISION: ${{ inputs.metadata_revision }}
           ROSTER_SYNC_OPEN_PR: ${{ inputs.open_pr }}
           STFC_R2_ENDPOINT: ${{ secrets.STFC_R2_ENDPOINT }}
           STFC_R2_ACCESS_KEY_ID: ${{ secrets.STFC_R2_ACCESS_KEY_ID }}
@@ -119,6 +139,7 @@ jobs:
             --account "$ROSTER_SYNC_ACCOUNT" \
             --capture-classification roster \
             --capture-batch "$ROSTER_SYNC_CAPTURE_BATCH" \
+            --metadata-revision "$ROSTER_SYNC_METADATA_REVISION" \
             --capture-selection-approved "${{ inputs.capture_selection_approved }}" \
             --restore-history "${{ inputs.restore_history }}" \
             --mode "${{ inputs.mode }}" \

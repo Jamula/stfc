@@ -71,6 +71,12 @@ const ProducerR2CaptureSchema = z
   .passthrough()
   .refine((value) => value.captured_at !== undefined || value.captured_at_utc !== undefined);
 
+const R2_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+
 function captureIdFromObjectKey(objectKey: string): string {
   const filename = path.posix.basename(objectKey);
   const extension = path.posix.extname(filename);
@@ -86,7 +92,8 @@ export function isValidR2CaptureBatch(batch: string): boolean {
 }
 
 interface ProducerCaptureRecord {
-  capture: R2CaptureMetadata;
+  capture?: R2CaptureMetadata;
+  rawProducer: Record<string, unknown>;
   sourceFile: string;
   hasExplicitAccount: boolean;
   hasExplicitClassification: boolean;
@@ -119,6 +126,16 @@ async function readProducerCaptureFile(
   if (directCapture.success) {
     return [{
       capture: directCapture.data,
+      rawProducer: {
+        r2_bucket: directCapture.data.bucket,
+        r2_key: directCapture.data.object_key,
+        content_type: directCapture.data.mime_type,
+        ...(directCapture.data.account ? { account: directCapture.data.account } : {}),
+        ...(directCapture.data.classes ? { classes: directCapture.data.classes } : {}),
+        ...(directCapture.data.roster_class !== undefined
+          ? { roster_class: directCapture.data.roster_class }
+          : {}),
+      },
       sourceFile,
       hasExplicitAccount: directCapture.data.account !== undefined,
       hasExplicitClassification:
@@ -130,9 +147,22 @@ async function readProducerCaptureFile(
   }
 
   const directProducer = ProducerR2CaptureSchema.safeParse(parsed);
-  if (directProducer.success) {
+  if (
+    directProducer.success ||
+    isPotentialProducerRecord(parsed)
+  ) {
+    if (!directProducer.success) {
+      return [{
+        rawProducer: parsed as Record<string, unknown>,
+        sourceFile,
+        hasExplicitAccount: false,
+        hasExplicitClassification: false,
+        allowsSelectionApproval: true,
+      }];
+    }
     return [{
       capture: producerRecord(directProducer.data),
+      rawProducer: directProducer.data,
       sourceFile,
       hasExplicitAccount: directProducer.data.account !== undefined,
       hasExplicitClassification:
@@ -170,6 +200,16 @@ async function readProducerCaptureFile(
     if (capture.success) {
       records.push({
         capture: capture.data,
+        rawProducer: {
+          r2_bucket: capture.data.bucket,
+          r2_key: capture.data.object_key,
+          content_type: capture.data.mime_type,
+          ...(capture.data.account ? { account: capture.data.account } : {}),
+          ...(capture.data.classes ? { classes: capture.data.classes } : {}),
+          ...(capture.data.roster_class !== undefined
+            ? { roster_class: capture.data.roster_class }
+            : {}),
+        },
         sourceFile: location,
         hasExplicitAccount: capture.data.account !== undefined,
         hasExplicitClassification:
@@ -182,10 +222,23 @@ async function readProducerCaptureFile(
     }
     const producer = ProducerR2CaptureSchema.safeParse(entry);
     if (!producer.success) {
-      throw new R2CaptureError(`Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`);
+      if (isPotentialProducerRecord(entry)) {
+        records.push({
+          rawProducer: entry as Record<string, unknown>,
+          sourceFile: location,
+          hasExplicitAccount: false,
+          hasExplicitClassification: false,
+          allowsSelectionApproval: true,
+        });
+        continue;
+      }
+      throw new R2CaptureError(
+        `Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`,
+      );
     }
     records.push({
       capture: producerRecord(producer.data),
+      rawProducer: producer.data,
       sourceFile: location,
       hasExplicitAccount: producer.data.account !== undefined,
       hasExplicitClassification:
@@ -197,6 +250,83 @@ async function readProducerCaptureFile(
     });
   }
   return records;
+}
+
+function isPotentialProducerRecord(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    "r2_key" in record ||
+    "r2_bucket" in record ||
+    "content_type" in record
+  );
+}
+
+function isUnselectedProducerRecord(
+  value: Record<string, unknown>,
+  selection: {
+    account: string;
+    classification: R2CaptureClassification;
+  },
+): boolean {
+  const record = value;
+  let accountMismatch = false;
+  if ("account" in record) {
+    if (typeof record.account !== "string") return false;
+    accountMismatch = record.account !== selection.account;
+  }
+
+  const classificationValues: boolean[] = [];
+  let malformedClassification = false;
+  if ("classification" in record) {
+    if (
+      record.classification !== "roster" &&
+      record.classification !== "other"
+    ) {
+      malformedClassification = true;
+    } else {
+      classificationValues.push(record.classification === "roster");
+    }
+  }
+  if ("roster_class" in record) {
+    if (typeof record.roster_class !== "boolean") {
+      malformedClassification = true;
+    } else {
+      classificationValues.push(record.roster_class);
+    }
+  }
+  if ("classes" in record) {
+    if (!Array.isArray(record.classes)) {
+      malformedClassification = true;
+    } else {
+      for (const classification of record.classes) {
+        if (classification !== "roster" && classification !== "other") {
+          malformedClassification = true;
+          continue;
+        }
+        classificationValues.push(classification === "roster");
+      }
+    }
+  }
+  if (new Set(classificationValues).size > 1) return false;
+  if (malformedClassification) return false;
+
+  const classificationSelected =
+    classificationValues.length > 0 &&
+    classificationValues[0] === (selection.classification === "roster");
+  const classificationMismatch =
+    classificationValues.length > 0 && !classificationSelected;
+  const hasSelectedLabel =
+    classificationSelected ||
+    ("account" in record && !accountMismatch);
+  if (
+    typeof record.content_type === "string" &&
+    !R2_IMAGE_MIME_TYPES.has(record.content_type)
+  ) {
+    if (accountMismatch || classificationMismatch) return true;
+    if (!hasSelectedLabel) return true;
+  }
+  return false;
 }
 
 function agreedClassification(
@@ -308,7 +438,14 @@ export async function loadR2CaptureManifest(args: {
 
   const recordsByObject = new Map<string, ProducerCaptureRecord[]>();
   for (const record of records) {
-    const identity = `${record.capture.bucket}\0${record.capture.object_key}`;
+    const bucket = record.rawProducer.r2_bucket;
+    const key = record.rawProducer.r2_key;
+    if (typeof bucket !== "string" || typeof key !== "string") {
+      throw new R2CaptureError(
+        `Invalid capture entry in '${record.sourceFile}': producer identity is incomplete.`,
+      );
+    }
+    const identity = `${bucket}\0${key}`;
     const grouped = recordsByObject.get(identity) ?? [];
     grouped.push(record);
     recordsByObject.set(identity, grouped);
@@ -317,28 +454,44 @@ export async function loadR2CaptureManifest(args: {
   const unique = new Map<string, R2CaptureMetadata>();
   const byCaptureId = new Map<string, string>();
   for (const objectRecords of recordsByObject.values()) {
-    const newest = objectRecords.reduce((selected, record) =>
+    const recordGroupsSelected =
+      objectRecords.some((record) =>
+        isUnselectedProducerRecord(record.rawProducer, {
+          account: args.account,
+          classification: args.classification,
+        }) === false
+      );
+    if (!recordGroupsSelected) continue;
+    const invalidRecords = objectRecords.filter((record) => record.capture === undefined);
+    if (invalidRecords.length > 0) {
+      throw new R2CaptureError(
+        `Invalid capture metadata '${invalidRecords[0]!.sourceFile}' for selected R2 object.`,
+      );
+    }
+    const selectedRecords =
+      objectRecords as Array<ProducerCaptureRecord & { capture: R2CaptureMetadata }>;
+    const newest = selectedRecords.reduce((selected, record) =>
       Date.parse(record.capture.created_at) > Date.parse(selected.capture.created_at)
         ? record
         : selected
     );
     const explicitAccounts = [
       ...new Set(
-        objectRecords
+        selectedRecords
           .filter((record) => record.hasExplicitAccount)
           .map((record) => record.capture.account!),
       ),
     ];
     const explicitClassifications = [
       ...new Set(
-        objectRecords
+        selectedRecords
           .filter((record) => record.hasExplicitClassification)
           .map((record) => record.explicitClassification!),
       ),
     ];
-    const sourceFiles = objectRecords.map((record) => record.sourceFile).join(", ");
+    const sourceFiles = selectedRecords.map((record) => record.sourceFile).join(", ");
     const allowsSelectionApproval =
-      objectRecords.some((record) => record.allowsSelectionApproval);
+      selectedRecords.some((record) => record.allowsSelectionApproval);
     if (explicitAccounts.length > 1 || explicitClassifications.length > 1) {
       throw new R2CaptureError(
         `Conflicting explicit capture labels for R2 object ` +
@@ -354,11 +507,11 @@ export async function loadR2CaptureManifest(args: {
       continue;
     }
     const mimeTypes = [
-      ...new Set(objectRecords.map((record) => record.capture.mime_type)),
+      ...new Set(selectedRecords.map((record) => record.capture.mime_type)),
     ];
     const checksums = [
       ...new Set(
-        objectRecords
+        selectedRecords
           .map((record) => record.capture.checksum_sha256)
           .filter((checksum): checksum is string => checksum !== undefined),
       ),

@@ -668,7 +668,7 @@ function parseTextObservations(
     .filter(isRecognizedOfficerLine)
     .length;
   const useSpatialGrouping =
-    recognizedAnchorCount > 1 &&
+    recognizedAnchorCount > 0 &&
     officerAnchors.every(hasLineCoordinates);
 
   const spatialGroups = new Map<SourceLine, SourceLine[]>();
@@ -681,36 +681,33 @@ function parseTextObservations(
       continue;
     }
     const lineCenter = sourceLine.left! + sourceLine.width! / 2;
-    const precedingAnchors = officerAnchors
-      .filter((anchor) => anchor.top! <= sourceLine.top!);
-    const latestAnchorTop = Math.max(
-      ...precedingAnchors.map((anchor) => anchor.top!),
-    );
-    const latestRowAnchors = precedingAnchors.filter((anchor) =>
-      Math.abs(anchor.top! - latestAnchorTop) <=
-        Math.max(anchor.height!, sourceLine.height!),
-    );
-    const candidates = latestRowAnchors
+    const candidates = officerAnchors
+      .filter((anchor) => anchor.top! <= sourceLine.top!)
       .map((anchor) => ({
         anchor,
         distance: Math.abs(
           lineCenter - (anchor.left! + anchor.width! / 2),
         ),
+        columnTolerance: Math.max(
+          anchor.width!,
+          anchor.height! * 2,
+          sourceLine.width! * 0.5,
+        ),
       }))
-      .sort((a, b) => a.distance - b.distance);
-    const nearestDistance = candidates[0]?.distance;
-    const candidateTolerance = Math.max(
-      sourceLine.height! * 2,
-      sourceLine.width! * 0.5,
-    );
-    const alignedCandidates = nearestDistance === undefined
+      .filter((candidate) =>
+        candidate.distance <= candidate.columnTolerance,
+      )
+      .sort((a, b) =>
+        b.anchor.top! - a.anchor.top! ||
+        a.distance - b.distance,
+      );
+    const latestTop = candidates[0]?.anchor.top;
+    const alignedCandidates = latestTop === undefined
       ? []
-      : candidates
-          .filter((candidate) =>
-            candidate.distance <=
-              nearestDistance + candidateTolerance,
-          )
-          .sort((a, b) => a.distance - b.distance);
+      : candidates.filter((candidate) =>
+          Math.abs(candidate.anchor.top! - latestTop) <=
+            Math.max(candidate.anchor.height!, sourceLine.height!),
+        );
     if (
       alignedCandidates.length === 0 ||
       alignedCandidates.length > 1
@@ -1030,40 +1027,29 @@ function deduplicateObservations(
     byId.set(observation.id, values);
   }
 
-  const selectNewestHighest = (
+  const selectNewest = (
     values: OcrOfficerObservation[],
-    score: (observation: OcrOfficerObservation) => number,
-  ): OcrOfficerObservation | undefined => {
-    let selected: OcrOfficerObservation | undefined;
-    let selectedScore = Number.NEGATIVE_INFINITY;
-    for (const value of values) {
-      const candidateScore = score(value);
-      if (candidateScore >= selectedScore) {
-        selected = value;
-        selectedScore = candidateScore;
-      }
-    }
-    return selected;
-  };
+  ): OcrOfficerObservation | undefined => values.at(-1);
 
   const mergedObservations: OcrOfficerObservation[] = [];
   for (const values of byId.values()) {
-    const identity = selectNewestHighest(values, (value) => value.confidence.name);
-    if (!identity) continue;
     const trustedIdentities = values.filter(
       (value) => value.confidence.name >= OCR_FIELD_CONFIDENCE_FLOOR,
     );
     const hasTrustedIdentity = trustedIdentities.length > 0;
+    const identity = selectNewest(
+      hasTrustedIdentity ? trustedIdentities : values,
+    );
+    if (!identity) continue;
     const eligibleIdentities = hasTrustedIdentity
       ? trustedIdentities
       : [identity];
-    const ownership = selectNewestHighest(
+    const ownership = selectNewest(
       eligibleIdentities.filter(
         (value) =>
           !hasTrustedIdentity ||
           ownershipConfidence(value) >= OCR_FIELD_CONFIDENCE_FLOOR,
       ),
-      ownershipConfidence,
     );
     const merged: OcrOfficerObservation = {
       ...identity,
@@ -1116,9 +1102,11 @@ function deduplicateObservations(
         ) &&
         value[field] !== undefined,
       );
-      const selected = selectNewestHighest(
-        candidates,
-        (value) => value.confidence[field],
+      const trustedCandidates = candidates.filter((value) =>
+        value.confidence[field] >= OCR_FIELD_CONFIDENCE_FLOOR,
+      );
+      const selected = selectNewest(
+        trustedCandidates.length > 0 ? trustedCandidates : candidates,
       );
       if (!selected || !ownership?.owned) {
         merged.confidence[field] = 0;

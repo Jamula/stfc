@@ -206,6 +206,82 @@ describe("crew OCR extraction", () => {
     }
   });
 
+  it("spatially isolates an unknown left card with one recognized anchor", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-one-known-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t80\t20\t80\tUnknown",
+              "5\t1\t1\t1\t1\t2\t400\t0\t40\t20\t95\tKirk",
+              "5\t1\t1\t1\t2\t1\t0\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t2\t2\t70\t30\t20\t20\t90\t50",
+              "5\t1\t1\t1\t3\t1\t400\t30\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t3\t2\t470\t30\t20\t20\t90\t40",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor,
+      });
+      const kirk = extraction.observations[0];
+      assert.equal(kirk?.id, "kirk");
+      assert.equal(kirk?.level, 40);
+      assert.deepEqual(extraction.unmatchedNames, ["Unknown"]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("uses horizontal columns before staggered vertical anchors", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-staggered-"));
+    try {
+      const png = path.join(dir, "capture.png");
+      await fs.writeFile(png, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
+      const extractor = createTesseractOcrExtractor({
+        async run() {
+          return {
+            stdout: [
+              "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext",
+              "5\t1\t1\t1\t1\t1\t0\t0\t50\t20\t95\tSpock",
+              "5\t1\t1\t1\t2\t1\t400\t40\t40\t20\t95\tKirk",
+              "5\t1\t1\t1\t3\t1\t0\t80\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t3\t2\t70\t80\t20\t20\t90\t30",
+              "5\t1\t1\t1\t4\t1\t400\t100\t60\t20\t90\tLevel",
+              "5\t1\t1\t1\t4\t2\t470\t100\t20\t20\t90\t40",
+            ].join("\n"),
+            stderr: "",
+          };
+        },
+      });
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [png],
+        database,
+        extractor,
+      });
+      assert.equal(
+        extraction.observations.find((item) => item.id === "spock")?.level,
+        30,
+      );
+      assert.equal(
+        extraction.observations.find((item) => item.id === "kirk")?.level,
+        40,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("parses confidence from combined Tesseract statistic tokens", async () => {
     const database = await loadOfficerDatabase();
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-tsv-combined-"));
@@ -546,6 +622,59 @@ describe("crew OCR extraction", () => {
       assert.equal(levelWarning?.captureRef, "capture-newer.json");
     } finally {
       await fs.rm(provenanceDir, { recursive: true, force: true });
+    }
+  });
+
+  it("prefers newer trusted observations over stronger older confidence", async () => {
+    const database = await loadOfficerDatabase();
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-newest-trusted-"));
+    try {
+      const older = path.join(dir, "capture-older.json");
+      const newer = path.join(dir, "capture-newer.json");
+      await fs.writeFile(older, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 30,
+          rank: 3,
+          promotions: 2,
+          confidence: {
+            name: 0.99,
+            owned: 0.99,
+            level: 0.99,
+            rank: 0.99,
+            promotions: 0.99,
+          },
+        }],
+      }), "utf8");
+      await fs.writeFile(newer, JSON.stringify({
+        officers: [{
+          name: "Spock",
+          owned: true,
+          level: 40,
+          rank: 4,
+          promotions: 3,
+          confidence: {
+            name: 0.6,
+            owned: 0.6,
+            level: 0.6,
+            rank: 0.6,
+            promotions: 0.6,
+          },
+        }],
+      }), "utf8");
+      const extraction = await extractRosterObservations({
+        screenshotPaths: [older, newer],
+        database,
+      });
+      const spock = extraction.observations[0];
+      assert.equal(spock?.level, 40);
+      assert.equal(spock?.rank, 4);
+      assert.equal(spock?.promotions, 3);
+      assert.equal(spock?.confidence.level, 0.6);
+      assert.equal(spock?.captureRef, "capture-newer.json");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
     }
   });
 

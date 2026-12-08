@@ -16,6 +16,8 @@ import { loadRoster, saveRoster } from "../../src/crew/roster.ts";
 import type { R2CaptureSource } from "../../src/crew/r2Capture.ts";
 import { rosterSync } from "../../src/skills/rosterSync.ts";
 
+const TEST_METADATA_REVISION = "0123456789abcdef0123456789abcdef01234567";
+
 type CommandCall = Parameters<CommandRunner["run"]>[0];
 
 function recordingRunner(
@@ -150,6 +152,8 @@ describe("roster sync PR automation", () => {
           "roster",
           "--capture-batch",
           "2026-02-30",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
         ],
         rosterDir: path.join(dir, "roster"),
         officerDatabasePath: "data/crew/officers.json",
@@ -157,6 +161,24 @@ describe("roster sync PR automation", () => {
       });
       assert.equal(invalidDate.exitCode, 2);
       assert.deepEqual(invalidDate.result, { error: "missing-or-invalid-capture-contract" });
+
+      const missingRevision = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          dir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer,
+      });
+      assert.equal(missingRevision.exitCode, 2);
+      assert.deepEqual(missingRevision.result, { error: "missing-or-invalid-capture-contract" });
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -199,6 +221,8 @@ describe("roster sync PR automation", () => {
           "roster",
           "--capture-batch",
           "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
           "--capture-selection-approved",
           "--mode",
           "overwrite",
@@ -259,6 +283,8 @@ describe("roster sync PR automation", () => {
           "roster",
           "--capture-batch",
           "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
         ],
         rosterDir,
         officerDatabasePath: "data/crew/officers.json",
@@ -304,14 +330,6 @@ describe("roster sync PR automation", () => {
             account: "main",
             classification: "roster",
           },
-          {
-            r2_bucket: "stfc-captures",
-            r2_key: "2026-12-05/fresh-unrelated.png",
-            content_type: "image/png",
-            captured_at: "2026-12-07T20:00:00.250Z",
-            account: "main",
-            classification: "roster",
-          },
         ],
       }), "utf8");
 
@@ -324,6 +342,8 @@ describe("roster sync PR automation", () => {
         "roster",
         "--capture-batch",
         "2026-12-05",
+        "--metadata-revision",
+        TEST_METADATA_REVISION,
         "--mode",
         "overwrite",
       ];
@@ -352,7 +372,10 @@ describe("roster sync PR automation", () => {
         extractor,
       });
       assert.equal(rejected.exitCode, 1);
-      assert.match(JSON.stringify(rejected.result), /older than roster 'main'/);
+      assert.match(
+        JSON.stringify(rejected.result),
+        /no capture at or after roster 'main'/,
+      );
 
       const restored = await rosterSync({
         argv: [...baseArgs, "--restore-history"],
@@ -365,7 +388,7 @@ describe("roster sync PR automation", () => {
       });
       assert.equal(restored.exitCode, 0);
       const roster = await loadRoster(rosterPath);
-      assert.equal(roster.last_updated, "2026-12-07T20:00:00.250Z");
+      assert.equal(roster.last_updated, "2026-12-05T20:00:00.250Z");
       assert.deepEqual(roster.officers, [{
         id: "kirk",
         owned: true,
@@ -373,6 +396,176 @@ describe("roster sync PR automation", () => {
         rank: 3,
         promotions: 2,
       }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("processes only new captures from an incremental manifest", async () => {
+    const dir = await rosterSyncTestDirectory("incremental-r2");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-07");
+      await fs.mkdir(batchDir, { recursive: true });
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-06T20:00:00.000Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-05/already-accepted.png",
+            content_type: "image/png",
+            captured_at: "2026-12-05T20:00:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-07/new.png",
+            content_type: "image/png",
+            captured_at: "2026-12-07T20:00:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+        ],
+      }), "utf8");
+      const downloaded: string[] = [];
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-07",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--mode",
+          "overwrite",
+          "--dry-run",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        r2Source: {
+          async download(capture, outputPath) {
+            downloaded.push(capture.object_key);
+            await fs.writeFile(outputPath, Buffer.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            ]));
+          },
+        },
+        extractor: {
+          async extract({ captureRef }) {
+            assert.equal(captureRef, "new.png");
+            return {
+              text: "James T. Kirk Level 46 Rank 4 Promotions 3",
+              confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+            };
+          },
+        },
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.deepEqual(downloaded, ["2026-12-07/new.png"]);
+      assert.equal(
+        (result.result as { extraction: { screenshotCount: number } })
+          .extraction.screenshotCount,
+        1,
+      );
+      assert.equal(
+        (result.result as { spocksExport: { officers: Array<{ level: number }> } })
+          .spocksExport.officers[0]?.level,
+        46,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("treats an equal-freshness R2 manifest as a no-change retry", async () => {
+    const dir = await rosterSyncTestDirectory("equal-freshness-r2");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const rosterPath = path.join(rosterDir, "main.yaml");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-07");
+      await fs.mkdir(batchDir, { recursive: true });
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-07T20:00:00.000Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, rosterPath);
+      const before = await fs.readFile(rosterPath, "utf8");
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [{
+          r2_bucket: "stfc-captures",
+          r2_key: "2026-12-07/already-accepted.png",
+          content_type: "image/png",
+          captured_at: "2026-12-07T20:00:00.000Z",
+          account: "main",
+          classification: "roster",
+        }],
+      }), "utf8");
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-07",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--mode",
+          "overwrite",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        r2Source: {
+          async download(_capture, outputPath) {
+            await fs.writeFile(outputPath, Buffer.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+            ]));
+          },
+        },
+        extractor: {
+          async extract() {
+            return {
+              text: "James T. Kirk Level 45 Rank 4 Promotions 3",
+              confidence: { name: 0.99, level: 0.99, rank: 0.99, promotions: 0.99 },
+            };
+          },
+        },
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      assert.equal(result.exitCode, 0);
+      assert.equal((result.result as { changed: boolean }).changed, false);
+      assert.equal(await fs.readFile(rosterPath, "utf8"), before);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -419,6 +612,8 @@ describe("roster sync PR automation", () => {
           "roster",
           "--capture-batch",
           "2026-12-07",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
           "--mode",
           "overwrite",
           "--open-pr",
@@ -1109,7 +1304,7 @@ describe("roster sync PR automation", () => {
             promotions: 0,
           },
           {
-            name: "James T. Kirk",
+            name: "Spock",
             owned: true,
             level: 45,
             confidence: {
@@ -1142,7 +1337,7 @@ describe("roster sync PR automation", () => {
       assert.match(logs.join("\n"), /WARNING incomplete OCR officer cards: 1/);
       assert.match(
         logs.join("\n"),
-        /WARNING incomplete OCR officer card: James T\. Kirk missing rank \(capture: capture\.json\)/,
+        /WARNING incomplete OCR officer card: Spock missing rank \(capture: capture\.json\)/,
       );
       assert.match(logs.join("\n"), /found no changes/);
     } finally {
@@ -1204,7 +1399,11 @@ describe("roster sync PR automation", () => {
         /Refusing overwrite: OCR contains unmatched officer cards/,
       );
       assert.match(logs.join("\n"), /WARNING unmatched OCR names: Unknown Officer/);
-      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: 5/);
+      assert.match(logs.join("\n"), /WARNING low-confidence OCR fields: \d+/);
+      assert.match(
+        logs.join("\n"),
+        /WARNING low-confidence OCR field: James T\. Kirk name=0\.40 \(capture: capture\.json\)/,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

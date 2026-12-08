@@ -40,8 +40,28 @@ describe("roster-sync workflow guardrails", () => {
     assert.match(source, /ROSTER_SYNC_ACCOUNT: \$\{\{ inputs\.account \}\}/);
     assert.match(source, /--account "\$ROSTER_SYNC_ACCOUNT"/);
     assert.match(source, /ROSTER_SYNC_CAPTURE_BATCH: \$\{\{ inputs\.capture_batch \}\}/);
+    assert.match(
+      source,
+      /ROSTER_SYNC_METADATA_REVISION: \$\{\{ inputs\.metadata_revision \}\}/,
+    );
     assert.match(source, /--capture-classification roster/);
     assert.match(source, /--capture-batch "\$ROSTER_SYNC_CAPTURE_BATCH"/);
+    assert.match(source, /--metadata-revision "\$ROSTER_SYNC_METADATA_REVISION"/);
+    assert.match(source, /\^\[0-9a-f\]\{40\}\$/);
+    assert.match(
+      source,
+      /git fetch --no-tags origin \\\s+refs\/heads\/automation-state:refs\/remotes\/origin\/automation-state/,
+    );
+    assert.match(
+      source,
+      /git merge-base --is-ancestor \\\s+"\$ROSTER_SYNC_METADATA_REVISION" origin\/automation-state/,
+    );
+    assert.doesNotMatch(
+      source,
+      /git fetch .*origin "\$ROSTER_SYNC_METADATA_REVISION"/,
+    );
+    assert.match(source, /git worktree add --detach "\$RESTORE_DIR" "\$ROSTER_SYNC_METADATA_REVISION"/);
+    assert.match(source, /ACTUAL_REVISION="\$\(git -C "\$RESTORE_DIR" rev-parse HEAD\)"/);
     assert.match(
       source,
       /ROSTER_SYNC_CAPTURE_SELECTION_APPROVED: \$\{\{ inputs\.capture_selection_approved \}\}/,
