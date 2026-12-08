@@ -157,6 +157,27 @@ describe("historical game-state migration", () => {
     }
   });
 
+  it("rejects existing indexes without a files array", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      await writeFile(
+        path.join(fixture.sourceDir, "2026-06-02", "_index.json"),
+        JSON.stringify({ future_field: true }),
+        "utf8",
+      );
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      await assert.rejects(
+        writeHistoricalMigrationManifests({ sourceDir: fixture.sourceDir, plan }),
+        /invalid files array/,
+      );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it("rejects conflicting existing index integrity fields", async () => {
     const fixture = await makeMigrationFixture();
     try {

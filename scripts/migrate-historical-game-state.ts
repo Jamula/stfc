@@ -283,6 +283,23 @@ export async function buildHistoricalMigrationPlan({
             throw error;
           }
         }
+        const dayDir = path.dirname(absolute);
+        const siblingName = path.posix.basename(relativePath.slice(0, -".lineage.json".length));
+        const manifest = await readExistingJson(path.join(dayDir, "manifest.json"));
+        const manifestFiles = Array.isArray(manifest?.["files"])
+          ? manifest["files"] as Array<Record<string, unknown>>
+          : [];
+        const index = await readExistingJson(path.join(dayDir, "_index.json"));
+        const indexFiles = Array.isArray(index?.["files"])
+          ? index["files"] as Array<Record<string, unknown>>
+          : [];
+        const hasSiblingManifestEntry = manifestFiles.some(
+          (entry) => entry["filename"] === siblingName || entry["r2_key"] === `${path.posix.basename(path.dirname(relativePath))}/${siblingName}`,
+        );
+        const hasSiblingIndexEntry = indexFiles.some(
+          (entry) => entry["filename"] === siblingName,
+        );
+        if (hasSiblingManifestEntry || hasSiblingIndexEntry) continue;
       }
       assertCanonicalMigrationPath(relativePath);
 
@@ -530,7 +547,7 @@ export async function writeHistoricalMigrationManifests({
 
     const indexPath = path.join(dayDir, "_index.json");
     const existingIndex = await readExistingJson(indexPath);
-    if (existingIndex?.["files"] !== undefined && !Array.isArray(existingIndex["files"])) {
+    if (existingIndex !== undefined && !Array.isArray(existingIndex["files"])) {
       throw new Error(`invalid files array in ${day}/_index.json`);
     }
     const existingEntries = Array.isArray(existingIndex?.["files"])
@@ -844,6 +861,10 @@ export async function executeHistoricalMigrationUpload({
     for (const key of cleanupKeys) {
       try {
         await deleteImpl({ config, key, fetchImpl });
+        const cleanedIndex = uploaded.findIndex((upload) => upload.r2_key === key);
+        if (cleanedIndex >= 0) {
+          uploaded.splice(cleanedIndex, 1);
+        }
       } catch (cleanupError: unknown) {
         cleanupFailures.push(
           `${key}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`,
