@@ -163,6 +163,18 @@ describe("coding style & repository manifest invariants", () => {
   });
 
   it("preserves the owner-approved Dependabot maintenance policy", () => {
+    const trackedPolicyArtifacts = spawnSync(
+      "git",
+      ["ls-files", "--error-unmatch", "--", ".github/dependabot.yml", "CONTRIBUTING.md"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+    assert.ifError(trackedPolicyArtifacts.error);
+    assert.equal(
+      trackedPolicyArtifacts.status,
+      0,
+      `expected Dependabot policy artifacts to be tracked: ${trackedPolicyArtifacts.stderr}`,
+    );
+
     const contributing = readFileSync(path.join(REPO_ROOT, "CONTRIBUTING.md"), "utf8");
     assert.match(contributing, /owner-approved \[policy in #316\]/);
     assert.match(contributing, /designates Seven for weekly Dependabot triage/);
