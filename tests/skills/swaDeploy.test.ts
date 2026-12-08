@@ -234,6 +234,7 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
     assert.match(contract, /gh run view 47722507016 --repo Jamula\/stfc --json jobs/);
     assert.match(contract, /A workflow-level success with `deploy: skipped` must never be recorded/);
     assert.match(contract, /preflight[\s\S]*deployment-token probe was false/);
+    assert.match(contract, /repository evidence does not record[\s\S]*any Azure action performed by that workflow run/);
     assert.match(contract, /No owner record in this repository claims that the deferral alone authorizes[\s\S]*closing #112/);
     assert.doesNotMatch(contract, /workflow has not been provisioned/i);
   });

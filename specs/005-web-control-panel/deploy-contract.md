@@ -210,7 +210,8 @@ The factual snapshot is:
   repository-scoped secret name does not by itself prove that no Azure resource
   exists or that organization-inherited secret scopes are absent.
 - The repository evidence is therefore sufficient for a zero-cost deferral:
-  the observed run skipped deployment and no Azure action was performed.
+  the observed run skipped deployment, and repository evidence does not record
+  any Azure action performed by that workflow run.
 
 Reproduce the repository-verifiable evidence with:
 
