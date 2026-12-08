@@ -1037,6 +1037,16 @@ export async function restoreHistoricalMigrationRepository({
     throw new Error("historical migration repository restore is not owner-authorized");
   }
   validateHistoricalMigrationExecution(execution);
+  const lifecycleState = await readMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+  );
+  if (lifecycleState?.repository_applied) {
+    throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
+  }
+  if (lifecycleState?.rolled_back) {
+    throw new Error("migration execution has already been rolled back");
+  }
   verifyHistoricalMigrationPlan(plan);
   if (execution.plan_sha256 !== hashHistoricalMigrationPlan(plan)) {
     throw new Error("migration execution does not match the restore plan");
@@ -1108,6 +1118,15 @@ export async function restoreHistoricalMigrationRepository({
   execution.repository_applied = false;
   execution.apply_state = "restored";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  await writeMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+    {
+      apply_state: "restored",
+      repository_applied: false,
+      rolled_back: false,
+    },
+  );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
   }
@@ -1160,6 +1179,15 @@ export async function rollbackHistoricalMigrationUpload({
   }
   execution.apply_state = "rolling-back";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  await writeMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+    {
+      apply_state: "rolling-back",
+      repository_applied: false,
+      rolled_back: false,
+    },
+  );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
   }
@@ -1200,6 +1228,15 @@ export async function rollbackHistoricalMigrationUpload({
   execution.rolled_back = true;
   execution.apply_state = "idle";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+  await writeMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+    {
+      apply_state: "idle",
+      repository_applied: false,
+      rolled_back: true,
+    },
+  );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
   }
@@ -1254,6 +1291,16 @@ export async function applyHistoricalMigrationRepository({
   if (execution.plan_sha256 !== hashHistoricalMigrationPlan(plan) ||
       JSON.stringify(execution.plan.files) !== JSON.stringify(plan.files)) {
     throw new Error("migration execution does not match the current repository plan");
+  }
+  const lifecycleState = await readMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+  );
+  if (lifecycleState?.repository_applied) {
+    throw new Error("migration execution has already been applied");
+  }
+  if (lifecycleState?.rolled_back) {
+    throw new Error("migration execution has already been rolled back");
   }
   const plannedSourceDir = normalizeRelativePath(
     path.relative(process.cwd(), path.resolve(sourceDir)),
@@ -1382,6 +1429,15 @@ export async function applyHistoricalMigrationRepository({
     execution.apply_state = "applying";
     execution.backup_dir = backupDir;
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "applying",
+        repository_applied: false,
+        rolled_back: false,
+      },
+    );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
     }
@@ -1398,6 +1454,15 @@ export async function applyHistoricalMigrationRepository({
     execution.repository_applied = true;
     execution.apply_state = "applied";
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "applied",
+        repository_applied: true,
+        rolled_back: false,
+      },
+    );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
     }
@@ -1553,6 +1618,35 @@ async function withExecutionFileLock<T>(
     await sharedHandle?.close();
     await rm(sharedLockPath, { force: true });
   }
+}
+
+interface MigrationLifecycleState {
+  apply_state: "idle" | "applying" | "applied" | "restored" | "rolling-back";
+  repository_applied: boolean;
+  rolled_back: boolean;
+}
+
+function migrationLifecycleStatePath(accountId: string, planSha: string): string {
+  return path.join(
+    tmpdir(),
+    `stfc-migration-state-${sha256Hex(`${accountId}:${planSha}`)}.json`,
+  );
+}
+
+async function readMigrationLifecycleState(
+  accountId: string,
+  planSha: string,
+): Promise<MigrationLifecycleState | undefined> {
+  const statePath = migrationLifecycleStatePath(accountId, planSha);
+  return await readExistingJson(statePath) as MigrationLifecycleState | undefined;
+}
+
+async function writeMigrationLifecycleState(
+  accountId: string,
+  planSha: string,
+  state: MigrationLifecycleState,
+): Promise<void> {
+  await writeJsonAtomic(migrationLifecycleStatePath(accountId, planSha), state);
 }
 
 function pathsOverlap(left: string, right: string): boolean {
