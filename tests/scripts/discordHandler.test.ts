@@ -762,6 +762,9 @@ describe("scripts/discord-handler.ts", () => {
       [indexPath]: JSON.stringify({
         files: [{
           filename: "064800000-state.png",
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "111111111111111111",
+          note: "reservation fixture",
           size_bytes: 5,
           status: "verification-preserved",
           r2_key: "2026-06-02/064800000-state.png",
