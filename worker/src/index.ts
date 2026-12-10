@@ -18,6 +18,7 @@
  */
 
 import * as ed from "@noble/ed25519";
+import { validateDiscordCdnUrl } from "../../shared/discord-cdn";
 
 export interface Env {
   DISCORD_PUBLIC_KEY: string;
@@ -55,17 +56,6 @@ interface DiscordInteraction {
     };
   };
 }
-
-/**
- * Trusted Discord CDN prefixes for attachment URLs.
- * Defense in depth: attacker-controlled resolved.attachments cannot redirect
- * to arbitrary URLs even if Discord's payload were tampered with in transit.
- * Ref: https://discord.com/developers/docs/reference#cdn-formatting
- */
-const TRUSTED_CDN_PREFIXES = [
-  "https://cdn.discordapp.com/",
-  "https://media.discordapp.net/",
-] as const;
 
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
 let checkedPublicKey: string | undefined;
@@ -156,7 +146,9 @@ export default {
         // CDN trust check: reject any URL not hosted on Discord CDN.
         // Defends against attacker-controlled resolved.attachments pointing to
         // arbitrary hosts and turning the runner into an SSRF relay.
-        if (!TRUSTED_CDN_PREFIXES.some(prefix => attachmentData.url.startsWith(prefix))) {
+        try {
+          validateDiscordCdnUrl(attachmentData.url);
+        } catch {
           return ephemeralError("Attachment must be hosted on Discord CDN.");
         }
 
@@ -247,7 +239,7 @@ async function dispatchGameStateToGitHub(
         channel_id: interaction.channel_id,
         guild_id: interaction.guild_id,
         member: interaction.member?.user?.id,
-        member_handle: interaction.member?.user?.username,
+        uploader_handle: interaction.member?.user?.username,
         interaction_token: interaction.token,
         application_id: interaction.application_id,
         attachment: {

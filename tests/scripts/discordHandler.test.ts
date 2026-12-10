@@ -762,6 +762,9 @@ describe("scripts/discord-handler.ts", () => {
       [indexPath]: JSON.stringify({
         files: [{
           filename: "064800000-state.png",
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "111111111111111111",
+          note: "reservation fixture",
           size_bytes: 5,
           status: "verification-preserved",
           r2_key: "2026-06-02/064800000-state.png",
@@ -1046,11 +1049,11 @@ describe("scripts/discord-handler.ts", () => {
   });
 
   for (const manifest of [
-    { bucket: "old-bucket", files: [{ filename: "old.png", r2_bucket: "old-bucket", r2_key: "old.png" }] },
-    { bucket: "stfc-game-state", files: [{ filename: "old.png", r2_bucket: "other-bucket", r2_key: "old.png" }] },
+    { bucket: "old-bucket", files: [{ filename: "old.png", r2_bucket: "old-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
+    { bucket: "stfc-game-state", files: [{ filename: "old.png", r2_bucket: "other-bucket", r2_key: "old.png", sha256: "a".repeat(64) }] },
     { files: [
-      { filename: "old.png", r2_bucket: "stfc-game-state", r2_key: "old.png" },
-      { filename: "other.png", r2_bucket: "other-bucket", r2_key: "other.png" },
+      { filename: "old.png", r2_bucket: "stfc-game-state", r2_key: "old.png", sha256: "a".repeat(64) },
+      { filename: "other.png", r2_bucket: "other-bucket", r2_key: "other.png", sha256: "b".repeat(64) },
     ] },
   ]) {
     it(`game-state rejects conflicting daily buckets before any side effects: ${JSON.stringify(manifest)}`, async () => {
@@ -1083,7 +1086,7 @@ describe("scripts/discord-handler.ts", () => {
       assert.equal(await mem.readFile(manifestPath, "utf8"), original);
       await assert.rejects(mod.updateDailyManifestAtomic({
         manifestPath,
-        entry: { filename: "new.png", r2_bucket: "stfc-game-state", r2_key: "new.png", sha256: "abc", size_bytes: 5 },
+        entry: { filename: "new.png", r2_bucket: "stfc-game-state", r2_key: "new.png", sha256: "a".repeat(64), size_bytes: 5 },
         readFileImpl: mem.readFile,
         writeFileImpl: async () => { effects++; },
         renameImpl: async () => { effects++; },
@@ -1486,6 +1489,9 @@ describe("scripts/discord-handler.ts", () => {
       [indexPath]: JSON.stringify({
         files: Array.from({ length: 20 }, (_, index) => ({
           filename: `existing-${index}.png`,
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "captain",
+          note: "existing",
           size_bytes: 1,
         })),
       }),
@@ -1824,7 +1830,7 @@ describe("scripts/discord-handler.ts", () => {
       filename: "064800-state.png",
       r2_bucket: "stfc-game-state",
       r2_key: "2026-06-02/064800-state.png",
-      sha256: "abc123",
+      sha256: "a".repeat(64),
       size_bytes: 5,
     };
     const out = await mod.updateDailyManifestAtomic({
@@ -1864,7 +1870,7 @@ describe("scripts/discord-handler.ts", () => {
         filename: "064800-state.png",
         r2_bucket: "stfc-game-state",
         r2_key: "2026-06-02/064800-state.png",
-        sha256: "abc123",
+        sha256: "a".repeat(64),
         size_bytes: 5,
       },
       readFileImpl: async () => original,
@@ -1882,18 +1888,51 @@ describe("scripts/discord-handler.ts", () => {
     }));
   });
 
+  it("game-state manifest rejects existing entries with malformed SHA-256 before side effects", async () => {
+    const manifestPath = "data/discord/game-state/2026-06-02/manifest.json";
+    const original = JSON.stringify({
+      version: 1,
+      bucket: "stfc-game-state",
+      files: [{
+        filename: "old.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/old.png",
+        sha256: "abc123",
+      }],
+    });
+    const writes: string[] = [];
+    const renames: string[] = [];
+
+    await assert.rejects(mod.updateDailyManifestAtomic({
+      manifestPath,
+      entry: {
+        filename: "064800-state.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/064800-state.png",
+        sha256: "a".repeat(64),
+        size_bytes: 5,
+      },
+      readFileImpl: async () => original,
+      writeFileImpl: async (filePath) => { writes.push(filePath); },
+      renameImpl: async (from, to) => { renames.push(`${from}:${to}`); },
+    }), /daily manifest is malformed: invalid file entry/);
+
+    assert.deepEqual(writes, []);
+    assert.deepEqual(renames, []);
+  });
+
   it("game-state manifest preserves unknown fields in supported version 1 documents", async () => {
     const entry = {
       filename: "064800-state.png",
       r2_bucket: "stfc-game-state",
       r2_key: "2026-06-02/064800-state.png",
-      sha256: "abc123",
+      sha256: "a".repeat(64),
       size_bytes: 5,
     };
     const original = {
       version: 1,
       bucket: "stfc-game-state",
-      files: [{ filename: "old.png", r2_bucket: "stfc-game-state", r2_key: "old.png", future_file_field: true }],
+      files: [{ filename: "old.png", r2_bucket: "stfc-game-state", r2_key: "old.png", sha256: "b".repeat(64), future_file_field: true }],
       future_metadata: { retain: true },
     };
     let tempContent = "";
@@ -1921,7 +1960,7 @@ describe("scripts/discord-handler.ts", () => {
       filename: "064800-state.png",
       r2_bucket: "stfc-game-state",
       r2_key: "2026-06-02/064800-state.png",
-      sha256: "abc123",
+      sha256: "a".repeat(64),
       size_bytes: 5,
     };
 
@@ -1962,7 +2001,7 @@ describe("scripts/discord-handler.ts", () => {
         filename: "064800-state.png",
         r2_bucket: "stfc-game-state",
         r2_key: "2026-06-02/064800-state.png",
-        sha256: "abc123",
+        sha256: "a".repeat(64),
         size_bytes: 5,
       },
       readFileImpl: async () => JSON.stringify({ entries: [] }),
@@ -2007,7 +2046,15 @@ describe("scripts/discord-handler.ts", () => {
 
   it("game-state index preserves existing data when reading fails for a reason other than ENOENT", async () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
-    const original = JSON.stringify({ files: [{ filename: "existing.png", size_bytes: 5 }] });
+    const original = JSON.stringify({
+      files: [{
+        filename: "existing.png",
+        captured_at: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "existing",
+        size_bytes: 5,
+      }],
+    });
     const mem = createMemFs({ [indexPath]: original });
     const writes: string[] = [];
     const renames: Array<{ from: string; to: string }> = [];
@@ -2071,6 +2118,9 @@ describe("scripts/discord-handler.ts", () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
     const existingFiles = Array.from({ length: 20 }, (_, index) => ({
       filename: `existing-${index}.png`,
+      captured_at: "2026-06-02T06:48:00Z",
+      uploader: "captain",
+      note: "existing",
       size_bytes: 1,
     }));
     const original = JSON.stringify({ files: existingFiles });
@@ -2104,7 +2154,13 @@ describe("scripts/discord-handler.ts", () => {
   it("game-state index byte cap uses the existing manifest", async () => {
     const indexPath = "data/discord/game-state/2026-06-02/_index.json";
     const original = JSON.stringify({
-      files: [{ filename: "existing.png", size_bytes: 100 * 1024 * 1024 }],
+      files: [{
+        filename: "existing.png",
+        captured_at: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "existing",
+        size_bytes: 100 * 1024 * 1024,
+      }],
     });
     const mem = createMemFs({ [indexPath]: original });
     const writes: string[] = [];
@@ -2142,19 +2198,42 @@ describe("scripts/discord-handler.ts", () => {
       },
       {
         name: "missing size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "missing-size.png" }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "missing-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+          }],
+        }),
       },
       {
         name: "string size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "string-size.png", size_bytes: "5" }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "string-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+            size_bytes: "5",
+          }],
+        }),
       },
       {
         name: "non-finite size_bytes",
-        raw: '{"files":[{"filename":"infinite-size.png","size_bytes":1e400}]}',
+        raw: '{"files":[{"filename":"infinite-size.png","captured_at":"2026-06-02T06:48:00Z","uploader":"captain","note":"existing","size_bytes":1e400}]}',
       },
       {
         name: "negative size_bytes",
-        raw: JSON.stringify({ files: [{ filename: "negative-size.png", size_bytes: -1 }] }),
+        raw: JSON.stringify({
+          files: [{
+            filename: "negative-size.png",
+            captured_at: "2026-06-02T06:48:00Z",
+            uploader: "captain",
+            note: "existing",
+            size_bytes: -1,
+          }],
+        }),
       },
     ];
 

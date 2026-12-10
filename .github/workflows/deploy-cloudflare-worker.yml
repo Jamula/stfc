@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'worker/**'
+      - 'shared/discord-cdn.ts'
       - '.github/workflows/deploy-cloudflare-worker.yml'
   workflow_dispatch: {}
 

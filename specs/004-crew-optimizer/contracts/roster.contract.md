@@ -52,6 +52,28 @@ This invariant is asserted by `tests/skills/roster.test.ts`.
   committed `data/crew/roster/*.yaml` against the schema on every CI
   run (catches schema drift).
 
+## Roster-sync reconciliation
+
+The gated `roster-sync.yml` flow is a merge-and-diff operation, not a
+whole-roster overwrite. OCR output may identify a subset of officers or
+fields. A sync must:
+
+- preserve existing values for fields not detected or below the confidence
+  threshold;
+- never invent an officer id or silently retain an unknown officer id;
+- merge detected owned/unowned state, level, rank, and promotions through
+  `upsertRosterOfficer` semantics;
+- run `diffRosters` against the current file and the merged candidate;
+- emit no PR when the diff is empty;
+- write low-confidence field annotations in the PR body and preserve human
+  review.
+
+The `id`, `owned`, and required owned-officer fields are schema contracts,
+not optional screenshot metadata. Missing OCR fields cannot be converted
+into a valid roster entry; they must be left unchanged or flagged for
+manual review. `roster-sync.yml` must never auto-merge or change live
+Discord/R2 configuration.
+
 ## Privacy
 
 Tracked-by-default. Operators who want private rosters add the

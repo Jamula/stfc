@@ -472,7 +472,7 @@ Each companion `.lineage.json` currently has this shape:
   "channel_id": "<Discord channel ID or null>",
   "guild_id": "<Discord guild ID or null>",
   "uploader": "<Discord user ID or unknown>",
-  "uploader_handle": "<currently falls back to the Discord user ID>",
+  "uploader_handle": "<Discord username or user ID fallback>",
   "captured_at_utc": "YYYY-MM-DDTHH:mm:ss.sssZ",
   "note": "<sanitized note or no note>",
   "source_url": "https://discord.com/channels/<guild>/<channel>/...",
@@ -486,7 +486,7 @@ Each companion `.lineage.json` currently has this shape:
 }
 ```
 
-`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. There are two lineage discrepancies versus the intended #161 shape: the Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`; it sends `member_handle`, while the handler reads `uploader_handle`, so the stored handle currently falls back to the user ID. The handler also names the filename fields `filename_original` and `filename_stored`.
+`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. The Worker sends the canonical `uploader_handle` field; the handler accepts it and falls back to legacy `member_handle` or the user ID for older payloads. The Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`. The handler names the filename fields `filename_original` and `filename_stored`.
 
 `manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"`, `retention: "owner-decision-pending"`, and a retrieval verification marker. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
 

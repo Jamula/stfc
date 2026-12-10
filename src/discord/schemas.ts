@@ -10,6 +10,7 @@
 // evolves.
 
 import { z } from "zod";
+import { DISCORD_CDN_HOSTNAMES, validateDiscordCdnUrl } from "../../shared/discord-cdn.ts";
 
 // ── Common scalars ──────────────────────────────────────────────────────────
 
@@ -29,6 +30,91 @@ const Confidence01 = z.number().min(0).max(1);
 const ContentHash16 = z
   .string()
   .regex(/^[a-f0-9]{16}$/, "must be 16 lowercase hex chars (sha256 truncated)");
+
+const Sha256Schema = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/, "must be 64 lowercase hex chars");
+
+// ── Discord CDN capture contracts ─────────────────────────────────────────
+
+export const DiscordCdnHostnameSchema = z.enum(DISCORD_CDN_HOSTNAMES);
+export type DiscordCdnHostname = z.infer<typeof DiscordCdnHostnameSchema>;
+
+export const DiscordCdnUrlSchema = z.string().superRefine((value, ctx) => {
+  try {
+    validateDiscordCdnUrl(value);
+  } catch (error) {
+    ctx.addIssue({
+      code: "custom",
+      message: error instanceof Error ? error.message : "must be an allowed Discord CDN URL",
+    });
+  }
+});
+
+export const GameStateLineageSchema = z
+  .object({
+    discord_message_id: z.union([SnowflakeSchema, z.null()]),
+    channel_id: z.union([SnowflakeSchema, z.null()]),
+    guild_id: z.union([SnowflakeSchema, z.null()]),
+    uploader: z.union([SnowflakeSchema, z.literal("unknown")]),
+    uploader_handle: z.string().min(1),
+    captured_at_utc: IsoUtcSchema,
+    note: z.string(),
+    source_url: z.string().min(1),
+    content_type: z.string().min(1),
+    size_bytes: z.number().int().min(0),
+    sha256: Sha256Schema,
+    r2_bucket: z.string().min(1),
+    r2_key: z.string().min(1),
+    filename_original: z.string().min(1),
+    filename_stored: z.string().min(1),
+  })
+  .passthrough();
+export type GameStateLineage = z.infer<typeof GameStateLineageSchema>;
+
+export const GameStateIndexEntrySchema = z
+  .object({
+    filename: z.string().min(1),
+    captured_at: IsoUtcSchema,
+    uploader: z.string().min(1),
+    note: z.string(),
+    size_bytes: z.number().int().min(0),
+  })
+  .passthrough();
+export type GameStateIndexEntry = z.infer<typeof GameStateIndexEntrySchema>;
+
+export const GameStateIndexSchema = z
+  .object({
+    files: z.array(GameStateIndexEntrySchema),
+  })
+  .passthrough();
+export type GameStateIndex = z.infer<typeof GameStateIndexSchema>;
+
+export const GameStateManifestEntrySchema = z
+  .object({
+    filename: z.string().min(1),
+    r2_bucket: z.string().min(1),
+    r2_key: z.string().min(1),
+    sha256: Sha256Schema,
+    size_bytes: z.number().int().min(0).optional(),
+    content_type: z.string().min(1).optional(),
+    captured_at: IsoUtcSchema.optional(),
+    uploader: z.string().min(1).optional(),
+    note: z.string().optional(),
+    access: z.literal("signed-url-required").optional(),
+    retention: z.string().min(1).optional(),
+  })
+  .passthrough();
+export type GameStateManifestEntry = z.infer<typeof GameStateManifestEntrySchema>;
+
+export const GameStateManifestSchema = z
+  .object({
+    version: z.literal(1).optional(),
+    bucket: z.string().min(1).optional(),
+    files: z.array(GameStateManifestEntrySchema),
+  })
+  .passthrough();
+export type GameStateManifest = z.infer<typeof GameStateManifestSchema>;
 
 // ── Entity 7: discord-allowlist.json ────────────────────────────────────────
 

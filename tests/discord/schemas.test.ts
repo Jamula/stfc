@@ -10,6 +10,11 @@ import {
   CooldownEntrySchema,
   CooldownMapSchema,
   DiscordAllowlistSchema,
+  DiscordCdnHostnameSchema,
+  DiscordCdnUrlSchema,
+  GameStateIndexSchema,
+  GameStateLineageSchema,
+  GameStateManifestSchema,
   IngestionCursorMapSchema,
   IngestionCursorSchema,
   OperatorSuppressionMapSchema,
@@ -59,6 +64,168 @@ describe("DiscordAllowlistSchema", () => {
     const entry = { ...ok.entries[0]!, channelId: "not-a-snowflake" };
     const bad = { version: 1, entries: [entry] };
     assert.equal(DiscordAllowlistSchema.safeParse(bad).success, false);
+  });
+});
+
+describe("Discord CDN and game-state capture contracts", () => {
+  it("accepts only the two documented Discord CDN hostnames", () => {
+    assert.equal(DiscordCdnHostnameSchema.safeParse("cdn.discordapp.com").success, true);
+    assert.equal(DiscordCdnHostnameSchema.safeParse("media.discordapp.net").success, true);
+    assert.equal(DiscordCdnHostnameSchema.safeParse("cdn.discordapp.com.evil.example").success, false);
+  });
+
+  it("accepts HTTPS Discord CDN URLs and rejects lookalike or credential-bearing URLs", () => {
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse(
+        "https://cdn.discordapp.com/attachments/1/2/game.png",
+      ).success,
+      true,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse(
+        "https://media.discordapp.net/attachments/1/2/game.png",
+      ).success,
+      true,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse("http://cdn.discordapp.com/attachments/1/2/game.png").success,
+      false,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse("https://cdn.discordapp.com:443/attachments/1/2/game.png").success,
+      false,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse("https://cdn.discordapp.com\\\\evil.example/attachments/1/2/game.png").success,
+      false,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse("  https://cdn.discordapp.com:443/attachments/1/2/game.png").success,
+      false,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse(
+        "https://cdn.discordapp.com.evil.example/attachments/1/2/game.png",
+      ).success,
+      false,
+    );
+    assert.equal(
+      DiscordCdnUrlSchema.safeParse(
+        "https://user:pass@cdn.discordapp.com/attachments/1/2/game.png",
+      ).success,
+      false,
+    );
+  });
+
+  it("validates game-state index, lineage, and manifest contracts", () => {
+    const sha256 = "a".repeat(64);
+    const index = {
+      files: [{
+        filename: "064800000-state.png",
+        captured_at: "2026-06-02T06:48:00.000Z",
+        uploader: "captain",
+        note: "after raid",
+        size_bytes: 5,
+      }],
+    };
+    assert.equal(GameStateIndexSchema.safeParse(index).success, true);
+
+    const lineage = {
+      discord_message_id: null,
+      channel_id: "509685530108362773",
+      guild_id: "509679626763632640",
+      uploader: "111111111111111111",
+      uploader_handle: "captain",
+      captured_at_utc: "2026-06-02T06:48:00.000Z",
+      note: "after raid",
+      source_url: "https://discord.com/channels/509679626763632640/509685530108362773/...",
+      content_type: "image/png",
+      size_bytes: 5,
+      sha256,
+      r2_bucket: "stfc-game-state",
+      r2_key: "2026-06-02/064800000-state.png",
+      filename_original: "state.png",
+      filename_stored: "064800000-state.png",
+    };
+    assert.equal(GameStateLineageSchema.safeParse(lineage).success, true);
+    assert.equal(
+      GameStateLineageSchema.safeParse({ ...lineage, uploader: "unknown" }).success,
+      true,
+    );
+    assert.equal(
+      GameStateLineageSchema.safeParse({ ...lineage, uploader: "12345" }).success,
+      false,
+    );
+
+    const manifest = {
+      version: 1,
+      bucket: "stfc-game-state",
+      files: [{
+        filename: "064800000-state.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/064800000-state.png",
+        sha256,
+        size_bytes: 5,
+        content_type: "image/png",
+        captured_at: "2026-06-02T06:48:00.000Z",
+        uploader: "captain",
+        note: "after raid",
+        access: "signed-url-required",
+        retention: "forever",
+      }],
+    };
+    assert.equal(GameStateManifestSchema.safeParse(manifest).success, true);
+  });
+
+  it("accepts legacy manifests and rejects explicit unsupported manifest versions", () => {
+    const legacy = {
+      files: [{
+        filename: "state.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/state.png",
+        sha256: "a".repeat(64),
+      }],
+    };
+    assert.equal(GameStateManifestSchema.safeParse(legacy).success, true);
+    assert.equal(
+      GameStateManifestSchema.safeParse({ ...legacy, version: 2 }).success,
+      false,
+    );
+  });
+
+  it("rejects malformed game-state manifest SHA-256 and unsupported lineage IDs", () => {
+    assert.equal(
+      GameStateManifestSchema.safeParse({
+        bucket: "stfc-game-state",
+        files: [{
+          filename: "state.png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-06-02/state.png",
+          sha256: "abc123",
+        }],
+      }).success,
+      false,
+    );
+    assert.equal(
+      GameStateLineageSchema.safeParse({
+        discord_message_id: null,
+        channel_id: "not-a-snowflake",
+        guild_id: "509679626763632640",
+        uploader: "12345",
+        uploader_handle: "captain",
+        captured_at_utc: "2026-06-02T06:48:00.000Z",
+        note: "",
+        source_url: "https://discord.com/channels/509679626763632640/509685530108362773/...",
+        content_type: "image/png",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/state.png",
+        filename_original: "state.png",
+        filename_stored: "state.png",
+      }).success,
+      false,
+    );
   });
 });
 

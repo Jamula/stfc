@@ -5,9 +5,13 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import process from "node:process";
 import path from "node:path";
-import net from "node:net";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
+import {
+  GameStateIndexEntrySchema,
+  GameStateManifestEntrySchema,
+} from "../src/discord/schemas.ts";
 import {
   isAutomationStateCommitPublished,
   reconcileAutomationStateAfterPushFailure,
@@ -35,6 +39,7 @@ export interface DiscordClientPayload extends ValidatedDiscordPayload {
   uploader?: string;
   uploader_handle?: string;
   member?: string;
+  member_handle?: string;
   note?: string;
   attachment?: DiscordAttachment;
 }
@@ -353,40 +358,7 @@ function assertGuildAllowed(
 }
 
 function validateCdnUrl(rawUrl: string): URL {
-  let parsed: URL;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error("attachment.url must be a valid URL");
-  }
-
-  if (parsed.protocol !== "https:") {
-    throw new Error("attachment.url must use https");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("attachment.url must not include credentials");
-  }
-
-  const hostname = parsed.hostname.toLowerCase();
-  const allowed = new Set(["cdn.discordapp.com", "media.discordapp.net"]);
-  if (!allowed.has(hostname)) {
-    throw new Error("attachment.url must use Discord CDN hostname");
-  }
-  if (net.isIP(hostname) !== 0 || hostname === "localhost") {
-    throw new Error("attachment.url hostname is not allowed");
-  }
-
-  const canonical = parsed.toString();
-  if (
-    !(
-      canonical.startsWith("https://cdn.discordapp.com/") ||
-      canonical.startsWith("https://media.discordapp.net/")
-    )
-  ) {
-    throw new Error("attachment.url must start with allowed Discord CDN prefix");
-  }
-
-  return parsed;
+  return validateDiscordCdnUrl(rawUrl);
 }
 
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
@@ -614,12 +586,7 @@ async function readDailyIndex(
   if (
     existingFiles.some(
       (file: unknown) =>
-        !file ||
-        typeof file !== "object" ||
-        Array.isArray(file) ||
-        typeof (file as Record<string, unknown>)["filename"] !== "string" ||
-        !Number.isSafeInteger((file as Record<string, unknown>)["size_bytes"]) ||
-        ((file as Record<string, unknown>)["size_bytes"] as number) < 0,
+        !GameStateIndexEntrySchema.safeParse(file).success,
     )
   ) {
     throw new Error("daily index is malformed: invalid file entry");
@@ -730,6 +697,13 @@ async function readDailyManifest(
   if (!Array.isArray(obj["files"])) {
     throw new Error("daily manifest is malformed: expected a files array");
   }
+  const version = obj["version"];
+  if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
+    throw new Error("daily manifest is malformed: invalid version");
+  }
+  if (version !== undefined && version !== 1) {
+    throw new Error(`daily manifest version ${String(version)} is unsupported; supported version is 1`);
+  }
   const files = obj["files"] as unknown[];
   if (
     files.some(
@@ -744,14 +718,15 @@ async function readDailyManifest(
   ) {
     throw new Error("daily manifest is malformed: invalid file entry");
   }
+  if (
+    files.some((file) => {
+      const result = GameStateManifestEntrySchema.safeParse(file);
+      return !result.success;
+    })
+  ) {
+    throw new Error("daily manifest is malformed: invalid file entry");
+  }
   const typedFiles = files as PersistedDailyManifestEntry[];
-  const version = obj["version"];
-  if (version !== undefined && (!Number.isSafeInteger(version) || (version as number) < 1)) {
-    throw new Error("daily manifest is malformed: invalid version");
-  }
-  if (version !== undefined && version !== 1) {
-    throw new Error(`daily manifest version ${String(version)} is unsupported; supported version is 1`);
-  }
   if (obj["bucket"] !== undefined && typeof obj["bucket"] !== "string") {
     throw new Error("daily manifest is malformed: invalid bucket");
   }
@@ -782,6 +757,9 @@ export async function updateDailyManifestAtomic({
   writeFileImpl?: WriteFileLike;
   renameImpl?: RenameLike;
 }): Promise<DailyManifest> {
+  if (!GameStateManifestEntrySchema.safeParse(entry).success) {
+    throw new Error("daily manifest is malformed: invalid file entry");
+  }
   const doc = await readDailyManifest(manifestPath, readFileImpl, entry.r2_bucket);
   doc.files.push(entry);
   await writeDailyJsonAtomic(manifestPath, doc, writeFileImpl, renameImpl);
@@ -1553,7 +1531,7 @@ async function handleGameStateCommand({
 
   const safeNote = sanitizeLine(payload.note, "no note");
   const safeUploaderHandle = sanitizeLine(
-    payload.uploader_handle || payload.member || "unknown",
+    payload.uploader_handle || payload.member_handle || payload.member || "unknown",
     "unknown",
   );
   const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
