@@ -48,18 +48,38 @@ wrangler secret put ALLOWED_GUILD_IDS
 
 The non-secret `GH_REPO` variable (`Jamula/stfc`) is already set in `wrangler.toml`.
 
-The `/game-state` GitHub Actions handler also needs repository secrets for R2
-uploads:
+The GitHub Actions handler also needs the same guild allowlist and R2 repository
+secrets:
 
 ```bash
+gh secret set ALLOWED_GUILD_IDS --repo Jamula/stfc
 gh secret set CLOUDFLARE_ACCOUNT_ID --repo Jamula/stfc
 gh secret set CLOUDFLARE_R2_ACCESS_KEY_ID --repo Jamula/stfc
 gh secret set CLOUDFLARE_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
 ```
 
+The manual authorized roster-sync workflow uses a separate read-credential
+set; configure it only after the #158 R2 authorization gate is complete:
+
+```bash
+gh secret set STFC_R2_ENDPOINT --repo Jamula/stfc
+gh secret set STFC_R2_ACCESS_KEY_ID --repo Jamula/stfc
+gh secret set STFC_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
+```
+
+`STFC_R2_ENDPOINT` must be an absolute HTTPS R2 endpoint without embedded
+credentials. These `STFC_R2_*` secrets are read/download credentials for
+`roster-sync.yml`; they are separate from the `CLOUDFLARE_*` upload
+credentials used by the `/game-state` Discord handler. The workflow fails
+closed if the read credentials are missing. `STFC_GAME_STATE_R2_BUCKET` is
+optional and defaults to `stfc-game-state`; set it only to override the bucket.
+
 Provision the R2 bucket as `stfc-game-state` with Cloudflare's automatic region
 placement. Game-state objects are private; committed manifests record
-`access: "signed-url-required"` and `retention: "owner-decision-pending"`.
+`access: "signed-url-required"` and `retention: "owner-decision-pending"`. That field
+is metadata, not R2 configuration: explicitly disable public bucket access,
+the `r2.dev` development URL, and custom domains in the Cloudflare dashboard
+before live uploads.
 
 ## Deploy
 

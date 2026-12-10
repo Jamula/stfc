@@ -265,6 +265,185 @@ monitoring does not use it.
 
 ---
 
+## `/game-state` private roster channel
+
+Use `/game-state` only in a dedicated private Discord server or private
+operator channel. It is a repository-write and R2-write command: only trusted
+operators should be able to invoke or see it, and the attached screenshots
+must be treated as sensitive even if they contain only game state.
+
+The Worker dispatch guard currently requires the server guild ID to be in
+`ALLOWED_GUILD_IDS`. The guild allowlist is fail-closed. It is not a channel
+allowlist and does not grant a Discord role or remove channel-level
+restrictions.
+
+`default_member_permissions: "8"` in `discord/commands.json` is Discord's
+default command-visibility and use setting for administrators. Discord server
+administrators can override it for other users or roles, so this setting is
+not a runtime authorization check. The effective repository guard is the guild
+allowlist; the private server/channel permissions remain the operator access
+boundary.
+
+The Worker does not check R2 secrets or bucket variables. GitHub Actions
+receives the interaction first, and the handler then fails closed if
+`ALLOWED_GUILD_IDS`, R2 configuration, or the allowlisted guild check is
+missing or invalid. A misleading Discord acknowledgement or upload attempt
+therefore does not prove R2 publication succeeded.
+
+### One-time private channel setup
+
+1. Create or reuse a private operator server owned by a trusted administrator.
+   Do not use a public STFC or community channel for real roster screenshots.
+2. Create a dedicated channel such as `#roster-capture`, and set channel
+   permissions so only the operator/admin roles can view and send.
+3. Find the guild ID in Discord via **Server Settings → Widget → Server ID**
+   (enable Developer Mode if needed).
+4. Set `ALLOWED_GUILD_IDS` on both the Cloudflare Worker and GitHub Actions:
+
+   ```bash
+   cd worker
+   wrangler secret put ALLOWED_GUILD_IDS
+   ```
+
+   Enter comma-separated guild IDs only for servers approved for captures.
+   An empty or missing value denies every guild.
+
+   Set the same value on the GitHub repository secret:
+
+   ```bash
+   gh secret set ALLOWED_GUILD_IDS --repo Jamula/stfc
+   ```
+
+   The Worker and handler each fail closed when this value is missing or when
+   the invoking guild is not allowlisted.
+
+5. Before guild-scoped registration, a maintainer must manually remove any
+   existing global `/game-state` registration. The repository registration
+   workflow bulk-overwrites the guild or global command scope; it cannot delete
+   only the global `/game-state` command. Stop setup until the global command
+   is verified absent outside the private server, then proceed:
+
+   ```bash
+   gh workflow run discord-register-commands.yml \
+     -f guild_id=<GUILD_ID> \
+     -f dry_run=false
+   ```
+
+   Confirm the command is visible only to the intended server and that
+   `default_member_permissions: "8"` remains in
+   `discord/commands.json`.
+
+6. Verify the R2 repository secrets. The upload handler and roster-sync reader
+   deliberately use separate credential names:
+
+   ```bash
+   gh secret list | grep -E 'ALLOWED_GUILD_IDS|CLOUDFLARE_(ACCOUNT_ID|R2_ACCESS_KEY_ID|R2_SECRET_ACCESS_KEY)|STFC_R2_(ENDPOINT|ACCESS_KEY_ID|SECRET_ACCESS_KEY)'
+   ```
+
+   See `worker/README.md` for the one-time secret setup. The intended bucket
+   is `stfc-game-state`. `STFC_GAME_STATE_R2_BUCKET` only needs to be set when
+   overriding that default. If it is unset, the handler uses `stfc-game-state`
+   and the setup is complete.
+
+   The `CLOUDFLARE_*` credentials configure `/game-state` uploads. The
+   manual `roster-sync.yml` workflow uses separate read credentials:
+
+   ```bash
+   gh secret set STFC_R2_ENDPOINT --repo Jamula/stfc
+   gh secret set STFC_R2_ACCESS_KEY_ID --repo Jamula/stfc
+   gh secret set STFC_R2_SECRET_ACCESS_KEY --repo Jamula/stfc
+   ```
+
+   `STFC_R2_ENDPOINT` must be an absolute HTTPS R2 endpoint with no embedded
+   credentials. The three `STFC_R2_*` values are required by
+   `roster-sync.yml`; it fails closed when any is missing.
+   `STFC_GAME_STATE_R2_BUCKET` is optional and defaults to `stfc-game-state`;
+   set it only if the reader must use a different bucket.
+
+   Before any live upload, verify in the Cloudflare R2 bucket settings that
+   public bucket access is disabled, the `r2.dev` public-development URL is
+   disabled, and no custom domain exposes the bucket. `signed-url-required`
+   in `manifest.json` is only a metadata field: the handler and this field do
+   not configure or verify Cloudflare public-access settings.
+
+7. Do not run a live `/game-state` test until the separately tracked #158
+   production-validation gate is complete and the operator has explicitly
+   authorized the test. Then run exactly one synthetic or explicitly redacted
+   test image; do not upload a real account screenshot until the handler
+   follow-up and private-R2 behavior are verified.
+
+### Mobile capture procedure
+
+1. Open `/game-state` in the private `#roster-capture` channel.
+2. Select one complete, uncropped OFFICERS card or a complete sort-view group.
+3. Add a short note of at most 200 characters, for example
+   `main roster, batch 01, 2026-12-06`.
+4. Submit one file per `/game-state` invocation. Keep that file at or below 50 MiB;
+   the 20-file and 100 MiB limits accumulate across all invocations in the
+   UTC day, as counted by `_index.json`. The handler rejects a file that
+   exceeds 50 MiB and rejects the invocation once the corresponding daily
+   count or byte cap is exhausted. The command advertises images and short
+   videos, but it does not currently enforce a MIME-type allowlist or
+   media-duration limit. Videos are archive-only and cannot enter the
+   roster-sync OCR workflow. `roster-sync.yml` accepts only PNG, JPEG, or
+   WebP captures at or below 20 MiB; a 21–50 MiB image upload is indexed but
+   is rejected later by the OCR reader. Verify the Discord attachment and size
+   yourself before uploading.
+5. Confirm the bot's follow-up shows the `automation-state` manifest link and
+   R2 key. The key is a non-secret object identifier committed to public
+   metadata; do not publish a signed URL or screenshot, or imply that the key
+   itself grants public access.
+6. Inspect metadata only in `automation-state`:
+
+   - `_index.json` for the daily capture index;
+   - `.lineage.json` beside the capture entry;
+   - `manifest.json` for the R2 bucket/key, size, hash, and access policy.
+
+The R2 object is private, but the dated metadata, lineage, manifest, commit
+message, uploader identity, guild/channel identifiers, note, source URL, and
+R2 key are committed to the public repository's `automation-state` branch.
+The current handler sends `member_handle`, while the lineage reader currently
+uses `uploader_handle` and falls back to the numeric Discord user ID, so
+operators should not assume the Discord username is present. Keep screenshots
+and real account information out of Git, and use only public-safe, minimized
+metadata unless public disclosure is explicitly intended.
+
+Real screenshots must not be added to Git, issue comments, PR descriptions,
+or public chat. The repository `.gitignore` excludes the operator POC folders
+`data/crew/poc-screenshots/` and `data/crew/ocr-poc/`.
+
+### Human review boundary
+
+No automatic OCR roster synchronization is implemented: `/game-state` uploads
+metadata but does not dispatch `roster-sync.yml`. The roster-sync workflow is
+a separate manual `workflow_dispatch` that fails closed unless POC, R2
+authorization, capture-contract approval, capture-selection approval, and an
+approved full `automation-state` metadata revision are present. It accepts the
+account, capture batch, metadata revision, restore-history choice, merge mode,
+and draft-PR option explicitly.
+
+The workflow must never auto-merge. The operator must review names, levels,
+rank, promotions, additions, removals, and low-confidence fields against the
+original batch. Reject or edit any ambiguous PR and merge only after explicit
+review.
+
+### `/game-state` troubleshooting
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| “This command isn't enabled in this server.” | Guild not in `ALLOWED_GUILD_IDS` | Set the exact private guild ID; keep allowlists minimal |
+| Command missing | Guild/global registration mismatch or propagation delay | Re-run guild-scoped registration for the private server and wait for global propagation if used |
+| Upload or follow-up times out | Worker dispatch or `discord-command-handler.yml` failed | Inspect the workflow run and `wrangler tail`; do not retry until existing R2/metadata publication is checked |
+| 50 MiB or daily 20-file/100 MiB cap | Handler rejected the attachment or batch | Split the upload; do not bypass a cap or retry the same ambiguous object blindly |
+| R2 key reported with a timeout or uncertain PUT | Publication is ambiguous | Inspect R2 and `automation-state`; preserve the object if metadata is published and reconcile before cleanup |
+| Manifest bucket mismatch | A same-day upload uses a different bucket | Keep the existing bucket for the day or perform an explicit, reviewed migration |
+| A roster PR has low-confidence or missing capture references | OCR/R2 implementation contract is incomplete | Do not merge; resolve #88/#89 and verify the account/capture contract first |
+
+For the full slash-command runbook and R2 maintenance details, see
+[`discord/RUNBOOK.md`](../discord/RUNBOOK.md).
+
+---
+
 ## Slash commands
 
 ### `discord/commands.json` — single source of truth
@@ -279,11 +458,14 @@ Current commands:
 |---|---|---|---|
 | `/redeem-status` | CHAT_INPUT (1) | Show the latest redemption run results | (all members) |
 | `/trigger-redeem` | CHAT_INPUT (1) | Manually trigger the next gift redemption run | ADMINISTRATOR (`"8"`) |
-| `/game-state` | CHAT_INPUT (1) | Upload an image or video with an optional note | ADMINISTRATOR (`"8"`) |
+| `/game-state` | CHAT_INPUT (1) | Upload an image or video with an optional note | ADMINISTRATOR default (`"8"`) |
 
 `default_member_permissions: "8"` is Discord's bitmask for the
-`ADMINISTRATOR` permission (bit 3, value 8). Only server administrators can
-invoke `/trigger-redeem` and `/game-state`. See [Discord permission docs](https://discord.com/developers/docs/topics/permissions).
+`ADMINISTRATOR` permission (bit 3, value 8). It is a default Discord command
+permission that server administrators can override for roles or users; it is
+not a runtime authorization check. Guild allowlisting, private channel
+permissions, and trusted server administration remain the effective access
+controls. See [Discord permission docs](https://discord.com/developers/docs/topics/permissions).
 
 ### Validator
 
