@@ -34,6 +34,15 @@ const contractPath = path.resolve(
   "deploy-contract.md",
 );
 
+const quickstartPath = path.resolve(
+  import.meta.dirname,
+  "..",
+  "..",
+  "specs",
+  "005-web-control-panel",
+  "quickstart.md",
+);
+
 describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
   let yaml: string;
 
@@ -223,6 +232,8 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
   it("records the zero-cost deferral separately from successful deployment evidence", () => {
     assert.ok(fs.existsSync(contractPath), `SWA contract not found at ${contractPath}`);
     const contract = fs.readFileSync(contractPath, "utf8").replace(/\r\n/g, "\n");
+    assert.ok(fs.existsSync(quickstartPath), `SWA quickstart not found at ${quickstartPath}`);
+    const quickstart = fs.readFileSync(quickstartPath, "utf8").replace(/\r\n/g, "\n");
 
     assert.match(contract, /## 10\. Zero-cost deferral disposition \(2026-12-08 UTC\)/);
     assert.match(contract, /47722507016/);
@@ -237,5 +248,6 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
     assert.match(contract, /repository evidence does not record[\s\S]*any Azure action performed by that workflow run/);
     assert.match(contract, /No owner record in this repository claims that the deferral alone authorizes[\s\S]*closing #112/);
     assert.doesNotMatch(contract, /workflow has not been provisioned/i);
+    assert.match(quickstart, /This snapshot does not itself update the external issue tracker/);
   });
 });
