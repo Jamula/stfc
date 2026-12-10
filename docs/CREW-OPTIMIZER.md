@@ -211,7 +211,9 @@ maintain rosters with `npm run skill:roster` or a direct, reviewed roster PR.
 
 The command description advertises images and short videos, but the current
 Worker and handler do not enforce a MIME-type allowlist or media-duration
-limit. Operators must manually verify that each attachment is appropriate
+limit. Any supported Discord attachment may be archived, but videos are
+archive-only; `roster-sync.yml` can consume only PNG, JPEG, or WebP captures
+for OCR. Operators must manually verify that each attachment is appropriate
 before uploading. The dated metadata, lineage, manifest, and commit messages
 are committed to the public repository's `automation-state` branch; names,
 identifiers, notes, source URLs, and R2 keys must therefore be treated as
@@ -224,7 +226,7 @@ auto-merges a roster PR.
 
 ### Capture a representative roster card
 
-Use an iPhone/Discord/Discord-image capture workflow only with operator
+Use an iPhone or Discord image-capture workflow only with operator
 authorization. Before starting a batch:
 
 1. Open the STFC **OFFICERS** roster/card view for the account you intend to
@@ -268,9 +270,12 @@ apostrophes and OCR-ambiguous names. Rank 1–5 maps to promotions 0–4
 
 The capture handler is fail-safe, not a warning-only queue:
 
-- one attachment: at most 50 MiB;
+- `/game-state` upload: at most 50 MiB for one attachment;
+- roster-sync OCR input: at most 20 MiB for one PNG, JPEG, or WebP capture;
 - one UTC day: at most 20 attachments and 100 MiB of indexed bytes;
-- supported capture types: the Discord attachment supplied to `/game-state`;
+- supported archive types: the Discord attachment supplied to `/game-state`;
+- OCR-ready types: PNG, JPEG, or WebP;
+- videos: archive-only; they cannot enter the current OCR roster-sync workflow;
 - private R2 objects: not listed as public URLs or committed to this
   repository;
 - metadata: the dated `automation-state` folder, `_index.json`,
@@ -279,6 +284,11 @@ The capture handler is fail-safe, not a warning-only queue:
 Each `/game-state` invocation uploads one file, not a batch. The 20-file and
 100 MiB limits accumulate across the UTC day from `_index.json`; a file at or
 below 50 MiB does not bypass them.
+
+The upload and OCR limits are intentionally different: `/game-state` accepts
+attachments up to 50 MiB, but the manual roster-sync reader rejects selected
+PNG, JPEG, or WebP captures above 20 MiB and has no video input contract.
+Keep OCR-ready captures at or below 20 MiB.
 
 If one file is rejected, compress or split the content into a smaller file and
 upload only the next valid capture; do not resubmit the same oversized object.
@@ -331,9 +341,11 @@ When the roster-sync implementation is verified, the intended human loop is:
 7. Never enable auto-merge, and never merge an OCR PR from an unverified
    account or batch.
 
-The PR is the review boundary: it must show the diff and confidence for each
-field and link to a stable capture reference from the committed metadata.
-A successful screenshot upload does not authorize a roster change.
+The PR is the review boundary: it must show the roster diff, list low-confidence
+fields only for fields below the OCR confidence floor, and link to stable
+capture references from the committed metadata. It does not assign confidence
+scores to every changed field. A successful screenshot upload does not authorize
+a roster change.
 
 ### Troubleshooting
 

@@ -384,8 +384,11 @@ therefore does not prove R2 publication succeeded.
    exceeds 50 MiB and rejects the invocation once the corresponding daily
    count or byte cap is exhausted. The command advertises images and short
    videos, but it does not currently enforce a MIME-type allowlist or
-   media-duration limit. Verify the Discord attachment yourself before
-   uploading.
+   media-duration limit. Videos are archive-only and cannot enter the
+   roster-sync OCR workflow. `roster-sync.yml` accepts only PNG, JPEG, or
+   WebP captures at or below 20 MiB; a 21–50 MiB image upload is indexed but
+   is rejected later by the OCR reader. Verify the Discord attachment and size
+   yourself before uploading.
 5. Confirm the bot's follow-up shows the `automation-state` manifest link and
    R2 key. The key is a non-secret object identifier committed to public
    metadata; do not publish a signed URL or screenshot, or imply that the key
