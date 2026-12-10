@@ -502,7 +502,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.deepEqual(gitCalls, []);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
   });
@@ -551,9 +551,8 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object size mismatch/);
-    assert.match(discordPatch, /cleanup succeeded/);
   });
 
   it("game-state handles GET 404 and cleanup of a missing R2 object", async () => {
@@ -595,7 +594,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: status 404/);
   });
 
@@ -752,10 +751,9 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
-    assert.match(discordPatch, /cleanup failed: R2 cleanup failed: status 403 delete denied/);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch|R2 verification failed: retrieved object size mismatch/);
     assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
-    assert.match(discordPatch, /reconciliation required/);
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
@@ -933,7 +931,7 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+     assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object body could not be read/);
   });
 
@@ -1630,6 +1628,58 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(code, 1);
     assert.match(discordPatch, /disk write failed/);
     assert.match(discordPatch, /R2 cleanup failed: status 403 delete denied/);
+  });
+
+  it("R2 GET verification signs a bodyless read and hashes response bytes", async () => {
+    let captured: any;
+    const result = await mod.getR2Object({
+      config: {
+        accountId: "account123",
+        accessKeyId: "r2-access-key",
+        secretAccessKey: "r2-secret-key",
+        bucket: "stfc-game-state",
+      },
+      key: "2026-06-02/state.png",
+      now: new Date("2026-06-02T06:48:00Z"),
+      fetchImpl: async (_url, init) => {
+        captured = init;
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => Buffer.from("abcde"),
+        };
+      },
+    });
+    assert.equal(captured.method, "GET");
+    assert.equal(captured.body, undefined);
+    assert.equal(result.sha256, "36bbe50ed96841d10443bcb670d6554f0a34b761be67ec9c4a8ad2c0c44ca42c");
+    assert.equal(result.size, 5);
+  });
+
+  it("R2 conditional PUT signs If-None-Match and rejects an existing object", async () => {
+    let capturedHeaders: Record<string, string> | undefined;
+    await assert.rejects(
+      mod.uploadR2Object({
+        config: {
+          accountId: "account123",
+          accessKeyId: "r2-access-key",
+          secretAccessKey: "r2-secret-key",
+          bucket: "stfc-game-state",
+        },
+        key: "2026-06-02/state.png",
+        buffer: Buffer.from("abcde"),
+        contentType: "image/png",
+        ifNoneMatch: "*",
+        now: new Date("2026-06-02T06:48:00Z"),
+        fetchImpl: async (_url, init) => {
+          capturedHeaders = init.headers;
+          return { ok: false, status: 412, text: async () => "Precondition Failed" };
+        },
+      }),
+      /rejected existing object/,
+    );
+    assert.equal(capturedHeaders?.["If-None-Match"], "*");
+    assert.match(capturedHeaders?.Authorization ?? "", /SignedHeaders=host;if-none-match;x-amz-content-sha256;x-amz-date/);
   });
 
   it("game-state R2 uploads time out and abort their network request", async () => {

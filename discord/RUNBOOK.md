@@ -529,6 +529,58 @@ After an R2 upload, metadata-save failures attempt object cleanup. A failed git 
 
 **Deferred historical migration and lifecycle:** New captures use R2; this slice does not migrate binaries already present in git or rewrite their history. The storage alert does not automatically migrate them. Historical migration and the 90-day archive-tier option in #164 remain unimplemented, so that issue stays open. New R2 objects use `owner-decision-pending` retention until the owner approves a lifecycle policy. Although #164 lists Git LFS as a possible fallback, the current `.gitattributes` has no game-state LFS filter rules, so that fallback is not pre-staged.
 
+**Guarded historical migration:** The repository includes
+`scripts/migrate-historical-game-state.ts` for the activation phase in #164.
+It inventories only `YYYY-MM-DD/<filename>` blobs, verifies SHA-256 and size,
+preserves existing manifest and index fields, and writes a backup before staged
+blob removal.
+
+- - Prepare the live historical data from the `automation-state` branch in a
+ separate worktree, for example:
+ `git worktree add ../stfc-automation-state automation-state`
+ Invoke this script from the source checkout, but pass the automation-state
+ worktree's game-state directory:
+ `--source-dir ../stfc-automation-state/data/discord/game-state`
+- Plan only (default): `npm run migrate:historical-game-state -- --source-dir ../stfc-automation-state/data/discord/game-state --bucket stfc-game-state`
+- No live R2 or repository mutation occurs in plan mode.
+- Mutation is threshold-gated: activation is the 100 MiB storage monitor
+  (`STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1`) or an explicit owner
+  authorization call (`--owner-authorized`). `--threshold-exceeded` records the
+  monitor trigger in the staged invocation.
+- Upload mode requires both `--owner-authorized` and
+  `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`, plus Cloudflare R2 credentials:
+  `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --out-dir <private-output-dir>`
+- Upload writes `historical-migration-execution.json` outside the repository.
+  The script verifies every upload SHA-256 and size and attempts to roll back
+  confirmed earlier uploads if a later upload fails.
+- If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
+  Verify each key by an owner-authorized R2 reconciliation and remove or retain
+  it deliberately; do not edit that state solely to make apply eligible.
+- Apply, upload, reconcile, restore, and rollback use both
+  `<execution-file>.lock` and the OS temporary
+  `stfc-migration-lifecycle-<identity>.lock` shared lifecycle lock. Remove stale
+  lock files only after confirming no migration process is running and
+  inspecting the execution journal. Do not remove locks while a process is active.
+- Repository application requires the matching execution file and owner
+  authorization. It writes manifests, lineage JSON, and `_index.json`, removes
+  listed blobs only after metadata and invariants pass, and prints a backup
+  directory:
+  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
+- R2 rollback requires the execution file, owner authorization, and credentials:
+  `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
+- R2 rollback is rejected after repository application. Restore the repository
+  migration and published manifests before retrying R2 rollback. Repository
+  rollback is forward-only: inspect and `git revert` the migration commit.
+  The apply stage also leaves a local backup outside the repository.
+- If apply is interrupted, run `--restore-repo --owner-authorized --execution-file`
+  with the matching source and execution file to restore the retained backup.
+- For a timed-out PUT, reconcile the key with `--reconcile --reconcile-key`
+  and `--reconcile-outcome created|absent` before rollback or apply.
+
+Do not run upload or apply mode for an owner decision that has not been
+explicitly authorized. There is no workflow trigger and no automatic migration
+path. Signing URLs and lifecycle policy remain separate activation decisions.
+
 **Security and privilege scope:** `/game-state` is a repo-write and R2-write operation. Discord's default permission is Administrator, but server administrators can override it; the Worker and handler enforce the guild allowlist, not the invoking user's role. Restrict any Discord permission overrides to trusted operators and only enable the command in an allowlisted server. The `discord-command-handler.yml` workflow grants `contents: write` and `actions: write`; its game-state handler commits the manifest, lineage, and index to `automation-state`, never the new binary.
 
 ### Testing Commands Locally (without Discord)
