@@ -478,6 +478,7 @@ describe("scripts/discord-handler.ts", () => {
         gitCalls.push(args);
         return "";
       },
+      runArtifactHygieneImpl: async () => {},
       fetchImpl: async (url: string, init: any) => {
         if (isHost(url, "cdn.discordapp.com")) {
           return {
@@ -792,6 +793,7 @@ describe("scripts/discord-handler.ts", () => {
       renameImpl: mem.rename,
       rmImpl: mem.rm,
       runGit: async () => "",
+      runArtifactHygieneImpl: async () => {},
       fetchImpl: async (url: string, init: any) => {
         if (isHost(url, "cdn.discordapp.com")) cdnRequests++;
         if (isHost(url, "account123.r2.cloudflarestorage.com")) r2Requests++;
@@ -1453,6 +1455,11 @@ describe("scripts/discord-handler.ts", () => {
             response,
             /R2 recovery: (?:possibly remaining at|preserved R2 object) stfc-game-state\/2026-06-02\/064800000-state.png/,
           );
+          const index = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/2026-06-02/_index.json"]));
+          assert.equal(index.files[0].status, "verification-preserved");
+          assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
+          const registry = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json"]));
+          assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });
@@ -1795,9 +1802,9 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(code, 1);
     assert.deepEqual(methods, ["PUT", "GET", "DELETE"]);
     assert.deepEqual(gitCalls, []);
-    assert.match(discordPatch, /Game-state save failed \(disk write failed\)/);
-    assert.match(discordPatch, /R2 object cleanup succeeded/);
-    assert.match(discordPatch, /object location: stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /R2 recovery: object location stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.match(discordPatch, /save failed: disk write failed/);
   });
 
   it("game-state reports both persistence and R2 cleanup failures", async () => {
