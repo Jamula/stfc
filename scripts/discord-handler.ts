@@ -231,12 +231,8 @@ function combineReservationPublicationError(
   key: string,
   cleanupOutcome: string,
 ): R2VerificationFailureError {
-  const original =
-    originalError instanceof Error ? originalError.message : String(originalError);
-  const reservation =
-    reservationError instanceof Error
-      ? reservationError.message
-      : String(reservationError);
+  const original = sanitizeLine(originalError, "unknown", 240);
+  const reservation = sanitizeLine(reservationError, "unknown", 240);
   return new R2VerificationFailureError(
     `R2 recovery: possibly remaining at ${bucket}/${key}; cleanup status: ${cleanupOutcome}; reservation publication failed: ${reservation}; reconciliation required; save/push error: ${original}`,
     {
@@ -1919,7 +1915,7 @@ async function handleGameStateCommand({
         } catch (confirmationError: unknown) {
           publicationUncertain = true;
           throw new R2VerificationFailureError(
-            `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain (${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}); original push failed (${error instanceof Error ? error.message : String(error)})`,
+            `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain; cleanup: not attempted; reconciliation required; confirmation error: ${sanitizeLine(confirmationError, "unknown", 240)}; push error: ${sanitizeLine(error, "unknown", 240)}`,
             {
               preserveObject: true,
               recoveryLocation: `${upload.bucket}/${upload.key}`,
@@ -2019,7 +2015,7 @@ async function handleGameStateCommand({
             ? reservationError.message
             : String(reservationError);
         throw new R2VerificationFailureError(
-          `Game-state publication uncertain; ${error instanceof Error ? error.message : String(error)}; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted; recovery reservation publication failed: ${reservationFailure}`,
+          `R2 recovery: preserved R2 object ${r2Config.bucket}/${r2Key}; publication status: uncertain; cleanup: not attempted; recovery reservation publication failed: ${sanitizeLine(reservationFailure, "unknown", 240)}; reconciliation required; save/push error: ${sanitizeLine(error, "unknown", 240)}`,
           {
             preserveObject: true,
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2029,7 +2025,7 @@ async function handleGameStateCommand({
         );
       }
       throw new R2VerificationFailureError(
-        `Game-state publication uncertain; ${error instanceof Error ? error.message : String(error)}; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted; recovery reservation: ${indexPath} @ ${reservationCommit}; reconciliation required`,
+        `R2 recovery: preserved R2 object ${r2Config.bucket}/${r2Key}; publication status: uncertain; cleanup: not attempted; recovery reservation published: ${indexPath} @ ${reservationCommit}; reconciliation required; save/push error: ${sanitizeLine(error, "unknown", 240)}`,
         {
           preserveObject: true,
           recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2122,7 +2118,7 @@ async function handleGameStateCommand({
               ? reservationError.message
               : String(reservationError);
           throw new R2VerificationFailureError(
-            `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${cleanupFailure}); reservation publication failed: ${reservationFailure}; reconciliation required; save failed (${failure})`,
+            `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${sanitizeLine(cleanupFailure, "unknown", 240)}); reservation publication failed: ${sanitizeLine(reservationFailure, "unknown", 240)}; reconciliation required; save failed (${sanitizeLine(failure, "unknown", 240)})`,
             {
               preserveObject: true,
               recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2132,7 +2128,7 @@ async function handleGameStateCommand({
           );
         }
         throw new R2VerificationFailureError(
-          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${cleanupFailure}); recovery reservation publication succeeded; reconciliation required; save failed (${failure})`,
+          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${sanitizeLine(cleanupFailure, "unknown", 240)}); recovery reservation publication succeeded; reconciliation required; save failed (${sanitizeLine(failure, "unknown", 240)})`,
           {
             preserveObject: true,
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
