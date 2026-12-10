@@ -327,9 +327,10 @@ When the roster-sync implementation is verified, the intended human loop is:
    The workflow fails closed unless POC, R2 authorization, capture-contract,
    and capture-selection approval variables/inputs are set, and unless the
    `STFC_R2_ENDPOINT`, `STFC_R2_ACCESS_KEY_ID`,
-   `STFC_R2_SECRET_ACCESS_KEY`, and bucket configuration are available.
-   Uploading
-   `/game-state` does not trigger this workflow and does not authorize it.
+   and `STFC_R2_SECRET_ACCESS_KEY` credentials are available. The bucket
+   variable is optional: it defaults to `stfc-game-state` unless
+   `STFC_GAME_STATE_R2_BUCKET` overrides it. Uploading `/game-state` does not
+   trigger this workflow and does not authorize it.
 4. If `open_pr=true`, wait for the workflow to open a draft PR such as
    `Roster sync (main): N changes from M screenshots`; with `open_pr=false`,
    inspect the generated YAML in the workflow summary.
