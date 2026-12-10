@@ -376,7 +376,7 @@ describe("/game-state command", () => {
         command: "game-state",
         guild_id: "guild-789",
         member: "user-001",
-        member_handle: "cyrus",
+        uploader_handle: "cyrus",
         attachment: {
           filename: "game.png",
           content_type: "image/png",
