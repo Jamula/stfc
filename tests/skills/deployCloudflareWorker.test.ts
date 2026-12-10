@@ -115,6 +115,9 @@ test("deploy-cloudflare-worker.yml: pinning tests", async (t) => {
       >
     ).steps as Array<Record<string, unknown>>;
 
+    const rootNpmCiIndex = steps.findIndex(
+      (s) => (s.run as string)?.includes("npm ci") && !(s.run as string)?.includes("worker")
+    );
     const npmCiIndex = steps.findIndex(
       (s) => (s.run as string)?.includes("npm ci") && (s.run as string)?.includes("worker")
     );
@@ -126,7 +129,8 @@ test("deploy-cloudflare-worker.yml: pinning tests", async (t) => {
     );
     const deployIndex = steps.findIndex((s) => (s.uses as string)?.includes("wrangler-action"));
 
-    assert.ok(npmCiIndex > 0, "npm ci step exists in worker/");
+    assert.ok(rootNpmCiIndex >= 0, "root npm ci step exists for cross-package test dependencies");
+    assert.ok(npmCiIndex > rootNpmCiIndex, "worker npm ci runs after root npm ci");
     assert.ok(npmTestIndex > npmCiIndex, "npm test runs after npm ci");
     assert.ok(typecheckIndex > npmTestIndex, "npm run typecheck runs after npm test");
     assert.ok(deployIndex > typecheckIndex, "deploy step runs after all tests pass");
