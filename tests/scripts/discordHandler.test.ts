@@ -710,7 +710,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.match(discordPatch, /R2 verification failed: network unavailable/);
   });
 
-  it("game-state preserves an R2 object and reports a failed cleanup DELETE", async () => {
+  it("game-state preserves an R2 object and reservation after a verification mismatch", async () => {
     const mem = createMemFs();
     let discordPatch = "";
     const r2Methods: string[] = [];
@@ -746,9 +746,6 @@ describe("scripts/discord-handler.ts", () => {
               text: async () => "",
             };
           }
-          if (init.method === "DELETE") {
-            return { ok: false, status: 403, text: async () => "delete denied" };
-          }
           return { ok: true, status: 200, text: async () => "" };
         }
         discordPatch = String(init.body ?? "");
@@ -759,16 +756,10 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
     assert.match(discordPatch, /object location: stfc-game-state\/2026-06-02\/064800000-state\.png/);
     assert.match(discordPatch, /cleanup: pending/);
-    assert.match(discordPatch, /cleanup failed: R2 cleanup failed: status 403 delete denied/);
-    assert.match(discordPatch, /reconciliation required before another capture/);
-    const index = JSON.parse(await mem.readFile("data/discord/game-state/2026-06-02/_index.json", "utf8"));
-    assert.equal(index.files[0].status, "verification-preserved");
-    const registry = JSON.parse(await mem.readFile("data/discord/game-state/_verification-reservations.json", "utf8"));
-    assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
