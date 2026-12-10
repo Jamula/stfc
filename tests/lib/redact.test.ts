@@ -17,6 +17,7 @@ describe("redactString", () => {
     const out = redactString(`Authorization: Bearer ${LONG_JWT}`);
     assert.match(out, /\[REDACTED\]/);
     assert.doesNotMatch(out, /Bearer .{3,}/);
+    assert.equal(out, "Authorization: [REDACTED]");
   });
 
   it("redacts a JSON-style authorization field value", () => {
@@ -27,6 +28,72 @@ describe("redactString", () => {
 
   it("leaves benign strings alone", () => {
     assert.equal(redactString("plain string with no secrets"), "plain string with no secrets");
+  });
+
+  it("redacts credential assignments in query strings and key-value snippets", () => {
+    const query = redactString("Use HONOR26 https://example.com/?access_token=secret123");
+    assert.doesNotMatch(query, /secret123/);
+    assert.match(query, /access_token=\[REDACTED\]/);
+
+    const assignment = redactString("Use HONOR26 client_secret=secret123");
+    assert.doesNotMatch(assignment, /secret123/);
+    assert.match(assignment, /client_secret=\[REDACTED\]/);
+  });
+
+  it("redacts complete quoted credential values including escaped characters", () => {
+    const password = redactString('password="first second"');
+    assert.equal(password, 'password="[REDACTED]"');
+
+    const json = redactString('{"client_secret":"left\\u0026right"}');
+    assert.equal(json, '{"client_secret":"[REDACTED]"}');
+
+    const escaped = redactString('password="first \\"second\\" third"');
+    assert.equal(escaped, 'password="[REDACTED]"');
+
+    const singleQuoted = redactString("password='first second'");
+    assert.equal(singleQuoted, "password='[REDACTED]'");
+
+    const authorization = redactString("authorization='Bearer secret123'");
+    assert.equal(authorization, "authorization='[REDACTED]'");
+  });
+
+  it("preserves public result codes while redacting query code parameters", () => {
+    assert.equal(
+      redactString("New webstore promo code: HONOR26"),
+      "New webstore promo code: HONOR26",
+    );
+    assert.equal(
+      redactString('{"code":4}'),
+      '{"code":4}',
+    );
+    assert.equal(
+      redactString("https://example.com/callback?code=secret123&view=1"),
+      "https://example.com/callback?code=[REDACTED]&view=1",
+    );
+  });
+
+  it("preserves following JSON fields when redacting a query code", () => {
+    const logged = redactForLog({
+      url: "https://example.com/?code=secret123",
+      status: "access-denied",
+    });
+    assert.doesNotMatch(logged, /secret123/);
+    assert.match(logged, /"status":"access-denied"/);
+  });
+
+  it("redacts refresh and other sensitive token fields", () => {
+    assert.equal(
+      redactString("refresh_token=secret123"),
+      "refresh_token=[REDACTED]",
+    );
+    assert.equal(
+      redactString('{"refresh_token":"secret123"}'),
+      '{"refresh_token":"[REDACTED]"}',
+    );
+    assert.equal(
+      redactString('{"id_token":"id-secret","player_token":"player-secret","session_token":"session-secret"}'),
+      '{"id_token":"[REDACTED]","player_token":"[REDACTED]","session_token":"[REDACTED]"}',
+    );
   });
 });
 
