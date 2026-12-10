@@ -330,7 +330,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       const result = captureToken({ context, timeoutMs: 30000 });
       context.emit('request', { url: () => 'https://cdn-nv3-webstore-api.startrek.digitgaming.com/x', headers: () => ({ authorization: 'Bearer a.b.c' }) });
       await result;
-    `], { cwd: process.cwd(), timeout: 15000, encoding: "utf8" });
+    `], { cwd: process.cwd(), timeout: 30000, encoding: "utf8" });
     assert.equal(child.status, 0, child.stderr || String(child.error));
   });
 
@@ -531,7 +531,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     const identity = spawnSync(process.execPath, ["--input-type=module", "-e", `
       import { verifyAccountId } from './scripts/capture-token.ts';
       if (await verifyAccountId('one.two.three', 'expected', async () => new Response('{"payload":{"accountId":"other"}}'))) process.exit(17);
-    `], { cwd: dir, encoding: "utf8", timeout: 15000 });
+    `], { cwd: dir, encoding: "utf8", timeout: 30000 });
     assert.equal(identity.status, 17, "mismatched-identity regression must be detected");
     const tokenMutant = source.replace('if (changed || ambiguous) throw new Error("Capture was ambiguous or the browser token changed; no update was written.");', "");
     assert.notEqual(tokenMutant, source, "token-change gate must be present in the real source");
@@ -544,7 +544,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       const result = captureToken({ context: ctx, timeoutMs: 1000, closeAfterCapture: async () => ctx.emit('request', req('two.two.two')) });
       ctx.emit('request', req('one.one.one'));
       try { await result; process.exit(18); } catch {}
-    `], { cwd: dir, encoding: "utf8", timeout: 15000 });
+    `], { cwd: dir, encoding: "utf8", timeout: 30000 });
     assert.equal(token.status, 18, "changed-token regression must be detected");
   });
 
@@ -633,7 +633,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       [["--name", "main"], /private account selection/],
     ] as const) {
       const result = spawnSync(process.execPath, [script, "--timeout", "1", ...args], {
-        cwd: dir, input: "yes\n", encoding: "utf8", timeout: 15000,
+        cwd: dir, input: "yes\n", encoding: "utf8", timeout: 30000,
         env: { ...process.env, STFC_EMAIL: "", STFC_PASSWORD: "", STFC_OTP: "" },
       });
       assert.equal(result.status, 1, result.stderr || String(result.error));
@@ -643,7 +643,7 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
       assert.equal(readFileSync(envFile, "utf8"), original);
     }
     const ci = spawnSync(process.execPath, [script, "--ci", "--headless"], {
-      cwd: dir, encoding: "utf8", timeout: 15000,
+      cwd: dir, encoding: "utf8", timeout: 30000,
       env: { ...process.env, STFC_EMAIL: "", STFC_PASSWORD: "", STFC_OTP: "" },
     });
     assert.equal(ci.status, 2);

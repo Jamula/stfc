@@ -486,7 +486,7 @@ Each companion `.lineage.json` currently has this shape:
 }
 ```
 
-`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. The Worker sends the canonical `uploader_handle` field; the handler accepts it and falls back to legacy `member_handle` or the user ID for older payloads. The Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`. The handler names the filename fields `filename_original` and `filename_stored`.
+`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. The Worker sends the canonical `uploader_handle` field and a legacy-compatible `member_handle`; the handler prefers `uploader_handle`, then `member_handle`, then the numeric member ID. Reserved Discord-bot-token and GitHub-token-shaped handles fall back to the numeric uploader ID. The Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`. The handler names the filename fields `filename_original` and `filename_stored`.
 
 `manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"`, `retention: "owner-decision-pending"`, and a retrieval verification marker. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
 
@@ -520,6 +520,20 @@ independently verified before a new capture is allowed.
 The handler supports manifest version 1; a legacy manifest with no `version` is treated as version 1, while any explicit unsupported version is rejected before download, upload, or metadata writes. Unknown fields in a supported version 1 manifest are preserved when a capture is appended.
 
 After an R2 upload, metadata-save failures attempt object cleanup. A failed git push first triggers a remote publication check: an accepted commit with a lost acknowledgement counts as success. If remote publication cannot be confirmed, the handler preserves the object, reports its bucket/key through the failure follow-up and exits nonzero. A PUT timeout, network failure, or server error is also ambiguous: the failure follow-up reports the possible object's exact `bucket/key` and exits nonzero. Other PUT errors include the bucket/key for diagnosis. Operators should inspect `automation-state` and the reported R2 object before retrying, reconciling, or deleting; never delete an object referenced by published metadata.
+
+**Production verification evidence (owner authorization required)**
+
+Do not run a live upload or change R2 configuration unless the repository owner has separately authorized it. When authorization is granted, record all of the following for the test run:
+
+1. Discord interaction and GitHub Actions run URLs, with any private operational details redacted.
+2. The uploaded file's size and SHA-256 from the operator's local copy.
+3. The effective R2 bucket/key and the `automation-state` commit SHA.
+4. The committed `manifest.json`, `.lineage.json`, and `_index.json` links.
+5. A fresh authorized R2 retrieval that matches the original bytes and recorded SHA-256.
+6. The clickable Discord follow-up response, confirming that it exposes only the repository manifest link and R2 key rather than public R2 credentials or data.
+7. A failed unauthorized guild dispatch and a metadata/push or R2 failure result, if those paths are included in the operator acceptance run.
+
+Keep the evidence in an issue artifact or approved operational record rather than committing the uploaded media or private credentials to git. No simulated-only result closes production acceptance.
 
 **Size limits and alerts**
 

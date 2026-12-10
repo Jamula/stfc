@@ -38,8 +38,8 @@ export interface DiscordClientPayload extends ValidatedDiscordPayload {
   jumplink?: string;
   uploader?: string;
   uploader_handle?: string;
-  member?: string;
   member_handle?: string;
+  member?: string;
   note?: string;
   attachment?: DiscordAttachment;
 }
@@ -131,6 +131,7 @@ export type ReconcileAutomationStateLike = (args: {
   ref: string;
   relativePaths: string[];
 }) => Promise<string>;
+export type RunArtifactHygieneLike = () => Promise<void>;
 
 export interface HandleGameStateOptions {
   payload: DiscordClientPayload;
@@ -147,6 +148,7 @@ export interface HandleGameStateOptions {
   rmImpl?: RmLike;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }
 
 export interface ResolveResponseTextOptions {
@@ -167,6 +169,7 @@ export interface ResolveResponseTextOptions {
   fetchImpl?: DiscordFetchImpl;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }
 
 export interface RunCliOptions {
@@ -181,6 +184,7 @@ export interface RunCliOptions {
   rmImpl?: RmLike;
   nowFn?: () => Date;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
   stdout?: { write: (chunk: string) => unknown };
   stderr?: { write: (chunk: string) => unknown };
 }
@@ -207,7 +211,6 @@ class R2VerificationFailureError extends Error {
   readonly preserveObject: boolean;
   readonly recoveryLocation: string | undefined;
   readonly cleanupOutcome: string | undefined;
-
   constructor(message: string, options?: {
     preserveObject?: boolean;
     recoveryLocation?: string;
@@ -228,14 +231,10 @@ function combineReservationPublicationError(
   key: string,
   cleanupOutcome: string,
 ): R2VerificationFailureError {
-  const original =
-    originalError instanceof Error ? originalError.message : String(originalError);
-  const reservation =
-    reservationError instanceof Error
-      ? reservationError.message
-      : String(reservationError);
+  const original = errorText(originalError, "unknown", 240);
+  const reservation = errorText(reservationError, "unknown", 240);
   return new R2VerificationFailureError(
-    `${original}; reservation publication failed: ${reservation}; object location: ${bucket}/${key}; cleanup: ${cleanupOutcome}`,
+    `R2 recovery: possibly remaining at ${bucket}/${key}; cleanup status: ${cleanupOutcome}; reservation publication failed: ${reservation}; reconciliation required; save/push error: ${original}`,
     {
       preserveObject: true,
       recoveryLocation: `${bucket}/${key}`,
@@ -321,6 +320,15 @@ function sanitizeLine(input: unknown, fallback = "unknown", maxLength = 120): st
     .trim()
     .slice(0, maxLength);
   return clean.length > 0 ? clean : fallback;
+}
+
+function errorText(input: unknown, fallback = "unknown", maxLength = 240): string {
+  const raw = input instanceof Error
+    ? input.message
+    : typeof input === "string"
+      ? input
+      : fallback;
+  return sanitizeLine(raw, fallback, maxLength);
 }
 
 function redactArtifactText(input: unknown): string {
@@ -884,14 +892,14 @@ async function signedR2Request({
         throw new Error(failure, { cause: error });
       }
       if (method === "PUT") {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = errorText(error, "unknown", 240);
         throw new R2UploadFailureError(
           `R2 upload failed: ${reason}; outcome uncertain; possible object at ${config.bucket}/${key}`,
           { cause: error },
         );
       }
       if ((r2Method as string) === "GET") {
-        const reason = error instanceof Error ? error.message : String(error);
+        const reason = errorText(error, "unknown", 240);
         throw new R2VerificationFailureError(
           `R2 verification failed: ${reason}; object location: ${config.bucket}/${key}; cleanup: not attempted`,
           {
@@ -1119,6 +1127,7 @@ export async function persistPreservedR2Reservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   indexPath: string;
   r2Bucket: string;
@@ -1140,6 +1149,7 @@ export async function persistPreservedR2Reservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   const hasHead = await prepareReservationWorktree(runGit, ref);
   if (hasHead && runGit === defaultRunGit) {
@@ -1205,7 +1215,7 @@ export async function persistPreservedR2Reservation({
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", indexPath]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
 
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
@@ -1296,6 +1306,7 @@ async function persistPrePutReservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   r2Bucket: string;
   r2Key: string;
@@ -1315,6 +1326,7 @@ async function persistPrePutReservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1348,7 +1360,7 @@ async function persistPrePutReservation({
   await runGit(["config", "user.email", "actions@github.com"]);
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
       "data(game-state): reserve R2 upload",
@@ -1384,6 +1396,7 @@ export async function clearPostOutcomeReservation({
   readFileImpl,
   writeFileImpl,
   renameImpl,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: {
   r2Key: string;
   ref: string;
@@ -1391,6 +1404,7 @@ export async function clearPostOutcomeReservation({
   readFileImpl: ReadFileLike;
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
+  runArtifactHygieneImpl?: RunArtifactHygieneLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1459,7 +1473,7 @@ export async function clearPostOutcomeReservation({
   await runGit(["config", "user.email", "actions@github.com"]);
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
-  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+  await runArtifactHygieneImpl();
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
       "data(game-state): clear R2 outcome reservation",
@@ -1502,6 +1516,7 @@ async function handleGameStateCommand({
   renameImpl = rename,
   nowFn = () => new Date(),
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
 }: HandleGameStateOptions): Promise<{
   responseText: string;
   outFile: string;
@@ -1529,12 +1544,16 @@ async function handleGameStateCommand({
     throw new Error("resolved output path escapes data/discord/game-state");
   }
 
+  const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
   const safeNote = sanitizeLine(payload.note, "no note");
-  const safeUploaderHandle = sanitizeLine(
+  const handleCandidate = sanitizeLine(
     payload.uploader_handle || payload.member_handle || payload.member || "unknown",
     "unknown",
   );
-  const safeUploader = sanitizeLine(payload.uploader || payload.member || "unknown", "unknown");
+  const reservedDiscordHandle =
+    /discord[_-]?bot[_-]?token/i.test(handleCandidate) ||
+    /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/.test(handleCandidate);
+  const safeUploaderHandle = reservedDiscordHandle ? safeUploader : handleCandidate;
   const r2Key = `${today}/${path.basename(outFile)}`;
   const lineagePath = `${outFile}.lineage.json`;
   const indexPath = `${outDir}/_index.json`;
@@ -1612,6 +1631,7 @@ async function handleGameStateCommand({
       readFileImpl,
       writeFileImpl,
       renameImpl,
+      runArtifactHygieneImpl,
     });
   }
   let upload: { bucket: string; key: string; sha256: string; size: number };
@@ -1635,6 +1655,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       }
     }
@@ -1675,6 +1696,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -1694,7 +1716,7 @@ async function handleGameStateCommand({
             ? reservationError.message
             : String(reservationError);
         throw new R2VerificationFailureError(
-          `${error.message}; recovery reservation publication failed: ${reservationFailure}; object location: ${r2Config.bucket}/${r2Key}; reconciliation required`,
+          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; recovery reservation publication failed: ${errorText(reservationFailure, "unknown", 240)}; reconciliation required; save/push error: ${errorText(error, "unknown", 240)}`,
           {
             preserveObject: true,
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -1742,9 +1764,9 @@ async function handleGameStateCommand({
       });
     } catch (cleanupError: unknown) {
       const verificationFailure =
-        error instanceof Error ? error.message : String(error);
+        errorText(error, "unknown", 240);
       const cleanupFailure =
-        cleanupError instanceof Error ? cleanupError.message : String(cleanupError);
+        errorText(cleanupError, "unknown", 240);
       try {
         await persistPreservedR2Reservation({
           indexPath,
@@ -1767,6 +1789,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -1786,7 +1809,7 @@ async function handleGameStateCommand({
             ? reservationError.message
             : String(reservationError);
         throw new R2VerificationFailureError(
-          `${verificationFailure}; cleanup failed: ${cleanupFailure}; recovery reservation publication failed: ${reservationFailure}; object location: ${r2Config.bucket}/${r2Key}`,
+          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${errorText(cleanupFailure, "unknown", 240)}); recovery reservation publication failed: ${errorText(reservationFailure, "unknown", 240)}; reconciliation required; verification/save error: ${errorText(verificationFailure, "unknown", 240)}`,
           {
             preserveObject: true,
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -1813,10 +1836,11 @@ async function handleGameStateCommand({
         readFileImpl,
         writeFileImpl,
         renameImpl,
+        runArtifactHygieneImpl,
       });
     }
     throw new R2VerificationFailureError(
-      `${error instanceof Error ? error.message : String(error)}; cleanup succeeded`,
+      `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation: complete; verification error: ${errorText(error, "unknown", 240)}`,
       {
         recoveryLocation: `${r2Config.bucket}/${r2Key}`,
         cleanupOutcome: "succeeded",
@@ -1873,7 +1897,7 @@ async function handleGameStateCommand({
     await runGit(["add", "--", lineagePath]);
     await runGit(["add", "--", indexPath]);
     await runGit(["add", "--", manifestPath]);
-    await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
+    await runArtifactHygieneImpl();
 
     const commitMessage = [
       `data(game-state): ${safeNote || "no note"}`,
@@ -1899,9 +1923,14 @@ async function handleGameStateCommand({
           });
         } catch (confirmationError: unknown) {
           publicationUncertain = true;
-          throw new Error(
-            `Game-state publication uncertain; preserved R2 object ${upload.bucket}/${upload.key}: ${confirmationError instanceof Error ? confirmationError.message : String(confirmationError)}`,
-            { cause: new AggregateError([error, confirmationError]) },
+          throw new R2VerificationFailureError(
+            `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain; cleanup: not attempted; reconciliation required; confirmation error: ${errorText(confirmationError, "unknown", 240)}; push error: ${errorText(error, "unknown", 240)}`,
+            {
+              preserveObject: true,
+              recoveryLocation: `${upload.bucket}/${upload.key}`,
+              cleanupOutcome: "not attempted",
+              cause: new AggregateError([error, confirmationError]),
+            },
           );
         }
         if (!commitPushed) throw error;
@@ -1933,10 +1962,15 @@ async function handleGameStateCommand({
         readFileImpl,
         writeFileImpl,
         renameImpl,
+        runArtifactHygieneImpl,
       });
     }
   } catch (error: unknown) {
-    if (error instanceof R2VerificationFailureError && error.preserveObject) {
+    if (
+      error instanceof R2VerificationFailureError &&
+      error.preserveObject &&
+      !publicationUncertain
+    ) {
       throw error;
     }
     if (
@@ -1970,6 +2004,7 @@ async function handleGameStateCommand({
           readFileImpl,
           writeFileImpl,
           renameImpl,
+          runArtifactHygieneImpl,
         });
       } catch (reservationError: unknown) {
         if (
@@ -1989,7 +2024,7 @@ async function handleGameStateCommand({
             ? reservationError.message
             : String(reservationError);
         throw new R2VerificationFailureError(
-          `Game-state publication uncertain; ${error instanceof Error ? error.message : String(error)}; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted; recovery reservation publication failed: ${reservationFailure}`,
+          `R2 recovery: preserved R2 object ${r2Config.bucket}/${r2Key}; publication status: uncertain; cleanup: not attempted; recovery reservation publication failed: ${errorText(reservationFailure, "unknown", 240)}; reconciliation required; save/push error: ${errorText(error, "unknown", 240)}`,
           {
             preserveObject: true,
             recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -1999,7 +2034,7 @@ async function handleGameStateCommand({
         );
       }
       throw new R2VerificationFailureError(
-        `Game-state publication uncertain; ${error instanceof Error ? error.message : String(error)}; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted; recovery reservation: ${indexPath} @ ${reservationCommit}; reconciliation required`,
+        `R2 recovery: preserved R2 object ${r2Config.bucket}/${r2Key}; publication status: uncertain; cleanup: not attempted; recovery reservation published: ${indexPath} @ ${reservationCommit}; reconciliation required; save/push error: ${errorText(error, "unknown", 240)}`,
         {
           preserveObject: true,
           recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2072,6 +2107,7 @@ async function handleGameStateCommand({
             readFileImpl,
             writeFileImpl,
             renameImpl,
+            runArtifactHygieneImpl,
           });
         } catch (reservationError: unknown) {
           if (
@@ -2091,7 +2127,7 @@ async function handleGameStateCommand({
               ? reservationError.message
               : String(reservationError);
           throw new R2VerificationFailureError(
-            `Game-state save failed (${failure}); R2 object cleanup failed (${cleanupFailure}); recovery reservation publication failed: ${reservationFailure}; object location: ${r2Config.bucket}/${r2Key}`,
+            `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${errorText(cleanupFailure, "unknown", 240)}); reservation publication failed: ${errorText(reservationFailure, "unknown", 240)}; reconciliation required; save failed (${errorText(failure, "unknown", 240)})`,
             {
               preserveObject: true,
               recoveryLocation: `${r2Config.bucket}/${r2Key}`,
@@ -2100,9 +2136,18 @@ async function handleGameStateCommand({
             },
           );
         }
+        throw new R2VerificationFailureError(
+          `R2 recovery: possibly remaining at ${r2Config.bucket}/${r2Key}; cleanup status: failed (${errorText(cleanupFailure, "unknown", 240)}); recovery reservation publication succeeded; reconciliation required; save failed (${errorText(failure, "unknown", 240)})`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "failed",
+            cause: new AggregateError([error, cleanupError]),
+          },
+        );
       }
       throw new R2VerificationFailureError(
-        `Game-state save failed (${error instanceof Error ? error.message : String(error)}); R2 object cleanup succeeded; object location: ${r2Config.bucket}/${r2Key}`,
+        `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation required; save failed: ${errorText(error, "unknown", 240)}`,
         {
           recoveryLocation: `${r2Config.bucket}/${r2Key}`,
           cleanupOutcome: "succeeded",
@@ -2140,6 +2185,7 @@ export async function resolveResponseText({
   fetchImpl,
   nowFn,
   reconcileAutomationStateImpl,
+  runArtifactHygieneImpl,
 }: ResolveResponseTextOptions): Promise<string> {
   const command = payload.command;
 
@@ -2175,6 +2221,7 @@ export async function resolveResponseText({
       rmImpl,
       nowFn,
       reconcileAutomationStateImpl,
+      runArtifactHygieneImpl,
     });
     return responseText;
   }
@@ -2194,6 +2241,7 @@ export async function runCli({
   rmImpl = rm,
   nowFn = () => new Date(),
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
+  runArtifactHygieneImpl = defaultRunArtifactHygiene,
   stdout = process.stdout,
   stderr = process.stderr,
 }: RunCliOptions = {}): Promise<number> {
@@ -2241,6 +2289,7 @@ export async function runCli({
       rmImpl,
       nowFn,
       reconcileAutomationStateImpl,
+      runArtifactHygieneImpl,
     });
 
     await postDiscordFollowup({
@@ -2307,6 +2356,10 @@ async function defaultRunGh(args: string[]): Promise<string> {
 
 async function defaultRunGit(args: string[], { stdin }: { stdin?: string } = {}): Promise<string> {
   return runCommand("git", args, { stdin });
+}
+
+async function defaultRunArtifactHygiene(): Promise<void> {
+  await runCommand(process.execPath, [path.join(SCRIPT_DIR, "check-artifact-hygiene.ts"), "--staged"]);
 }
 
 function runCommand(
