@@ -1460,6 +1460,8 @@ describe("scripts/discord-handler.ts", () => {
           assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
           const registry = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json"]));
           assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
+          assert.match(stderr.text(), /remote unavailable|push acknowledgement lost/);
+          assert.match(response, /remote unavailable|push acknowledgement lost/);
         }
       } finally {
         rmSync(scratch, { recursive: true, force: true });
@@ -1864,6 +1866,11 @@ describe("scripts/discord-handler.ts", () => {
       /R2 recovery: possibly remaining at stfc-game-state\/2026-06-02\/064800000-state\.png/,
     );
     assert.match(discordPatch, /reconciliation required/);
+    const index = JSON.parse(await mem.readFile("data/discord/game-state/2026-06-02/_index.json", "utf8"));
+    assert.equal(index.files[0].status, "verification-preserved");
+    assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
+    const registry = JSON.parse(await mem.readFile("data/discord/game-state/_verification-reservations.json", "utf8"));
+    assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
   });
 
   it("R2 GET verification signs a bodyless read and hashes response bytes", async () => {
