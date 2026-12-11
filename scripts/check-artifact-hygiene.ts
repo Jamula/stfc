@@ -11,6 +11,7 @@
 
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { isAgentHistoryPath } from "./check-personal-data.ts";
 
 interface SecretPattern {
   name: string;
@@ -51,21 +52,18 @@ const WATCHED_PREFIXES = [
 ];
 
 const WATCHED_ROOT_FILES = new Set([
-  "package.json",
-  "package-lock.json",
   "README.md",
   "CHANGELOG.md",
   "SECURITY.md",
   "CONTRIBUTING.md",
+  "package.json",
+  "package-lock.json",
   "LICENSE",
   "NOTICE",
   "THIRD_PARTY_NOTICES.md",
 ]);
 
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;
-
-const FORBIDDEN_AGENT_HISTORY_PATH =
-  /(?:^|\/)(?:\.squad\/agents|agents)\/[^/]+\/history\.md$/i;
 
 const PATTERNS: readonly SecretPattern[] = [
   {
@@ -116,37 +114,22 @@ const PATTERNS: readonly SecretPattern[] = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
-function getIsolatedGitEnv(): NodeJS.ProcessEnv {
-  const env = { ...process.env };
-  for (const key of Object.keys(env)) {
-    if (key.startsWith("GIT_")) delete env[key];
-  }
-  return env;
-}
-
 function getStagedFiles(): string[] {
   const out = execFileSync(
     "git",
     ["diff", "--name-only", "-z", "--cached", "--diff-filter=ACMR"],
-    { encoding: "utf8", env: getIsolatedGitEnv(), stdio: ["pipe", "pipe", "pipe"] },
+    { encoding: "utf8" },
   );
   return out.split("\0").filter(Boolean);
 }
 
 function getAllTrackedFiles(): string[] {
-  const out = execFileSync("git", ["ls-files", "-z"], {
-    encoding: "utf8",
-    env: getIsolatedGitEnv(),
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const out = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" });
   return out.split("\0").filter(Boolean);
 }
 
 function getChangedFiles(baseRef: string): string[] {
-  const out = execFileSync("git", ["diff", "--name-only", "-z", `${baseRef}...HEAD`], {
-    env: getIsolatedGitEnv(),
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const out = execFileSync("git", ["diff", "--name-only", "-z", `${baseRef}...HEAD`]);
   const decoded = out.toString("utf8");
   if (!Buffer.from(decoded, "utf8").equals(out)) {
     throw new Error("Changed-file list contains a path that is not valid UTF-8.");
@@ -157,16 +140,14 @@ function getChangedFiles(baseRef: string): string[] {
 function readStagedFile(filePath: string): string {
   return execFileSync("git", ["show", `:${filePath}`], {
     encoding: "utf8",
-    env: getIsolatedGitEnv(),
     maxBuffer: 10 * 1024 * 1024,
-    stdio: ["pipe", "pipe", "pipe"],
   });
 }
 
 function isWatched(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
   return (
-    FORBIDDEN_AGENT_HISTORY_PATH.test(normalized) ||
+    isAgentHistoryPath(normalized) ||
     WATCHED_ROOT_FILES.has(normalized) ||
     (WATCHED_EXTENSIONS.test(normalized) &&
       WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)))
@@ -196,7 +177,7 @@ function scanFile(filePath: string, { staged = false }: { staged?: boolean } = {
   const lines = content.split("\n");
   const found: HygieneViolation[] = [];
 
-  if (FORBIDDEN_AGENT_HISTORY_PATH.test(normalizedPath)) {
+  if (isAgentHistoryPath(normalizedPath)) {
     found.push({
       file: filePath,
       line: 1,

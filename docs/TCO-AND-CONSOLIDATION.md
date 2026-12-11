@@ -6,34 +6,36 @@
 > allowances, **estimated** costs from published rates, and **unknowns**
 > requiring separate Azure or Cloudflare billing read access.
 >
-> **Status:** Backlog/research deliverable (`M03.01` / `#455`). Zero cloud
-> resources are provisioned, no paid subscriptions are enabled, and no secrets
-> or account settings are changed by this document. Phase A operational hygiene
-> requires `$0` spend; Phase B single-plane runtime consolidation remains a
-> gated roadmap evaluation alongside `#453` (read-only companion MCP server) and
-> `#416` (structured vision extraction).
+> **Status:** The repository-owned Phase A baseline from `M03.01` / `#455`
+> removes unattended workflows that are known to no-op or fail, hardens the
+> redacted telemetry helper, and keeps hosted token-recovery services
+> unprovisioned. No provider resources, paid subscriptions, secrets, retention
+> policies, or account settings are changed. Phase B single-plane runtime
+> consolidation remains a gated roadmap evaluation alongside `#453` (read-only
+> companion MCP server) and `#416` (structured vision extraction).
 
 ---
 
 ## 1. Data sources, measurement windows & billing API probes
 
-Read-only repository and GitHub API telemetry was captured across two
-documented observation windows against `Jamula/stfc` (current `main` is the
-post-Squad-removal, Node 26 LTS, TypeScript-scripts baseline):
+Read-only repository, GitHub, and Azure Resource Manager telemetry was captured
+against `Jamula/stfc` on `2026-12-11`. The repository remains on the
+post-Squad-removal, Node 26 LTS, TypeScript-scripts baseline:
 
 | Probe / data source | Window / timestamp | Result / HTTP status | Measured value |
 |---|---|---|---|
-| `gh api repos/Jamula/stfc` | `2026-12-06T23:07Z` | `HTTP 200 OK` | `visibility: "public"` (`private: false`), `size: 12,690 KB` (`12.39 MiB`), default branch `main`, created `2026-01-14T06:23:04Z` |
-| `gh api repos/Jamula/stfc/actions/cache/usage` | `2026-12-06T23:07Z` (`2026-11-28T03:21Z` peak) | `HTTP 200 OK` | **`1,142,752,218` bytes (`1.14 GB` / `1.06 GiB`) across `6` active caches** — `11.4%` of GitHub's `10 GB` per-repo LRU cache cap (prior active-dev peak on `2026-11-28`: `7.58 GB` / `41` caches, `75.8%` of cap) |
-| `gh api repos/Jamula/stfc/actions/artifacts?per_page=100` | `2026-12-06T23:07Z` | `HTTP 200 OK` | `0` stored Actions artifacts (`0` bytes) |
-| `gh api 'repos/Jamula/stfc/actions/runs?per_page=100'` | `2026-12-06T23:07Z` (and `2026-11-25`–`2026-11-28` pre-cleanup sample) | `HTTP 200 OK` | `104` retained runs on `2026-12-06` (post-cleanup); prior `64.74h` active-dev burst (`2026-11-28`) recorded `300` runs (`~111.2` runs/day pre-Squad removal; `45.6` runs/day = `41.0%` were retired Squad workflows) |
-| `git ls-tree -r -l origin/automation-state` | `2026-12-06T23:07Z` | Exit `0` | `137` tracked blobs totaling **`242,521` bytes (`236.8 KiB`)**; `data/discord/game-state` contains `1` placeholder blob (`0` binary bytes in Git vs `100 MB` alert threshold) |
-| `ls -1 .github/workflows/*.yml` | `2026-12-06T23:07Z` | Exit `0` | **`19` active workflow files** on `main` (all `11` Squad workflows already retired) |
-| `gh variable list --repo Jamula/stfc` | `2026-11-28T03:21Z` (`2026-12-06`: `HTTP 403` integration token scope) | `2026-11-28`: Exit `0`; `2026-12-06`: `403` | `0` repository Actions variables configured on `2026-11-28` (`AZURE_*` OIDC vars and `AUTO_MERGE_APP_CLIENT_ID` unset); confirmed unchanged behavior on `2026-12-06` via `discord-monitor.yml` failing `9/9` recent preflight runs while `redeem.yml` succeeds `11/11` via `STFC_ACCOUNTS` secret fallback |
-| `gh secret list --repo Jamula/stfc --json name` | `2026-11-28T03:21Z` (`2026-12-06`: `HTTP 403` integration token scope) | `2026-11-28`: Exit `0`; `2026-12-06`: `403` | `8` secret names observed on `2026-11-28` (`CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `DISCORD_BOT_TOKEN`, `STFC_ACCOUNTS`, one `STFC_ACCOUNT_REFRESH_*` override, `STFC_EMAIL`, `STFC_PASSWORD`, `STFC_REFRESH_PAT`); `AZURE_STATIC_WEB_APPS_API_TOKEN` absent (`swa-deploy.yml` skips `deploy`) |
+| `gh api repos/Jamula/stfc` | `2026-12-11T03:48Z` | `HTTP 200 OK` | `visibility: "public"` (`private: false`), `size: 12,745 KB` (`12.45 MiB`), default branch `main` |
+| `gh api repos/Jamula/stfc/actions/cache/usage` | `2026-12-11T03:48Z` | `HTTP 200 OK` | **`10,504,050,778` bytes (`10.50 GB` / `9.78 GiB`) across `38` active caches** — above the repository's `8.5 GB` warning threshold; GitHub's `10 GB` LRU policy prevents a billed cache overage but can evict useful entries |
+| `gh api 'repos/Jamula/stfc/actions/artifacts?per_page=1'` | `2026-12-11T03:48Z` | `HTTP 200 OK` | `0` stored Actions artifacts (`0` bytes) |
+| `gh api 'repos/Jamula/stfc/actions/runs?per_page=1'` | `2026-12-11T03:48Z` | `HTTP 200 OK` | **`2,428` retained workflow runs** — above the repository's `1,000` warning threshold |
+| `git ls-tree -r -l origin/automation-state` | `2026-12-11T03:48Z` | Exit `0` | `137` tracked blobs totaling **`243,156` bytes (`237.5 KiB`)**; `data/discord/game-state` remains below the `100 MB` alert threshold |
+| Local `.github/workflows/*.yml` inventory + `collectWorkflowInventory()` | `2026-12-11T03:48Z` | Exit `0` | **`19` active workflow files**; repository-owned Phase A leaves only `2` scheduled workflows (`redeem.yml`, `storage-size-monitor.yml`) |
+| `gh variable list --repo Jamula/stfc --json name` | `2026-12-11T03:48Z` | Exit `0` | `0` repository Actions variables (`AZURE_*` OIDC variables and `AUTO_MERGE_APP_CLIENT_ID` unset) |
+| `gh secret list --repo Jamula/stfc --json name` | `2026-12-11T03:48Z` | Exit `0` | `8` secret names; `AZURE_STATIC_WEB_APPS_API_TOKEN` and GitHub App private key remain absent. `discord-monitor.yml`'s last `9` scheduled runs failed Azure preflight, and the current target preserves manual dispatch only until owner configuration exists |
+| Read-only Azure Resource Manager inventory | `2026-12-11T03:38Z` | Accessible subscription/resource-group probes completed | No `stfc-control-panel-rg`, STFC Static Web App, Container App, Storage account, or ACR was present across the accessible enabled subscriptions; the only discovered resource group held unrelated website Static Web Apps |
 | `gh api orgs/Jamula/settings/billing/{actions,shared-storage}` | `2026-11-28` & `2026-12-06` | `HTTP 410 Gone` / `HTTP 403 Forbidden` | Legacy GitHub billing v1 endpoints are retired (`410`); org enhanced billing (`/organizations/{org}/settings/billing/usage`) requires `admin:org` / billing-manager scope unavailable to session/integration tokens |
 | `gh api users/Jamula/settings/billing/actions` & `user/settings/billing/actions` | `2026-11-28` & `2026-12-06` | `HTTP 403 Forbidden` / `HTTP 404 Not Found` | User-scoped billing endpoints do not cover org-owned `Jamula/stfc` |
-| Azure Cost Management / SWA / Container Apps / Blob metrics | Not connected | Unmeasured | **Unknown** — requires separately approved owner Azure Reader / Cost Management Reader access |
+| Azure Cost Management invoice / usage history | Not exposed in the resource inventory | Unmeasured | **Unknown** — resource absence does not prove there were no historical or shared-subscription charges; requires separately approved Cost Management read access |
 | Cloudflare Workers & R2 analytics / billing | Not connected | Unmeasured | **Unknown** — requires separately approved owner Cloudflare Analytics / R2 read access |
 
 Reproduce the local active workflow inventory (files, triggers, and cron
@@ -57,14 +59,14 @@ GitHub org / owner personal Azure subscription / owner Cloudflare account);
 external subscription and account IDs are intentionally omitted from version
 control.
 
-| # | Service / runtime | Source / config | Identity & auth boundary | Region / SKU (where known) | Measurable usage unit | Owner / cost center | Observed live state (`2026-12-06`) | Cost classification |
+| # | Service / runtime | Source / config | Identity & auth boundary | Region / SKU (where known) | Measurable usage unit | Owner / cost center | Observed live state (`2026-12-11`) | Cost classification |
 |---|---|---|---|---|---|---|---|---|
-| 1 | **GitHub Actions** (`ubuntu-latest` 4-vCPU public / 2-vCPU private Linux runners) | `.github/workflows/*.yml` (`19` workflows) + dynamic CodeQL, Dependabot, Copilot | Job-scoped `GITHUB_TOKEN`, optional `azure/login` OIDC (`id-token: write`), optional `AUTO_MERGE_APP_*` | GitHub-hosted Linux (`public` repo) | Runner minutes, Actions cache bytes (`1.14 GB / 10 GB`), artifact bytes (`0 B`) | `Jamula` GitHub org | Active (`19` repo workflows; `104` retained runs post-cleanup) | **Verified actual `$0.00/mo`** while public (unlimited standard Linux minutes; cache auto-evicts at `10 GB`) |
-| 2 | **Git operational store** (`origin/automation-state`) | Orphan branch updated via detached worktrees (`redeem.yml`, `discord-monitor.yml`, `discord-command-handler.yml`) | `GITHUB_TOKEN` (`contents: write`), `stfc-gift-redeemer` `queue: max` (`100` pending cap) | GitHub Git hosting | Repo size (`12.39 MiB` total; `236.8 KiB` across `137` blobs on `automation-state`) | `Jamula` GitHub org | Active (`data/discord/game-state`: `0` binary bytes in Git) | **Verified actual `$0.00/mo`** (included in GitHub hosting; ~`0.5–1 MiB/yr` text growth) |
-| 3 | **Azure Static Web Apps + Managed Functions** (`stfc-control-panel`) | `web/` (Lit 3 + Vite SPA, `80 KiB` gzipped JS budget), `api/` (Azure Functions v4, Node 22 via `api/.nvmrc`), `staticwebapp.config.json`, `scripts/azure/create-swa.sh` | Two-gate auth: SWA `stfc_operator` role + `requireAllowedUser` (`STFC_ALLOWED_USERS`) / `requireOwner` (`STFC_OWNER`); deploy via `AZURE_STATIC_WEB_APPS_API_TOKEN` | `eastus` default (`stfc-control-panel-rg`), **Free SKU** | Egress bandwidth (`100 GB/mo` free), app size (`0.5 GB` free), `25` invited users, Functions calls | Owner Azure sub (`#112`) | `validate-api-node-22` runs in CI; `deploy` skips while `AZURE_STATIC_WEB_APPS_API_TOKEN` is unset; Azure resource presence **unknown** | **Free within caps (`$0.00/mo`)** on Free SKU; live Azure state **unknown** |
-| 4 | **Token API Container App** (`pwa-token-api/`) | `pwa-token-api/Dockerfile` (Node 26 HTTP server), `docs/STFC-TOKEN-PWA.md` | Shared bearer `PWA_TOKEN_API_KEY` from SWA gateway + System-Assigned Managed Identity (`Storage Blob Data Contributor` scoped to token container) | Owner Azure sub, Container Apps Consumption (region **unknown**) | vCPU-seconds, GiB-seconds, HTTP requests, image registry storage | Owner Azure sub | Provisioning & `minReplicas` **unknown** (`AZURE_*` vars unset in GitHub) | **Free within caps (`$0.00/mo`) if `minReplicas: 0` + GHCR**; **estimated `$8–$35/mo`** if warm (`minReplicas >= 1`) |
-| 5 | **Browser Relay Container App** (`pwa-browser/`) | `pwa-browser/Dockerfile` (Node 26 + headless Chromium Playwright), `docs/STFC-TOKEN-PWA.md` | Internal-only Container Apps ingress + shared `PWA_BROWSER_KEY`; **zero** Blob identity and **zero** public ingress (`maxReplicas: 1` required for in-memory OTP session) | Owner Azure sub, Container Apps Consumption (region **unknown**) | vCPU-seconds, GiB-seconds during OTP capture (~`60–120s`/login) | Owner Azure sub | Provisioning & `minReplicas` **unknown** | **Free within caps (`$0.00/mo`) if `minReplicas: 0`**; **estimated `$16–$35/mo`** if kept warm (`minReplicas >= 1`) |
-| 6 | **Azure Blob Storage + Entra OIDC** (`accounts.json`) | Read by `redeem.yml` & `discord-monitor.yml` via `scripts/azure-token-preflight.ts`; migrated by `refresh-token.yml`; ETag-written by `pwa-token-api/` | Entra Federated Credential (`Storage Blob Data Reader` on `repo:Jamula/stfc:ref:refs/heads/main`) + separate `AZURE_MIGRATION_CLIENT_ID` (`Storage Blob Data Contributor`) | Owner Azure Storage account, Hot LRS (region **unknown**) | Stored GB (`<10 KiB` JSON), read/write txns (`~100–4,500` reads/mo), outbound egress GB | Owner Azure sub | `redeem.yml` currently uses `STFC_ACCOUNTS` secret fallback; `discord-monitor.yml` fails Azure preflight (`9/9` recent runs) | **Estimated `$0.01–$0.03/mo`** (`<$0.36/yr`) at Hot LRS rates when active; live Azure spend **unknown** |
+| 1 | **GitHub Actions** (`ubuntu-latest` 4-vCPU public / 2-vCPU private Linux runners) | `.github/workflows/*.yml` (`19` workflows) + dynamic CodeQL, Dependabot, Copilot | Job-scoped `GITHUB_TOKEN`, optional `azure/login` OIDC (`id-token: write`), optional `AUTO_MERGE_APP_*` | GitHub-hosted Linux (`public` repo) | Runner minutes, Actions cache bytes (`10.50 GB`), artifact bytes (`0 B`), retained runs (`2,428`) | `Jamula` GitHub org | Active; cache and run-history warning thresholds reached | **Verified actual `$0.00/mo`** while public (unlimited standard Linux minutes; cache LRU) |
+| 2 | **Git operational store** (`origin/automation-state`) | Orphan branch updated via detached worktrees (`redeem.yml`, `discord-monitor.yml`, `discord-command-handler.yml`) | `GITHUB_TOKEN` (`contents: write`), `stfc-gift-redeemer` `queue: max` (`100` pending cap) | GitHub Git hosting | Repo size (`12.45 MiB` total; `237.5 KiB` across `137` blobs on `automation-state`) | `Jamula` GitHub org | Active (`data/discord/game-state` remains below `100 MB`) | **Verified actual `$0.00/mo`** (included in GitHub hosting; ~`0.5–1 MiB/yr` text growth) |
+| 3 | **Azure Static Web Apps + Managed Functions** (`stfc-control-panel`) | `web/` (Lit 3 + Vite SPA, `80 KiB` gzipped JS budget), `api/` (Azure Functions v4, Node 22 via `api/.nvmrc`), `staticwebapp.config.json`, `scripts/azure/create-swa.sh` | Two-gate auth: SWA `stfc_operator` role + `requireAllowedUser` (`STFC_ALLOWED_USERS`) / `requireOwner` (`STFC_OWNER`); deploy via `AZURE_STATIC_WEB_APPS_API_TOKEN` | Intended `eastus` default / Free SKU; **not deployed in the `2026-12-11` accessible inventory** | Egress bandwidth (`100 GB/mo` free), app size (`0.5 GB` free), `25` invited users, Functions calls | Owner Azure sub (`#112`) | CI validation exists; `deploy` skips because the token is unset and no STFC resource was found | **Verified no active STFC SWA resource (`$0.00/mo`)**; future Free-SKU posture is `$0` within caps |
+| 4 | **Token API Container App** (`pwa-token-api/`) | `pwa-token-api/Dockerfile` (Node 26 HTTP server), `docs/STFC-TOKEN-PWA.md` | Shared bearer `PWA_TOKEN_API_KEY` from SWA gateway + System-Assigned Managed Identity (`Storage Blob Data Contributor` scoped to token container) | Owner Azure sub, Consumption candidate (future region to be selected) | vCPU-seconds, GiB-seconds, HTTP requests, image registry storage | Owner Azure sub | **Not provisioned** in the `2026-12-11` accessible Azure inventory | **Verified `$0.00/mo` active posture**; estimated `$8–$35/mo` if a future app is kept warm |
+| 5 | **Browser Relay Container App** (`pwa-browser/`) | `pwa-browser/Dockerfile` (Node 26 + headless Chromium Playwright), `docs/STFC-TOKEN-PWA.md` | Internal-only Container Apps ingress + shared `PWA_BROWSER_KEY`; **zero** Blob identity and **zero** public ingress (`maxReplicas: 1` required) | Owner Azure sub, Consumption candidate (future region to be selected) | vCPU-seconds, GiB-seconds during OTP capture (~`60–120s`/login) | Owner Azure sub | **Not provisioned** in the `2026-12-11` accessible Azure inventory; local `npm run recover-auth` is the zero-cost path | **Verified `$0.00/mo` active posture**; future scale-to-zero requires validated session persistence because the current relay holds OTP state in memory for 10 minutes |
+| 6 | **Azure Blob Storage + Entra OIDC** (`accounts.json`) | Read by `redeem.yml` & manual `discord-monitor.yml` via `scripts/azure-token-preflight.ts`; migrated by `refresh-token.yml`; future writes by `pwa-token-api/` | Entra Federated Credential (`Storage Blob Data Reader` on `repo:Jamula/stfc:ref:refs/heads/main`) + separate `AZURE_MIGRATION_CLIENT_ID` (`Storage Blob Data Contributor`) | Owner Azure Storage account, Hot LRS if enabled (future region unknown) | Stored GB (`<10 KiB` JSON), read/write txns (`~100–4,500` reads/mo), outbound egress GB | Owner Azure sub | No STFC storage account found; `redeem.yml` uses `STFC_ACCOUNTS` fallback; monitor is manual until OIDC is configured | **Verified no active STFC Blob resource (`$0.00/mo`)**; estimated `$0.01–$0.03/mo` when enabled |
 | 7 | **Cloudflare Worker** (`stfc-discord-bridge`) | `worker/` (`wrangler.toml`, `@noble/ed25519` Web Crypto), `deploy-cloudflare-worker.yml` | Discord Ed25519 signature verification + `ALLOWED_GUILD_IDS` fail-closed + fine-grained `GH_DISPATCH_TOKEN` (`contents:write`) | Cloudflare global edge (Workers Free assumed) | Requests/day (`100,000/day` free), CPU ms (`10 ms/invocation` free) | Owner Cloudflare account | `CLOUDFLARE_ACCOUNT_ID` & `CLOUDFLARE_API_TOKEN` present; deploy workflow configured | **Free within caps (`$0.00/mo`)** at `<100` slash commands/mo; account plan tier **unknown** |
 | 8 | **Cloudflare R2** (`stfc-game-state`) | `scripts/discord-handler.ts` (`/game-state` S3 SigV4 `PUT`/`GET`/`DELETE`), daily `manifest.json` + `.lineage.json` + `_index.json` on `automation-state` | Scoped `CLOUDFLARE_R2_ACCESS_KEY_ID` / `CLOUDFLARE_R2_SECRET_ACCESS_KEY`, `access: "signed-url-required"`, daily cap `20` files / `100 MiB` | Cloudflare R2 (`auto` region), `retention: "owner-decision-pending"` | Stored GB-month (`10 GB/mo` free), Class A ops (`1M/mo` free), Class B ops (`10M/mo` free), `$0` egress | Owner Cloudflare account (`#158`, `#164`) | Active code path; live bucket byte count & object count **unknown** without R2 API read access | **Free within caps (`$0.00/mo`)** up to `10 GB`; `$0.015/GB-mo` beyond `10 GB`; live spend **unknown** |
 
@@ -90,8 +92,8 @@ former Squad workflows are already retired on `main`.
 | Workflow file | Trigger(s) | Nominal runs / mo | Avg wall-clock (`2026-12-06` sample) | Private-repo billable min / run | Observed est. min / mo | Nominal ceiling min / mo | Retention / operational notes |
 |---|---|---:|---:|---:|---:|---:|---|
 | `redeem.yml` | `schedule: */10 * * * *`, `workflow_dispatch` | `4,320` | `39s` (`11/11` ok) | `1 min` | `90 – 1,120` (cron underdelivery per `#184`) | `4,320` | Restores & pushes `automation-state`; shared `stfc-gift-redeemer` `queue: max` |
-| `auto-merge.yml` | `schedule: */15 * * * *`, `pull_request_target`, `workflow_dispatch` | `2,880+` | `8s` (`26/26` ok) | `1 min` | `300 – 450` | `2,880+` | No-ops in `~8s` when `AUTO_MERGE_APP_CLIENT_ID` is unset |
-| `discord-monitor.yml` | `schedule: 15 */4 * * *`, `workflow_dispatch` | `180` | `35s` (`0/9` ok — Azure preflight) | `1 min` | `67 – 180` | `180` | Shares `stfc-gift-redeemer` `queue: max`; requires `AZURE_*` vars |
+| `auto-merge.yml` | `pull_request_target`, `workflow_dispatch` | Activity-driven | `8s` no-op when credentials are absent | `1 min` when dispatched | `0 – 10` | Activity-driven | Periodic no-op schedule removed; event/manual paths retained |
+| `discord-monitor.yml` | `workflow_dispatch` | Manual only | `35s` (`0/9` pre-pause scheduled runs passed Azure preflight) | `1 min` | `0 – 10` | Manual | Periodic failure schedule removed; owner must configure `AZURE_*` and dispatch explicitly |
 | `storage-size-monitor.yml` | `schedule: 0 6 * * *`, `workflow_dispatch` | `30` | `9s` (`6/7` ok) | `1 min` | `30` | `30` | Checks `automation-state:data/discord/game-state` against `100 MB` |
 | `test-gate.yml` | `pull_request` | Activity-driven | `121s` (`3/3` ok) | `3 min` | `90` (steady) / `900` (burst) | Activity-driven | Root + worker tests & typechecks + `pwa-browser` & `pwa-token-api` typechecks |
 | `swa-deploy.yml` | `push` (`main`), `pull_request` (`main`) | Activity-driven | `preflight` (~`5s`) + `validate` (~`12s`), `deploy` skipped (`4/5` ok) | `2 – 3+ min` *(per-job rounded: `2` without deploy, `3+` with deploy)* | `60 – 300` | Activity-driven | Runs separate `preflight` and `validate-api-node-22` jobs; `deploy` & `teardown` skip while token unset |
@@ -114,8 +116,8 @@ former Squad workflows are already retired on `main`.
 
 | Surface | Bandwidth / egress policy | Current retention policy | Accumulation risk |
 |---|---|---|---|
-| **GitHub Actions** | Runner checkout/npm traffic included (`$0`) | Default GitHub log/artifact retention (`90` days); manual `cleanup-old-runs.yml` (`default: 3d`); Actions cache `10 GB` LRU auto-eviction (`1.14 GB` used) | Low — zero retained artifacts (`0 B`), cache auto-evicts without overage |
-| **`origin/automation-state` Git branch** | Git fetch/push included (`$0`) | Permanent Git history (`236.8 KiB` current tree; `108+` daily digests + `redeem-history.md`) | Low (~`0.5–1 MiB/yr` text); guarded by `storage-size-monitor.yml` at `100 MB` |
+| **GitHub Actions** | Runner checkout/npm traffic included (`$0`) | Default GitHub log/artifact retention (`90` days); manual `cleanup-old-runs.yml` (`default: 3d`); Actions cache `10 GB` LRU auto-eviction (`10.50 GB` observed) | Low cost — zero retained artifacts (`0 B`), but cache and run-count warnings now require operator review |
+| **`origin/automation-state` Git branch** | Git fetch/push included (`$0`) | Permanent Git history (`237.5 KiB` current tree; `108+` daily digests + `redeem-history.md`) | Low (~`0.5–1 MiB/yr` text); guarded by `storage-size-monitor.yml` at `100 MB` |
 | **Azure Static Web Apps (Free)** | `100 GB/mo` free outbound egress | Static bundle (`<80 KiB` gzipped JS) + docs | Very low (`<0.5 GB/mo` for 1–2 operators) |
 | **Azure Blob Storage (`accounts.json`)** | `100 GB/mo` free Azure internet egress, then `~$0.087/GB` | Single overwritten JSON blob (`<10 KiB`) | Negligible (`<50 MiB/mo` even at `4,320` reads/mo) |
 | **Cloudflare Worker (`stfc-discord-bridge`)** | Included in Workers request allowance | Stateless (zero persistence) | None |
@@ -130,29 +132,31 @@ former Squad workflows are already retired on `main`.
 | Cost component | Verified actual (`Jamula/stfc` public) | Free within caps | Estimated (expected active posture) | Unknown (needs cloud read access) | Annualized expected range |
 |---|---:|---|---:|---|---:|
 | **GitHub Actions compute** | **`$0.00/mo`** (`$0.00/yr`) | Unlimited standard Linux min on public repos | `$0.00/mo` | Org-wide private-repo minute consumption across sibling repos | `$0.00/yr` |
-| **GitHub Actions cache & artifacts** | **`$0.00/mo`** (`1.14 GB` cache, `0 B` artifacts) | `10 GB` cache (LRU auto-evicted); `500 MB–2 GB` artifacts | `$0.00/mo` | None (measured via GitHub API) | `$0.00/yr` |
-| **Azure Static Web Apps + Functions** | — (`deploy` skipped) | Free SKU: `$0.00/mo`, `100 GB` egress, `0.5 GB` app, `25` users | `$0.00/mo` | Whether `stfc-control-panel` is provisioned and on Free vs Standard SKU (`#112`) | `$0.00/yr` |
-| **Azure Container Apps (`pwa-token-api` + `pwa-browser`)** | — | Consumption free grant: `180k` vCPU-s, `360k` GiB-s, `2M` req/mo per Azure sub | `$0.00/mo` *(only if `minReplicas: 0`)* | Whether Container Apps are deployed and their live `minReplicas` setting | `$0.00/yr` *(scale-to-zero)* |
-| **Container Registry (GHCR vs ACR)** | — | `ghcr.io` container image storage & bandwidth currently free (including private images; the `500 MB` private cap applies to other GitHub Packages registries, not GHCR) | `$0.00/mo` *(using `ghcr.io`)* | Whether an Azure Container Registry (`$5.00/mo` Basic) exists in `stfc-control-panel-rg` | `$0.00/yr` *(GHCR)* |
-| **Azure Blob Storage + Entra OIDC** | — *(unmeasured; OIDC vars unset in repo)* | Entra OIDC `$0.00/mo` | `$0.01 – $0.03/mo` *(Hot LRS when enabled)* | Live storage account existence, tier, billing, and shared workloads | `$0.12 – $0.36/yr` |
+| **GitHub Actions cache & artifacts** | **`$0.00/mo`** (`10.50 GB` cache, `0 B` artifacts, `2,428` runs; both warning thresholds reached) | `10 GB` cache (LRU auto-evicted); `500 MB–2 GB` artifacts | `$0.00/mo` | None for GitHub counts (measured via API) | `$0.00/yr` |
+| **Azure Static Web Apps + Functions** | **No STFC resource found (`$0.00/mo` active resource cost)** | Future Free SKU: `$0.00/mo`, `100 GB` egress, `0.5 GB` app, `25` users | `$0.00/mo` | Historical/shared-subscription invoice attribution | `$0.00/yr` active |
+| **Azure Container Apps (`pwa-token-api` + `pwa-browser`)** | **No Container Apps found (`$0.00/mo` active resource cost)** | Future Consumption grant: `180k` vCPU-s, `360k` GiB-s, `2M` req/mo per Azure sub | `$0.00/mo` *(unprovisioned/local recovery)* | Future scale policy and approved spend if hosted | `$0.00/yr` active |
+| **Container Registry (GHCR vs ACR)** | **No STFC ACR resource found** | `ghcr.io` container image storage & bandwidth currently free | `$0.00/mo` *(using `ghcr.io` if later deployed)* | Historical/shared registry charges | `$0.00/yr` active |
+| **Azure Blob Storage + Entra OIDC** | **No STFC Storage account found (`$0.00/mo` active resource cost)** | Entra OIDC `$0.00/mo` | `$0.01 – $0.03/mo` *(future Hot LRS when enabled)* | Historical/shared storage billing | `$0.00/yr` active |
 | **Cloudflare Worker (`stfc-discord-bridge`)** | — | `100,000` req/day, `10 ms` CPU/req free | `$0.00/mo` | Whether owner account is on Workers Free or Workers Paid (`$5/mo`) | `$0.00/yr` *(Free)* |
 | **Cloudflare R2 (`stfc-game-state`)** | — | `10 GB-mo`, `1M` Class A, `10M` Class B, `$0` egress | `$0.00/mo` *(under `10 GB`)* | Actual R2 bucket bytes, object count, and lifecycle policy (`#158`, `#164`) | `$0.00/yr` *(under `10 GB`)* |
-| **Total baseline** | **`$0.00/mo` verified GitHub** | — | **`$0.00 – $0.05/mo`** | **Azure & Cloudflare live billing unknown** | **`$0.00 – $0.60/yr`** |
+| **Total baseline** | **`$0.00/mo` verified for GitHub and active STFC Azure resources** | — | **`$0.00 – $0.03/mo`** | **Cloudflare and historical/shared Azure billing unknown** | **`$0.00 – $0.36/yr`** |
 
 ### 3.2 Sensitivity analysis (storage, CI runs, bandwidth, idle compute)
 
 | Sensitivity axis | Scenario / driver | Monthly delta | Annual delta | Mitigation |
 |---|---|---:|---:|---|
 | **CI runs (visibility & cron)** | Repo stays **public** (current state) | `$0.00/mo` | `$0.00/yr` | None required |
-| **CI runs (private repo, untuned crons)** | Repo switches to **private**; nominal `redeem.yml` (`4,320` min) + `auto-merge.yml` (`2,880` min) + `discord-monitor.yml` (`180` min) + CI (`~300` min) = `~7,680` min/mo vs `2,000` Free / `3,000` Pro included, `$0.006/min` Linux overage | `+$28.08 – $34.08/mo` *(nominal)*; `+$0 – $6/mo` *(with cron underdelivery)* | `+$337 – $409/yr` *(nominal)* | Set `redeem.yml` to `*/30` (`1,440` min/mo) and remove `*/15` cron from `auto-merge.yml` → total `~1,850` min/mo (`$0.00/mo` inside Free `2,000` min cap) |
+| **CI runs (private repo, untuned redeem cron)** | Repo switches to **private**; `redeem.yml` (`4,320` min) + CI (`~300` min) = `~4,620` min/mo vs `2,000` Free / `3,000` Pro included, `$0.006/min` Linux overage. No-op `auto-merge.yml` and failing `discord-monitor.yml` schedules are now removed | `+$9.72 – $15.72/mo` *(nominal)*; lower with cron underdelivery | `+$116.64 – $188.64/yr` *(nominal)* | Before a private-repo switch, set `redeem.yml` to `*/30` (`1,440` min/mo), keeping expected total near `1,850` min/mo |
 | **Storage (Cloudflare R2 `retention: "owner-decision-pending"`)** | `stfc-game-state` grows to `25 GB` / `100 GB` / `500 GB` at `$0.015/GB-mo` beyond `10 GB` free | `+$0.23` / `+$1.35` / `+$7.35/mo` | `+$2.70` / `+$16.20` / `+$88.20/yr` | Enable free R2 object-lifecycle expiration (`90–180` days) before hitting `8 GB` (`#164`) |
 | **Storage (GitHub Actions cache / Git)** | Actions cache exceeds `10 GB` | `$0.00/mo` | `$0.00/yr` | LRU auto-eviction prevents overage; prune stale caches above `8.5 GB` to protect CI hit rates |
-| **Bandwidth / egress** | Operator SWA dashboard (`<1 GB/mo`) + Azure Blob `accounts.json` (`<50 MiB/mo`) + R2 (`$0` egress) vs 10× traffic spike | `$0.00/mo` *(stays `<5%` of `100 GB` free caps)*; SWA Standard upgrade if forced = `+$9.00/mo` | `$0.00/yr` *(or `+$108/yr` if Standard SKU)* | Keep SWA on Free SKU (`<80 KiB` gzipped bundle); keep game-state media on R2 (`$0` egress) |
-| **Idle compute & registry (highest risk)** | `pwa-token-api` + `pwa-browser` left warm at `minReplicas: 1` (0.5–1.0 vCPU / 1–2 GiB 24/7) + ACR Basic (`$5/mo`) | **`+$29.00 – $75.00/mo`** | **`+$348 – $900/yr`** | Enforce `minReplicas: 0`, `maxReplicas: 1`, and `ghcr.io` images — or skip hosted PWA containers and use local `npm run recover-auth` |
+| **Bandwidth / egress** | Operator SWA dashboard (`<1 GB/mo`) + Azure Blob `accounts.json` (`<50 MiB/mo`) + R2 (`$0` egress) vs 10× traffic spike | `$0.00/mo` *(about `<11%` of `100 GB` free caps)*; SWA Standard upgrade if forced = `+$9.00/mo` | `$0.00/yr` *(or `+$108/yr` if Standard SKU)* | Keep SWA on Free SKU (`<80 KiB` gzipped bundle); keep game-state media on R2 (`$0` egress) |
+| **Future idle compute & registry (deployment risk)** | Future `pwa-token-api` + `pwa-browser` left warm at `minReplicas: 1` (0.5–1.0 vCPU / 1–2 GiB 24/7) + ACR Basic (`$5/mo`) | **`+$29.00 – $75.00/mo`** | **`+$348 – $900/yr`** | Keep both unprovisioned and use local `npm run recover-auth`; if hosted later, use GHCR, `maxReplicas: 1`, and a separately validated 10-minute OTP-session scaling policy before considering `minReplicas: 0` |
 
-> **Key finding:** Accidental always-on Container Apps (`minReplicas >= 1`) or
-> an unused ACR Basic registry (`$29–$75/mo`) dominates total TCO by **three
-> orders of magnitude** over active operational storage and CI (`$0.00–$0.05/mo`).
+> **Key finding:** The repository-owned target now has no active Azure hosting
+> resource and no known Azure TCO. Accidental future always-on Container Apps or
+> an unused ACR Basic registry (`$29–$75/mo`) remains the dominant *deployment
+> risk*. The current measured warnings are GitHub cache/run history, not billable
+> spend while the repository remains public.
 
 ---
 
@@ -164,11 +168,11 @@ dimensions:
 
 | Dimension | Option 0: Zero-Service-Change Baseline (Status Quo) | Option 1: Bounded Simplification — **Phase A (Recommended Now)** | Option 2A: Consolidated Cloudflare Edge Host — **Phase B Variant** | Option 2B: Consolidated `.NET LTS` Aspire Host — **Phase B Variant** |
 |---|---|---|---|---|
-| **Topology** | `19` Actions workflows + `automation-state` Git branch + Azure SWA/Functions + 2 Container Apps + Azure Blob + CF Worker + R2 | Keep `src/` CLI, SWA Free, CF Worker + R2; **do not keep warm Container Apps** (enforce `minReplicas: 0` + `ghcr.io`, or use local `npm run recover-auth` / `scripts/refresh-account.ts`); resolve `discord-monitor.yml` Azure preflight drift; add zero-cost alerts & R2 lifecycle policy | Single Cloudflare Worker (`fetch` + `scheduled` Cron Triggers) + **D1 / KV** state + **R2** media + Worker Secrets/KV for tokens + read-only MCP endpoint (`#453`) | Single **C# `.NET LTS` Aspire** host (Azure Container Apps Consumption or Functions Isolated) + **Azure Table Storage** + **Key Vault / Blob** + read-only MCP endpoint (`#453`) |
-| **Expected TCO** | `$0.00–$0.05/mo` *(risk of `$29–$75/mo` if CA warm or ACR Basic is enabled)* | **`$0.00–$0.03/mo` (`<$0.36/yr`)** on public repo (`$0.00/mo` if private after cron tuning) | **`$0.00–$5.00/mo` (`$0–$60/yr`)** (Workers Free/Paid + D1/KV/R2 free caps; independent of GitHub repo visibility) | **`$0.00–$15.00/mo` (`$0–$180/yr`)** (Azure Consumption free grant vs timer/warm compute) |
-| **Security & owner-only privacy boundary** | Strong credential isolation (OIDC read-only Blob, `requireOwner`, internal-only `pwa-browser`, Ed25519 Discord verify), **but** `automation-state` history & digests are publicly readable while repo is public | **Preserves all existing boundaries** while preventing accidental paid/exposed Container App drift and adding a tested redacted threshold/summary helper (`scripts/tco-monitor.ts`) for operator reporting | **Improves data privacy**: moves `redeem-history`, cursors, and digests off public `automation-state` into private D1/KV; collapses cross-cloud token fan-out | **Improves data privacy & single-cloud IAM**: moves operational state into private Azure Table/Blob under Entra Managed Identity; removes Cloudflare/GitHub cross-cloud secrets |
-| **Uptime & schedule reliability** | GitHub cron underdelivery (`#184`: ~`1.55/hr` observed vs `6/hr` nominal); `discord-monitor.yml` currently fails `9/9` preflight runs while `AZURE_*` vars are unset; `stfc-gift-redeemer` `queue: max` (`100` cap) | Fixes `discord-monitor.yml` preflight noise (enable `AZURE_*` vars or pause schedule) and keeps proven `automation-state-race.test.ts` serialization; GitHub cron jitter remains acceptable for daily gifts | **Highest schedule determinism**: Cloudflare Cron Triggers execute on-time without GitHub runner queue lag; Discord slash commands answer in `<200 ms` directly (no `repository_dispatch`) | **High schedule determinism**: native Azure Timer Triggers + direct HTTPS Discord endpoint without `repository_dispatch` queuing |
-| **Recovery (RPO / RTO & token refresh)** | Forward-only `git revert` on `automation-state`; token recovery via `npm run recover-auth` / `scripts/refresh-account.ts` or optional hosted PWA (`pwa-browser` restart cancels in-memory OTP cleanly) | Identical RPO/RTO; clarifies local `npm run recover-auth` as zero-cost primary recovery unless mobile OTP capture is actively required (with `minReplicas: 0`) | D1 point-in-time recovery; **R2 lacks native object versioning**, so media recovery requires a tested backup/restore policy (cost and retention assessed before adopting Option 2A); token refresh via local CLI pushing Worker secret/KV, or Cloudflare Browser Rendering (`10` browser min/day & `3` concurrent browsers included on Workers Free; Workers Paid `$5/mo` only if exceeding free limits) | **Azure Table Storage has no native point-in-time restore** (and geo-replication does not protect against deletions or overwrites), so adopting Option 2B requires a tested Table backup/restore policy and separately configured Blob recovery (retention, RPO/RTO, and costs assessed beforehand); native Playwright sidecar (`minReplicas: 0`) in same Aspire deployment or local `npm run recover-auth` |
+| **Topology** | `19` workflow definitions, `2` scheduled (`redeem.yml`, storage monitor) + `automation-state` Git branch + CF Worker/R2; SWA/Functions, 2 Container Apps and Blob are repository-defined but unprovisioned | Keep `src/` CLI, CF Worker + R2, manual Discord monitor/auto-merge sweep, and local token recovery; remove provider resources instead of keeping warm containers; re-enable a hosted surface only through an approved deployment with an OTP-safe scale policy | Single Cloudflare Worker (`fetch` + `scheduled` Cron Triggers) + **D1 / KV** state + **R2** media + Worker Secrets/KV for tokens + read-only MCP endpoint (`#453`) | Single **C# `.NET LTS` Aspire** host (Azure Container Apps Consumption or Functions Isolated) + **Azure Table Storage** + **Key Vault / Blob** + read-only MCP endpoint (`#453`) |
+| **Expected TCO** | `$0.00–$0.03/mo` estimated GitHub/Cloudflare baseline; no active STFC Azure resources found | **`$0.00–$0.03/mo` (`<$0.36/yr`)** on the repository-owned baseline | **`$0.00–$5.00/mo` (`$0–$60/yr`)** (Workers Free/Paid + D1/KV/R2 free caps; independent of GitHub repo visibility) | **`$0.00–$15.00/mo` (`$0–$180/yr`)** (Azure Consumption free grant vs timer/warm compute) |
+| **Security & owner-only privacy boundary** | Strong credential isolation (OIDC/legacy fallback split, `requireOwner`, internal-only browser relay when deployed, Ed25519 Discord verify), **but** `automation-state` history & digests are publicly readable | **Preserves existing boundaries**, keeps the browser relay absent, removes repeated failing/no-op jobs, and hardens structured-secret redaction in operator summaries | **Improves data privacy**: moves `redeem-history`, cursors, and digests off public `automation-state` into private D1/KV; collapses cross-cloud token fan-out | **Improves data privacy & single-cloud IAM**: moves operational state into private Azure Table/Blob under Entra Managed Identity; removes Cloudflare/GitHub cross-cloud secrets |
+| **Uptime & schedule reliability** | GitHub cron underdelivery remains for `redeem.yml`; Discord monitoring no longer runs unattended until OIDC is configured; `stfc-gift-redeemer` `queue: max` (`100` cap) remains for event/manual writers | Removes `9/9` Azure-preflight failures and `*/15` auto-merge no-ops while preserving manual remediation/event enrollment; GitHub cron jitter remains acceptable for daily gifts | **Highest schedule determinism**: Cloudflare Cron Triggers execute on-time without GitHub runner queue lag; Discord slash commands answer in `<200 ms` directly (no `repository_dispatch`) | **High schedule determinism**: native Azure Timer Triggers + direct HTTPS Discord endpoint without `repository_dispatch` queuing |
+| **Recovery (RPO / RTO & token refresh)** | Forward-only `git revert` on `automation-state`; token recovery via `npm run recover-auth` / `scripts/refresh-account.ts` or an optional hosted PWA whose current in-memory OTP state is cancelled by restart/scale-to-zero | Identical RPO/RTO; local `npm run recover-auth` is the zero-cost primary path. A future hosted relay needs 10-minute session persistence before scale-to-zero or owner-approved warm compute | D1 point-in-time recovery; **R2 lacks native object versioning**, so media recovery requires a tested backup/restore policy (cost and retention assessed before adopting Option 2A); token refresh via local CLI pushing Worker secret/KV, or Cloudflare Browser Rendering (`10` browser min/day & `3` concurrent browsers included on Workers Free; Workers Paid `$5/mo` only if exceeding free limits) | **Azure Table Storage has no native point-in-time restore** (and geo-replication does not protect against deletions or overwrites), so adopting Option 2B requires a tested Table backup/restore policy and separately configured Blob recovery (retention, RPO/RTO, and costs assessed beforehand); any Playwright sidecar must persist the OTP session before scale-to-zero, otherwise use local `npm run recover-auth` |
 | **Operational complexity** | **High surface area** (`6` runtimes across GitHub, Azure, Cloudflare), though low day-to-day churn once configured | **Moderate-Low** — eliminates unverified warm-container risk and failing preflight noise with zero runtime rewrite; preserves single-repo test & typecheck gates | **Low runtime surface** (`1` cloud plane for automation + Discord + MCP), but adds WinterCG runtime constraints (no Node `fs`, no Playwright, ONNX RAG needs external/edge adaptation) | **Low runtime surface** (`1` cloud plane, single Entra IAM, aligned with repo preference for `.NET LTS` on new systems), but introduces a second language stack if `src/` is partially retained |
 | **Migration effort** | None | **Low (hours, zero rewrite)** — operator verification checklist + zero-cost alerts + optional cron/schedule cleanup | **Medium-High (1–2 weeks)** — port `src/` redeem/discord skills off Node `fs`, replace Git-branch state with D1/KV, adapt SWA dashboard readers | **High (2–3 weeks)** — rewrite TypeScript automation skills in C# `.NET LTS` + migrate `automation-state` history/digests to Azure Table Storage |
 | **Reversibility** | Baseline | **Immediate** (`git revert`; zero data migration) | **Moderate** — export D1/KV state back to `automation-state` Markdown/JSON and re-enable Actions crons | **Moderate** — export Azure Table/Blob state back to `automation-state` Markdown/JSON and re-enable Actions crons |
@@ -179,23 +183,24 @@ dimensions:
 
 ### 5.1 Zero-service-change baseline
 
-If **zero changes** are made today:
-- Verified GitHub spend remains **`$0.00/mo`** while `Jamula/stfc` stays public.
-- Expected cloud spend remains **`$0.00–$0.05/mo`** **if and only if** no
-  always-on Container Apps (`minReplicas >= 1`) or ACR Basic registry are
-  currently provisioned in Azure.
-- Operational papercuts persist: `discord-monitor.yml` fails every 4 hours on
-  missing `AZURE_*` variables (`9/9` recent runs), `auto-merge.yml` executes
-  no-op `*/15` sweeps while `AUTO_MERGE_APP_CLIENT_ID` is unset, and live
-  Azure/Cloudflare spend remains unmonitored against accidental drift.
+The **zero-service-change baseline** before #455's repository-owned Phase A:
+- Verified GitHub spend remained **`$0.00/mo`** while `Jamula/stfc` stayed
+  public.
+- No STFC Azure resource was found in the current accessible inventory; a
+  future always-on Container App or ACR deployment would create the main cost
+  risk.
+- `discord-monitor.yml` failed `9/9` scheduled runs on missing `AZURE_*`
+  variables and `auto-merge.yml` ran periodic no-op sweeps without its App
+  credentials. The current Phase A target removes those schedules while
+  preserving manual recovery and PR-event enrollment.
 
 ### 5.2 Prioritized recommendations & expected savings range
 
 | Priority | Action | Expected monthly savings / risk avoidance | Annualized impact | Owner prerequisite / gate |
 |---|---|---:|---:|---|
-| **P0 (Phase A)** | **Audit & enforce `minReplicas: 0`, `maxReplicas: 1`, and `ghcr.io` on `pwa-token-api` / `pwa-browser`** (or keep both unprovisioned and rely on local `npm run recover-auth`) | **`$29.00 – $75.00/mo` risk avoided** (`$0.00/mo` active cost) | **`$348 – $900/yr` risk avoided** | Owner Azure CLI/Portal read check (`az containerapp show --query properties.template.scale`) |
+| **P0 (Phase A — verified repository baseline)** | **Keep `pwa-token-api` / `pwa-browser` unprovisioned and use local `npm run recover-auth` as the zero-cost primary path.** Any future hosted browser relay requires either 10-minute session persistence before scale-to-zero or explicit owner approval for a warm replica; use GHCR + `maxReplicas: 1` for deployment | **`$29.00 – $75.00/mo` risk avoided** (`$0.00/mo` active cost) | **`$348 – $900/yr` risk avoided** | Read-only Azure inventory found no STFC resources; deployment remains an external owner gate |
 | **P1 (Phase A)** | **Enable zero-cost budget & storage alerts** (Azure `$1/$5` Cost Management budget email alert on `stfc-control-panel-rg`, Cloudflare R2 `8 GB` check + `90–180d` lifecycle rule once `#164` approves retention, plus wiring `scripts/tco-monitor.ts` alert evaluation for cache/runs/storage) | **`$0.00/mo` monitoring cost**; limits R2 storage growth (`$0.23–$7.35/mo` avoided once lifecycle expires objects) & alerts on Azure spend drift within 24h | Early warning for operator response (Azure budget emails notify only — they do not enforce a hard spending cap; charges continue until remediated) | Owner portal setup (Azure Cost Management + Cloudflare R2 lifecycle) |
-| **P2 (Phase A)** | **Resolve idle/failing cron waste** — either configure the 6 `AZURE_*` OIDC variables (`docs/STFC-TOKEN-PWA.md`) or pause `discord-monitor.yml`'s schedule; remove `*/15` cron from `auto-merge.yml` while `AUTO_MERGE_APP_CLIENT_ID` is unset (and tune `redeem.yml` to `*/30` before any private-repo switch) | `$0.00/mo` public / **`$28–$34/mo` avoided if private** | `$0/yr` public / **`$337–$409/yr` avoided if private** | Explicit PR + pinning-test update for any workflow edit |
+| **P2 (Phase A — repository-owned work complete)** | Removed unattended `discord-monitor.yml` and `auto-merge.yml` schedules; retained manual dispatch and trusted PR-event enrollment. Tune `redeem.yml` to `*/30` only if repository visibility is approved to become private | `$0.00/mo` public / **`$18.36/mo` removed from the prior private-repo nominal estimate** | `$0/yr` public / **`$220.32/yr` risk removed** | Workflow edit + pinning tests in this issue; private-repo change remains owner-gated |
 | **P3 (Phase B — Deferred)** | **Defer single-plane runtime consolidation (Option 2A Cloudflare Edge or Option 2B C# `.NET LTS` Aspire)** until an explicit gate below triggers | `$0` immediate cash savings vs Phase A (pays back in privacy, cron determinism, and `#453` MCP hosting) | Architecture & ops consolidation | **Do not start** until one of the Phase B acceptance gates below is approved |
 
 ### 5.3 Explicit assumptions
@@ -206,21 +211,23 @@ If **zero changes** are made today:
    egress; Azure Container Apps Consumption `180k` vCPU-s / `360k` GiB-s free
    grant per subscription; Cloudflare Workers `100k` req/day; Cloudflare R2
    `10 GB` storage + `$0` egress).
-3. Actual Azure and Cloudflare invoices remain **unknown** until an authorized
-   owner session inspects the Azure subscription and Cloudflare account directly.
+3. The `2026-12-11` accessible Azure inventory found no STFC resources, but
+   historical/shared-subscription invoices and all Cloudflare actuals remain
+   **unknown** until owner-authorized cost reads are connected.
 4. No paid third-party APM, log aggregator, or cloud monitoring agent is
    introduced.
 
 ### 5.4 Acceptance gates
 
 - **Phase A completion gate:**
-  1. Owner verifies Azure `stfc-control-panel-rg` has zero warm-idle Container
-     Apps (`minReplicas: 0` or not provisioned), SWA is on Free SKU (`#112`),
-     and no unused ACR Basic registry exists.
-  2. Owner verifies Cloudflare `stfc-game-state` R2 bucket size (`#158`) and
-     sets an Azure Cost Management `$1 / $5` budget email alert.
-  3. Any subsequent workflow cron edit lands with updated structural pinning
-     tests (`npm test` + `npm run typecheck` green).
+  1. **Repository baseline complete:** the read-only inventory found no STFC
+     Azure resources; future deployment must not assume `minReplicas: 0` for
+     the in-memory browser relay.
+  2. **External gate:** Owner verifies Cloudflare `stfc-game-state` R2 size /
+     retention (`#158`, `#164`) and separately decides whether to configure an
+     Azure `$1 / $5` budget email or any provider lifecycle policy.
+  3. Workflow schedule edits retain structural pinning tests; no cron is
+     restored without an operational precondition and evidence.
 - **Phase B trigger gate (only start Option 2A or 2B when at least one holds):**
   1. **Privacy gate:** Owner decides to make `Jamula/stfc` **private** or
      remove `redeem-history.md` / Discord digests from a public Git branch.
@@ -248,8 +255,8 @@ STFC account details in logs or summaries**:
 | Surface | Metric | Warning threshold | Clear / cap | Status & automated / operator control |
 |---|---|---:|---:|---|
 | **`automation-state` Git tree** | `data/discord/game-state` size | **`>= 100 MB`** | `75 MB` clear target | **Active daily workflow:** `.github/workflows/storage-size-monitor.yml` (`0 6 * * *`), opening `[storage] data/discord/game-state exceeds threshold` |
-| **GitHub Actions cache** | `active_caches_size_in_bytes` | **`>= 8.5 GB`** (`85%`) | `10 GB` LRU cap | **Proposed / library threshold:** `evaluateTcoAlerts()` in `scripts/tco-monitor.ts` (not yet scheduled); manually probe via `gh api repos/Jamula/stfc/actions/cache/usage` and prune stale branch caches with `gh cache delete` |
-| **GitHub Actions run history** | Retained `workflow_runs` count | **`>= 1,000` runs** | Manual prune | **Proposed / library threshold + manual cleanup:** `evaluateTcoAlerts()` threshold; dispatch `.github/workflows/cleanup-old-runs.yml` (`older_than_days: 7`) |
+| **GitHub Actions cache** | `active_caches_size_in_bytes` | **`>= 8.5 GB`** (`85%`) | `10 GB` LRU cap | **Warning at audit:** `10.50 GB` / `38` caches on `2026-12-11`; manually inspect/prune stale branch caches only with owner approval |
+| **GitHub Actions run history** | Retained `workflow_runs` count | **`>= 1,000` runs** | Manual prune | **Warning at audit:** `2,428` runs on `2026-12-11`; `cleanup-old-runs.yml` remains manual (`older_than_days: 7`) |
 | **Azure subscription** (owner portal) | Monthly actual / forecasted spend | **`>= $1.00` actual / `>= $5.00` forecast** | Notification only (no hard cap) | **Proposed / owner-configured:** Free **Azure Cost Management Budget** email alert on `stfc-control-panel-rg` (notifies on `minReplicas: 1` or Standard SKU drift within 24h; requires operator action to stop charges) |
 | **Cloudflare R2** (owner dashboard) | `stfc-game-state` storage / Class A ops | **`>= 8 GB`** (`80%`) / **`>= 800,000` Class A ops/mo** | `10 GB` / `1M` free caps | **Proposed / owner-configured:** Free **Cloudflare R2 bucket lifecycle expiration rule** (`90–180` days) once `#164` archive policy is approved |
 
@@ -264,6 +271,6 @@ STFC account details in logs or summaries**:
   and are never silently coerced to `$0` or `0 GB`.
 - All rendered summaries pass through `redactTcoText()`, stripping JWTs,
   Bearer tokens, GitHub PATs, Azure subscription/tenant/client GUIDs, Storage
-  keys/SAS signatures, Cloudflare account IDs, email addresses, and private
-  STFC account/alliance/player/balance fields before stdout or step summary
-  output.
+  keys/SAS signatures, Cloudflare account IDs, email addresses, structured or
+  multiline private keys/`STFC_ACCOUNTS` JSON, and private STFC
+  account/alliance/player/balance fields before stdout or step summary output.

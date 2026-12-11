@@ -11,6 +11,8 @@ import {
   formatLocalAcceptanceReport,
   parsePullRequestNumbers,
   inspectLocalV15Acceptance,
+  parsePullRequestReviewGateGraphql,
+  collectPaginatedReviewGateConnection,
 } from "../../scripts/crew-review-gate.ts";
 
 function approvedPullRequest(number = 90) {
@@ -29,6 +31,98 @@ function approvedPullRequest(number = 90) {
 }
 
 describe("crew review gate", () => {
+  it("collects every GraphQL review connection page before evaluating", () => {
+    const pullRequest = {
+      number: 90,
+      title: "v1.5 roster sync",
+      state: "MERGED",
+      isDraft: false,
+      mergedAt: "2026-12-06T12:00:00Z",
+    };
+    const firstNodes = Array.from({ length: 100 }, (_, index) => ({
+      body: `comment-${index}`,
+    }));
+    const lastNodes = Array.from({ length: 5 }, (_, index) => ({
+      body: `comment-${index + 100}`,
+    }));
+    const cursors: Array<string | undefined> = [];
+    const result = collectPaginatedReviewGateConnection((cursor) => {
+      cursors.push(cursor);
+      return cursor === undefined
+        ? {
+            pullRequest,
+            pageInfo: { hasNextPage: true, endCursor: "page-2" },
+            nodes: firstNodes,
+          }
+        : {
+            pullRequest,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: lastNodes,
+          };
+    });
+    assert.deepEqual(cursors, [undefined, "page-2"]);
+    assert.equal(result.nodes.length, 105);
+
+    assert.throws(
+      () => collectPaginatedReviewGateConnection(() => ({
+        pullRequest,
+        pageInfo: { hasNextPage: true, endCursor: null },
+        nodes: [],
+      })),
+      /review data is truncated for PR #90/,
+    );
+
+    let fetchCount = 0;
+    assert.throws(
+      () => collectPaginatedReviewGateConnection(() => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return {
+            pullRequest,
+            pageInfo: { hasNextPage: true, endCursor: "page-2" },
+            nodes: firstNodes,
+          };
+        }
+        throw new Error("second page unavailable");
+      }),
+      /review data is truncated for PR #90/,
+    );
+  });
+
+  it("preserves GraphQL edit timestamps and rejects truncated review data", () => {
+    const base = {
+      data: {
+        repository: {
+          pullRequest: {
+            number: 90,
+            title: "v1.5 roster sync",
+            state: "MERGED",
+            isDraft: false,
+            mergedAt: "2026-12-06T12:00:00Z",
+            comments: {
+              pageInfo: { hasNextPage: false },
+              nodes: [{
+                author: { login: "picard" },
+                body: "**APPROVE**",
+                createdAt: "2026-12-06T11:00:00Z",
+                updatedAt: "2026-12-06T11:30:00Z",
+              }],
+            },
+            reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
+          },
+        },
+      },
+    };
+    const parsed = parsePullRequestReviewGateGraphql(JSON.stringify(base), 90);
+    assert.equal(parsed.comments?.[0]?.updatedAt, "2026-12-06T11:30:00Z");
+
+    base.data.repository.pullRequest.reviews.pageInfo.hasNextPage = true;
+    assert.throws(
+      () => parsePullRequestReviewGateGraphql(JSON.stringify(base), 90),
+      /review data is truncated/,
+    );
+  });
+
   it("passes only a merged PR with all required approval headers", () => {
     const verdict = evaluatePullRequestReviewGate(approvedPullRequest());
     assert.equal(verdict.ready, true);

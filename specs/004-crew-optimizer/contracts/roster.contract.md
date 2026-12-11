@@ -54,9 +54,11 @@ This invariant is asserted by `tests/skills/roster.test.ts`.
 
 ## Roster-sync reconciliation
 
-The gated `roster-sync.yml` flow is a merge-and-diff operation, not a
-whole-roster overwrite. OCR output may identify a subset of officers or
-fields. A sync must:
+The default gated `roster-sync.yml` flow is a merge-and-diff operation, not a
+whole-roster overwrite. The separately selectable `overwrite` mode is
+destructive and is allowed only with complete-snapshot approval; it must fail
+closed rather than operate on a freshness-filtered subset. OCR output may
+identify a subset of officers or fields. A diff sync must:
 
 - preserve existing values for fields not detected or below the confidence
   threshold;
@@ -64,7 +66,8 @@ fields. A sync must:
 - merge detected owned/unowned state, level, rank, and promotions through
   `upsertRosterOfficer` semantics;
 - run `diffRosters` against the current file and the merged candidate;
-- emit no PR when the diff is empty;
+- emit no PR when the diff is empty, except an accepted R2 batch may advance
+  `last_updated` and publish a timestamp-only PR to record freshness;
 - write low-confidence field annotations in the PR body and preserve human
   review.
 

@@ -32,7 +32,7 @@ jobs:
 
       - name: Audit public branch, tag, and pull refs
         run: |
-          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-agent-history
+          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-release-refs --ref-summary-only
 
   hygiene-scan:
     name: Scan for secret leakage

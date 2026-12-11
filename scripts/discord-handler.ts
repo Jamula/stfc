@@ -9,8 +9,9 @@ import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
 import {
-  GameStateIndexEntrySchema,
+  GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
+  PersistedGameStateIndexEntrySchema,
 } from "../src/discord/schemas.ts";
 import {
   isAutomationStateCommitPublished,
@@ -744,7 +745,7 @@ async function readDailyIndex(
   if (
     existingFiles.some(
       (file: unknown) =>
-        !GameStateIndexEntrySchema.safeParse(file).success,
+        !PersistedGameStateIndexEntrySchema.safeParse(file).success,
     )
   ) {
     throw new Error("daily index is malformed: invalid file entry");
@@ -901,7 +902,7 @@ async function readDailyManifest(
   }
   if (
     files.some((file) => {
-      const result = GameStateManifestEntrySchema.safeParse(file);
+      const result = GameStatePersistedManifestEntrySchema.safeParse(file);
       return !result.success;
     })
   ) {
@@ -2129,6 +2130,7 @@ async function handleGameStateCommand({
   let commitPushed = false;
   let publicationUncertain = false;
   try {
+    // codeql[js/http-to-file-access] - The path and every persisted field are validated and sanitized before this intended metadata write.
     await writeFileImpl(lineagePath, `${JSON.stringify(lineage, null, 2)}\n`, "utf8");
     await writeDailyJsonAtomic(indexPath, indexDoc, writeFileImpl, renameImpl);
     manifestDoc.files.push({

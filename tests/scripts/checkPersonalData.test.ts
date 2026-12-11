@@ -7,7 +7,7 @@ import test from "node:test";
 
 import {
   classifyEmailMatches,
-  scanReachablePayloadSummary,
+  countCredentialMatches,
   isAgentHistoryPath,
   isNoreplyIdentity,
   getReachableAgentHistoryRefs,
@@ -41,6 +41,21 @@ test("recognizes GitHub noreply identities and reserved email examples", () => {
   assert.equal(summary.reservedMatches, 2);
   assert.equal(summary.nonReservedMatches, 1);
   assert.equal(summary.distinctCandidates, 3);
+});
+
+test("counts credential-shaped values in commit and tag payloads", () => {
+  const summary = countCredentialMatches([
+    `eyJ${"A".repeat(10)}.${"B".repeat(10)}.${"C".repeat(10)}`,
+    `github_pat_${"D".repeat(20)}`,
+    `AKIA${"E".repeat(16)}`,
+    "-----BEGIN PRIVATE KEY-----",
+  ].join("\n"));
+  assert.deepEqual(summary, {
+    jwtMatches: 1,
+    githubTokenMatches: 1,
+    awsKeyMatches: 1,
+    privateKeyMarkers: 1,
+  });
 });
 
 test("artifact hygiene detects fine-grained GitHub token shaped values", () => {
@@ -85,14 +100,13 @@ test("artifact hygiene rejects a staged agent-history path", () => {
       cwd: tempRoot,
       env,
     });
-    for (const historyPath of [
-      ".squad/agents/example/history.md",
-      "agents/example/history.md",
-    ]) {
-      mkdirSync(path.dirname(path.join(tempRoot, historyPath)), { recursive: true });
-      writeFileSync(path.join(tempRoot, historyPath), "private session history\n", "utf8");
-      execFileSync("git", ["add", "-f", historyPath], { cwd: tempRoot, env });
-    }
+    const historyDir = path.join(tempRoot, ".squad", "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "private session history\n", "utf8");
+    execFileSync("git", ["add", "-f", ".squad/agents/example/history.md"], {
+      cwd: tempRoot,
+      env,
+    });
     const run = spawnSync(
       process.execPath,
       [path.join(repoRoot, "scripts", "check-artifact-hygiene.ts"), "--staged"],
@@ -100,7 +114,38 @@ test("artifact hygiene rejects a staged agent-history path", () => {
     );
     assert.ifError(run.error);
     assert.equal(run.status, 1);
-    assert.equal((run.stderr.match(/PERSONAL_AGENT_HISTORY/g) ?? []).length, 2);
+    assert.match(run.stderr, /PERSONAL_AGENT_HISTORY/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("artifact hygiene rejects a staged legacy agent-history path", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-legacy-personal-data-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    const historyDir = path.join(tempRoot, "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "private session history\n", "utf8");
+    execFileSync("git", ["add", "-f", "agents/example/history.md"], {
+      cwd: tempRoot,
+      env,
+    });
+    const run = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-artifact-hygiene.ts"), "--staged"],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, /PERSONAL_AGENT_HISTORY/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -112,6 +157,11 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
   const env = isolatedGitEnv();
   try {
     execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
     for (const manifest of [
       "package.json",
       "package-lock.json",
@@ -121,7 +171,7 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
       mkdirSync(path.dirname(path.join(tempRoot, manifest)), { recursive: true });
       writeFileSync(
         path.join(tempRoot, manifest),
-        `{"token":"${`ghp_${"A".repeat(20)}`}"}\n`,
+        JSON.stringify({ token: `github_pat_${"A".repeat(20)}` }),
         "utf8",
       );
     }
@@ -142,7 +192,7 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
   }
 });
 
-test("public-ref audit fails closed when a non-default branch carries agent history", () => {
+test("public-ref audit fails closed when a reachable branch carries agent history", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-public-ref-audit-"));
   const env = isolatedGitEnv();
@@ -161,17 +211,6 @@ test("public-ref audit fails closed when a non-default branch carries agent hist
       cwd: tempRoot,
       env,
     });
-    execFileSync(
-      "git",
-      ["update-ref", "refs/privacy-audit/origin/heads/affected", "HEAD"],
-      { cwd: tempRoot, env },
-    );
-    rmSync(path.join(historyDir, "history.md"), { force: true });
-    execFileSync("git", ["add", "-u"], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "remove private state"], {
-      cwd: tempRoot,
-      env,
-    });
 
     const run = spawnSync(
       process.execPath,
@@ -181,7 +220,6 @@ test("public-ref audit fails closed when a non-default branch carries agent hist
     assert.ifError(run.error);
     assert.equal(run.status, 1);
     assert.match(run.stderr, /Personal-data guard failed/);
-    assert.doesNotMatch(run.stderr, /refs\/privacy-audit|affected/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -221,7 +259,268 @@ test("public-ref audit fails closed when a reachable tag carries agent history",
   }
 });
 
-test("public-ref audit fails safely on an unresolvable ref", () => {
+test("strict public-ref audit fails for a non-main branch without printing its ref name", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-public-branch-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet", "--initial-branch=fixture"], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], { cwd: tempRoot, env });
+    const clean = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", clean], {
+      cwd: tempRoot,
+      env,
+    });
+
+    const historyDir = path.join(tempRoot, "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "private session history\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "branch private state"], {
+      cwd: tempRoot,
+      env,
+    });
+    const privateRef = "refs/remotes/origin/private-owner@example.test";
+    execFileSync("git", ["update-ref", privateRef, "HEAD"], { cwd: tempRoot, env });
+    execFileSync("git", ["checkout", "--quiet", "--detach", clean], {
+      cwd: tempRoot,
+      env,
+    });
+
+    const strict = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-agent-history"],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(strict.error);
+    assert.equal(strict.status, 1);
+    assert.match(strict.stderr, /Personal-data guard failed/);
+    assert.doesNotMatch(strict.stderr, /private-owner@example\.test/);
+
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref refresh preserves developer-local refs", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-ref-refresh-"));
+  const remoteRoot = path.join(tempRoot, "remote.git");
+  const localRoot = path.join(tempRoot, "local");
+  const env = isolatedGitEnv();
+  try {
+    mkdirSync(localRoot, { recursive: true });
+    execFileSync("git", ["init", "--quiet", "--bare", remoteRoot], { cwd: tempRoot, env });
+    execFileSync("git", ["init", "--quiet"], { cwd: localRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: localRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: localRoot,
+      env,
+    });
+    writeFileSync(path.join(localRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: localRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync("git", ["remote", "add", "origin", remoteRoot], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync(
+      "git",
+      ["config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"],
+      { cwd: localRoot, env },
+    );
+    execFileSync(
+      "git",
+      ["config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"],
+      { cwd: localRoot, env },
+    );
+    execFileSync("git", ["config", "fetch.pruneTags", "true"], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync("git", ["config", "remote.origin.pruneTags", "true"], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync("git", ["push", "--quiet", "origin", "HEAD:refs/heads/main"], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync("git", ["tag", "developer-local"], { cwd: localRoot, env });
+    execFileSync("git", ["branch", "developer-local"], { cwd: localRoot, env });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/remotes/origin/automation-state", "HEAD"],
+      { cwd: localRoot, env },
+    );
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--refresh-public-refs",
+        "--fail-on-agent-history",
+        "--ref-summary-only",
+      ],
+      { cwd: localRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.doesNotThrow(() =>
+      execFileSync(
+        "git",
+        ["rev-parse", "--verify", "refs/tags/developer-local"],
+        { cwd: localRoot, env },
+      ));
+    assert.doesNotThrow(() =>
+      execFileSync(
+        "git",
+        ["rev-parse", "--verify", "refs/heads/developer-local"],
+        { cwd: localRoot, env },
+      ));
+
+    const full = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--refresh-public-refs",
+      ],
+      { cwd: localRoot, encoding: "utf8", env },
+    );
+    assert.ifError(full.error);
+    assert.equal(full.status, 0, full.stderr);
+    assert.match(full.stdout, /Automation-state branch: absent/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit rejects reuse of a stale audit namespace without refresh", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-stale-audit-namespace-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/stfc-privacy-audit/origin/heads/main", "HEAD"],
+      { cwd: tempRoot, env },
+    );
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--fail-on-agent-history",
+        "--ref-summary-only",
+      ],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /--refresh-public-refs/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit includes retained pull refs in findings", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-pull-ref-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: tempRoot,
+      env,
+    });
+    const clean = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", clean], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync("git", ["checkout", "--quiet", "--detach", clean], {
+      cwd: tempRoot,
+      env,
+    });
+    const historyDir = path.join(tempRoot, "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "retained pull history\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "private pull ref"], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/remotes/origin/pull/1/head", "HEAD"],
+      { cwd: tempRoot, env },
+    );
+    execFileSync("git", ["checkout", "--quiet", "--detach", clean], {
+      cwd: tempRoot,
+      env,
+    });
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--ref-summary-only",
+      ],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Refs with tracked agent-history paths: 1/);
+    assert.match(
+      run.stdout,
+      /Inventory-only pull refs with tracked agent-history paths: 1/,
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit rejects an unresolvable ref as incomplete", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-broken-ref-audit-"));
   const env = isolatedGitEnv();
@@ -248,8 +547,8 @@ test("public-ref audit fails safely on an unresolvable ref", () => {
       { cwd: tempRoot, encoding: "utf8", env },
     );
     assert.ifError(run.error);
-    assert.equal(run.status, 1);
-    assert.match(run.stderr, /no audit values were printed/);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /could not be inspected/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -295,7 +594,153 @@ test("reachable history reports agent history that was later deleted", () => {
   }
 });
 
-test("standalone audit rejects shallow history", () => {
+test("reachable history includes files introduced only by a merge", () => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-merge-history-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "base.txt"), "base\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "base"], { cwd: tempRoot, env });
+    const base = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    const baseTree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    const left = execFileSync(
+      "git",
+      ["commit-tree", baseTree, "-p", base],
+      { cwd: tempRoot, encoding: "utf8", env, input: "left\n" },
+    ).trim();
+    const right = execFileSync(
+      "git",
+      ["commit-tree", baseTree, "-p", base],
+      { cwd: tempRoot, encoding: "utf8", env, input: "right\n" },
+    ).trim();
+
+    const historyDir = path.join(tempRoot, ".squad", "agents", "merge");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "merge-only private state\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    const mergeTree = execFileSync("git", ["write-tree"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    const merge = execFileSync(
+      "git",
+      ["commit-tree", mergeTree, "-p", left, "-p", right],
+      { cwd: tempRoot, encoding: "utf8", env, input: "merge-only history\n" },
+    ).trim();
+    rmSync(path.join(tempRoot, ".squad"), { recursive: true, force: true });
+    execFileSync("git", ["read-tree", mergeTree], { cwd: tempRoot, env });
+    execFileSync("git", ["add", "-u"], { cwd: tempRoot, env });
+    const removedTree = execFileSync("git", ["write-tree"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    const tip = execFileSync(
+      "git",
+      ["commit-tree", removedTree, "-p", merge],
+      { cwd: tempRoot, encoding: "utf8", env, input: "remove history\n" },
+    ).trim();
+    execFileSync("git", ["update-ref", "HEAD", tip], { cwd: tempRoot, env });
+
+    assert.ok(getReachableAgentHistoryRefs(tempRoot).includes("HEAD"));
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("standalone audit rejects annotated tags that do not peel to commits", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-blob-tag-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], { cwd: tempRoot, env });
+    const blob = execFileSync("git", ["hash-object", "clean.txt"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    execFileSync(
+      "git",
+      ["tag", "-a", "blob-target", "-m", "blob target", blob],
+      { cwd: tempRoot, env },
+    );
+
+    const run = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-personal-data.ts")],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /tag does not peel to a commit/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("standalone audit scans nested annotated-tag payloads once", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-nested-tag-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], { cwd: tempRoot, env });
+    const jwt = `eyJ${"A".repeat(10)}.${"B".repeat(10)}.${"C".repeat(10)}`;
+    execFileSync("git", ["tag", "-a", "inner", "-m", jwt], { cwd: tempRoot, env });
+    const innerObject = execFileSync("git", ["rev-parse", "inner"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    execFileSync("git", ["tag", "-a", "outer", "-m", "outer", innerObject], {
+      cwd: tempRoot,
+      env,
+    });
+
+    const run = spawnSync(
+      process.execPath,
+      [path.join(repoRoot, "scripts", "check-personal-data.ts")],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Tag-message email matches: \d+; JWT-shaped matches: 1;/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("enforcement audit rejects shallow history instead of returning after tip checks", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-shallow-audit-"));
   const env = isolatedGitEnv();
@@ -318,301 +763,15 @@ test("standalone audit rejects shallow history", () => {
 
     const run = spawnSync(
       process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts")],
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--fail-on-agent-history",
+      ],
       { cwd: tempRoot, encoding: "utf8", env },
     );
     assert.ifError(run.error);
     assert.equal(run.status, 2);
     assert.match(run.stderr, /checkout history is shallow/);
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test("standalone audit rejects tags that cannot peel to a commit", () => {
-  const repoRoot = path.resolve(import.meta.dirname, "../..");
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-noncommit-tag-audit-"));
-  const env = isolatedGitEnv();
-  try {
-    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: tempRoot,
-      env,
-    });
-    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "base"], { cwd: tempRoot, env });
-    const blob = execFileSync("git", ["hash-object", "-w", "clean.txt"], {
-      cwd: tempRoot,
-      encoding: "utf8",
-      env,
-    }).trim();
-    execFileSync("git", ["tag", "-a", "blob-tag", blob, "-m", "blob tag"], {
-      cwd: tempRoot,
-      env,
-    });
-
-    const run = spawnSync(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts")],
-      { cwd: tempRoot, encoding: "utf8", env },
-    );
-    assert.ifError(run.error);
-    assert.equal(run.status, 2);
-    assert.match(run.stderr, /cannot be peeled to a commit/);
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test("reachable history includes agent history introduced only by a merge resolution", () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-merge-only-history-"));
-  const env = isolatedGitEnv();
-  try {
-    execFileSync("git", ["init", "--quiet", "--initial-branch", "main"], {
-      cwd: tempRoot,
-      env,
-    });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: tempRoot,
-      env,
-    });
-    writeFileSync(path.join(tempRoot, "base.txt"), "base\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "base"], { cwd: tempRoot, env });
-    execFileSync("git", ["checkout", "--quiet", "-b", "feature"], { cwd: tempRoot, env });
-    writeFileSync(path.join(tempRoot, "feature.txt"), "feature\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "feature"], { cwd: tempRoot, env });
-    execFileSync("git", ["checkout", "--quiet", "main"], { cwd: tempRoot, env });
-    writeFileSync(path.join(tempRoot, "main.txt"), "main\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "main"], { cwd: tempRoot, env });
-    execFileSync("git", ["merge", "--no-ff", "--no-commit", "feature"], {
-      cwd: tempRoot,
-      env,
-    });
-    const historyDir = path.join(tempRoot, "agents", "merge-only");
-    mkdirSync(historyDir, { recursive: true });
-    writeFileSync(path.join(historyDir, "history.md"), "merge-only private state\n", "utf8");
-    execFileSync("git", ["add", "-f", "agents/merge-only/history.md"], {
-      cwd: tempRoot,
-      env,
-    });
-    execFileSync("git", ["commit", "--quiet", "-m", "merge with private state"], {
-      cwd: tempRoot,
-      env,
-    });
-    rmSync(path.join(historyDir, "history.md"), { force: true });
-    execFileSync("git", ["add", "-u"], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "remove private state"], {
-      cwd: tempRoot,
-      env,
-    });
-
-    assert.ok(getReachableAgentHistoryRefs(tempRoot).includes("HEAD"));
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test("payload audit counts credential shapes in reachable commit messages", () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-payload-audit-"));
-  const env = isolatedGitEnv();
-  try {
-    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: tempRoot,
-      env,
-    });
-    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    const jwt = `eyJ${"a".repeat(10)}.${"b".repeat(10)}.${"c".repeat(10)}`;
-    execFileSync(
-      "git",
-      [
-        "commit",
-        "--quiet",
-        "-m",
-        `candidate@example.test ${jwt} AKIA${"A".repeat(16)} -----BEGIN PRIVATE KEY-----`,
-      ],
-      { cwd: tempRoot, env },
-    );
-
-    const summary = scanReachablePayloadSummary(tempRoot);
-    assert.equal(summary.commitPayloadEmailMatches, 1);
-    assert.equal(summary.commitPayloadJwtMatches, 1);
-    assert.equal(summary.commitPayloadAwsKeyMatches, 1);
-    assert.equal(summary.commitPayloadPrivateKeyMarkers, 1);
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test("payload audit scans nested annotated-tag payloads", () => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-nested-tag-audit-"));
-  const env = isolatedGitEnv();
-  try {
-    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: tempRoot,
-      env,
-    });
-    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "base"], { cwd: tempRoot, env });
-    execFileSync(
-      "git",
-      ["tag", "-a", "inner", "-m", `github_pat_${"A".repeat(20)}`, "HEAD"],
-      { cwd: tempRoot, env },
-    );
-    execFileSync("git", ["tag", "-a", "outer", "-m", "outer", "inner"], {
-      cwd: tempRoot,
-      env,
-    });
-    execFileSync("git", ["tag", "-d", "inner"], { cwd: tempRoot, env });
-
-    const summary = scanReachablePayloadSummary(tempRoot);
-    assert.equal(summary.tagPayloadGitHubTokenMatches, 1);
-  } finally {
-    rmSync(tempRoot, { recursive: true, force: true });
-  }
-});
-
-test("refreshes exact remote heads, tags, pulls, and notes without replacing local tags", () => {
-  const repoRoot = path.resolve(import.meta.dirname, "../..");
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-refresh-refs-"));
-  const remoteRoot = path.join(tempRoot, "remote.git");
-  const sourceRoot = path.join(tempRoot, "source");
-  const auditRoot = path.join(tempRoot, "audit");
-  const env = isolatedGitEnv();
-  try {
-    mkdirSync(sourceRoot);
-    mkdirSync(auditRoot);
-    execFileSync("git", ["init", "--bare", "--quiet", remoteRoot], { env });
-    execFileSync("git", ["init", "--quiet"], { cwd: sourceRoot, env });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: sourceRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: sourceRoot,
-      env,
-    });
-    writeFileSync(path.join(sourceRoot, "clean.txt"), "clean\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: sourceRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "base"], { cwd: sourceRoot, env });
-    execFileSync("git", ["branch", "-M", "main"], { cwd: sourceRoot, env });
-    execFileSync("git", ["tag", "remote-tag"], { cwd: sourceRoot, env });
-    execFileSync("git", ["remote", "add", "origin", remoteRoot], { cwd: sourceRoot, env });
-    execFileSync("git", ["push", "--quiet", "origin", "main", "refs/tags/remote-tag"], {
-      cwd: sourceRoot,
-      env,
-    });
-    execFileSync(
-      "git",
-      ["notes", "--ref=commits", "add", "-m", "reviewed note", "HEAD"],
-      { cwd: sourceRoot, env },
-    );
-    execFileSync("git", ["push", "--quiet", "origin", "refs/notes/commits"], {
-      cwd: sourceRoot,
-      env,
-    });
-    execFileSync("git", ["branch", "pull-fixture"], { cwd: sourceRoot, env });
-    execFileSync("git", ["checkout", "--quiet", "pull-fixture"], { cwd: sourceRoot, env });
-    const pullHistoryDir = path.join(sourceRoot, "agents", "pull");
-    mkdirSync(pullHistoryDir, { recursive: true });
-    writeFileSync(path.join(pullHistoryDir, "history.md"), "pull ref state\n", "utf8");
-    execFileSync("git", ["add", "-f", "agents/pull/history.md"], {
-      cwd: sourceRoot,
-      env,
-    });
-    execFileSync("git", ["commit", "--quiet", "-m", "pull fixture"], {
-      cwd: sourceRoot,
-      env,
-    });
-    execFileSync("git", ["push", "--quiet", "origin", "HEAD:refs/pull/7/head"], {
-      cwd: sourceRoot,
-      env,
-    });
-
-    execFileSync("git", ["init", "--quiet"], { cwd: auditRoot, env });
-    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: auditRoot, env });
-    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
-      cwd: auditRoot,
-      env,
-    });
-    writeFileSync(path.join(auditRoot, "local.txt"), "local\n", "utf8");
-    execFileSync("git", ["add", "."], { cwd: auditRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "local"], { cwd: auditRoot, env });
-    execFileSync("git", ["tag", "developer-local-tag"], { cwd: auditRoot, env });
-    execFileSync("git", ["remote", "add", "origin", remoteRoot], { cwd: auditRoot, env });
-
-    const run = spawnSync(
-      process.execPath,
-      [
-        path.join(repoRoot, "scripts", "check-personal-data.ts"),
-        "--refresh-public-refs",
-        "--fail-on-agent-history",
-      ],
-      { cwd: auditRoot, encoding: "utf8", env },
-    );
-    assert.ifError(run.error);
-    assert.equal(run.status, 0, run.stderr);
-    execFileSync("git", ["show-ref", "--verify", "--quiet", "refs/tags/developer-local-tag"], {
-      cwd: auditRoot,
-      env,
-    });
-    execFileSync(
-      "git",
-      ["show-ref", "--verify", "--quiet", "refs/privacy-audit/origin/tags/remote-tag"],
-      { cwd: auditRoot, env },
-    );
-
-    const report = spawnSync(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--refresh-public-refs"],
-      { cwd: auditRoot, encoding: "utf8", env },
-    );
-    assert.ifError(report.error);
-    assert.equal(report.status, 0, report.stderr);
-    assert.match(report.stdout, /Remote branch heads: 1/);
-    assert.match(report.stdout, /Tags: 1/);
-    assert.match(report.stdout, /Pull refs: 1/);
-    assert.match(report.stdout, /Notes refs: 1/);
-
-    execFileSync("git", ["checkout", "--quiet", "-B", "affected", "main"], {
-      cwd: sourceRoot,
-      env,
-    });
-    mkdirSync(path.join(sourceRoot, ".squad", "agents", "affected"), { recursive: true });
-    writeFileSync(
-      path.join(sourceRoot, ".squad", "agents", "affected", "history.md"),
-      "affected branch state\n",
-      "utf8",
-    );
-    execFileSync("git", ["add", "-f", "."], { cwd: sourceRoot, env });
-    execFileSync("git", ["commit", "--quiet", "-m", "affected branch"], {
-      cwd: sourceRoot,
-      env,
-    });
-    execFileSync("git", ["push", "--quiet", "origin", "affected"], {
-      cwd: sourceRoot,
-      env,
-    });
-    const blocked = spawnSync(
-      process.execPath,
-      [
-        path.join(repoRoot, "scripts", "check-personal-data.ts"),
-        "--refresh-public-refs",
-        "--fail-on-agent-history",
-      ],
-      { cwd: auditRoot, encoding: "utf8", env },
-    );
-    assert.ifError(blocked.error);
-    assert.equal(blocked.status, 1);
-    assert.doesNotMatch(blocked.stderr, /affected/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }

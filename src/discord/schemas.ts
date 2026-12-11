@@ -51,7 +51,7 @@ export const DiscordCdnUrlSchema = z.string().superRefine((value, ctx) => {
   }
 });
 
-export const GameStateLineageSchema = z
+const DiscordGameStateLineageSchema = z
   .object({
     discord_message_id: z.union([SnowflakeSchema, z.null()]),
     channel_id: z.union([SnowflakeSchema, z.null()]),
@@ -70,6 +70,24 @@ export const GameStateLineageSchema = z
     filename_stored: z.string().min(1),
   })
   .passthrough();
+export const HistoricalGameStateLineageSchema = z
+  .object({
+    filename_original: z.string().min(1),
+    filename_stored: z.string().min(1),
+    sha256: Sha256Schema,
+    size_bytes: z.number().int().min(0),
+    content_type: z.string().min(1),
+    r2_bucket: z.string().min(1),
+    r2_key: z.string().min(1),
+    access: z.string().min(1),
+    retention: z.string().min(1),
+    migration_source: z.literal("historical-automation-state-git"),
+  })
+  .passthrough();
+export const GameStateLineageSchema = z.union([
+  DiscordGameStateLineageSchema,
+  HistoricalGameStateLineageSchema,
+]);
 export type GameStateLineage = z.infer<typeof GameStateLineageSchema>;
 
 export const GameStateIndexEntrySchema = z
@@ -83,19 +101,30 @@ export const GameStateIndexEntrySchema = z
   .passthrough();
 export type GameStateIndexEntry = z.infer<typeof GameStateIndexEntrySchema>;
 
+export const PersistedGameStateIndexEntrySchema = z.union([
+  GameStateIndexEntrySchema,
+  z
+    .object({
+      filename: z.string().min(1),
+      size_bytes: z.number().int().min(0),
+      migration_source: z.literal("historical-automation-state-git"),
+    })
+    .passthrough(),
+]);
+
 export const GameStateIndexSchema = z
   .object({
-    files: z.array(GameStateIndexEntrySchema),
+    files: z.array(PersistedGameStateIndexEntrySchema),
   })
   .passthrough();
 export type GameStateIndex = z.infer<typeof GameStateIndexSchema>;
 
-export const GameStateManifestEntrySchema = z
+const PersistedGameStateManifestEntryBaseSchema = z
   .object({
     filename: z.string().min(1),
     r2_bucket: z.string().min(1),
     r2_key: z.string().min(1),
-    sha256: Sha256Schema,
+    sha256: Sha256Schema.optional(),
     size_bytes: z.number().int().min(0).optional(),
     content_type: z.string().min(1).optional(),
     captured_at: IsoUtcSchema.optional(),
@@ -105,15 +134,33 @@ export const GameStateManifestEntrySchema = z
     retention: z.string().min(1).optional(),
   })
   .passthrough();
+export const GameStatePersistedManifestEntrySchema =
+  PersistedGameStateManifestEntryBaseSchema;
+export const GameStateManifestEntrySchema =
+  PersistedGameStateManifestEntryBaseSchema.extend({ sha256: Sha256Schema });
 export type GameStateManifestEntry = z.infer<typeof GameStateManifestEntrySchema>;
 
 export const GameStateManifestSchema = z
   .object({
     version: z.literal(1).optional(),
     bucket: z.string().min(1).optional(),
-    files: z.array(GameStateManifestEntrySchema),
+    files: z.array(GameStatePersistedManifestEntrySchema),
   })
-  .passthrough();
+  .passthrough()
+  .superRefine((manifest, ctx) => {
+    const fileBuckets = new Set(manifest.files.map((file) => file.r2_bucket));
+    const hasMixedFileBuckets = fileBuckets.size > 1;
+    const hasTopLevelMismatch =
+      manifest.bucket !== undefined &&
+      manifest.files.some((file) => file.r2_bucket !== manifest.bucket);
+    if (hasMixedFileBuckets || hasTopLevelMismatch) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: manifest.bucket === undefined ? ["files"] : ["bucket"],
+        message: "manifest bucket and file r2_bucket values must be consistent",
+      });
+    }
+  });
 export type GameStateManifest = z.infer<typeof GameStateManifestSchema>;
 
 // ── Entity 7: discord-allowlist.json ────────────────────────────────────────

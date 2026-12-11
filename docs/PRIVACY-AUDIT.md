@@ -16,9 +16,11 @@ It contains no personal names, personal email addresses, tokens, or raw secret v
 - Remove or prevent legacy `agents/*/history.md` files used by historical branch layouts.
 - Keep the history gate in both pre-commit and PR artifact-hygiene checks.
 - Keep this audit repeatable through `npm run audit:privacy`.
-- Keep public branch/tag/HEAD agent-history scanning fail-closed for every tip.
+- Keep PR proposed-tree and every public branch/tag/HEAD agent-history scan
+  fail-closed; do not exempt historical or newly created refs.
 - Keep changed-file and staged agent-history scanning fail-closed; stale branches and obsolete historical tags are removed rather than replaced by broad exceptions.
-- Keep `package.json` and both `.squad/agents/*/history.md` and legacy `agents/*/history.md` layouts inside the artifact scanner.
+- Keep `package.json`, lockfiles, PWA subprojects, and both modern and legacy
+  agent-history layouts inside the artifact scanner.
 - Keep all operational tokens and account data outside public source and state branches.
 - Retain the `automation-state` branch for reviewed redemption history only.
 
@@ -39,57 +41,54 @@ These findings are evidence of a release gate, not authorization to rewrite, del
 
 ## Fresh local snapshot
 
-A 2026-12-10 read-only snapshot refreshed heads, tags, pull refs, and notes into a
-dedicated local audit namespace without replacing local tags. It found:
+The repeatable audit now fetches into a dedicated `refs/stfc-privacy-audit/origin/*`
+namespace, so it cannot prune or overwrite developer-local branches and tags.
+It reconciles branch, tag, pull, and notes refs separately, includes the checked
+out PR tree, and fails incomplete when history is shallow or a tag cannot be
+peeled to a commit. Run `npm run audit:privacy` for the current counts and
+candidate classifications; the command reports counts only and no matched
+values.
 
-- 29 remote branch heads, 1 tag, 329 pull refs, and 1 notes ref.
-- 3,051 reachable commits, 19,866 reachable objects, and 6,726 blob versions.
-- 75 refs carrying an agent-history path at tip: the public `squad-state` branch
-  plus 74 GitHub-managed pull refs. The current `v0.1.0` tag does not carry one.
-- 359 refs whose reachable history contains a guarded agent-history path.
-- 3 distinct non-noreply author identities and 3 distinct non-noreply
-  committer identities. The owner-approved address remains approved only for the
-  scope already recorded in #401; the other identities require private
-  classification.
-- 814 blob email-pattern matches, including 430 matches from 27 distinct
-  non-reserved candidate values. Candidate status is not proof of exposure, and
-  surrounding names or identifying context are still outside the pattern result.
-- Credential-shaped findings are reported only as counts. Reachable commit and
-  annotated-tag payloads now receive the same JWT, GitHub-token, AWS-key, and
-  private-key heuristic coverage as blobs.
-- The `automation-state` branch is present with 62 history rows and stable
-  pseudonym metadata; owner decisions already permit reviewed retention.
+The live 2026-12-10 audit inventory found 40 branch heads, 351 pull refs, one
+tag, one notes ref, 3,076 reachable commits, 20,054 reachable objects, and 6,800
+blob versions. `main`, `HEAD`, and the tag contain no agent-history path at
+tip. The existing public `squad-state` branch still contains seven legacy
+`agents/*/history.md` files at tip, and agent-history paths remain reachable
+in historical content. The strict guard therefore fails intentionally until
+the owner authorizes a deletion, scoped rewrite, or other explicit external
+disposition for that branch.
 
-The previous `copilot/refresh-template-repo`,
-`copilot/update-redeem-gifts-workflow`, and `v1.0.0` refs are no longer in the
-current public inventory. That inventory change does not clear GitHub-managed
-pull refs, cached views, forks, or historical objects reachable from other refs.
+The current heuristic report also found three distinct non-noreply author
+identities, three distinct non-noreply committer identities, and 27 distinct
+non-reserved email-pattern candidates. These are candidate counts, not
+confirmed personal data, and they supersede the earlier fixed candidate count
+as new reachable history entered the inventory. Blob heuristics found four
+JWT-shaped matches, three GitHub-token-shaped matches, three AWS-key-shaped
+matches, and 16 private-key markers; all require contextual review before
+any secret claim or clearance. No matched values are printed.
 
 ## Owner actions remaining
 
-1. Privately classify the remaining current author/committer identities and
-   non-reserved content candidates. Do not paste values into issue comments,
-   logs, or review evidence.
-2. Decide the exact disposition of `refs/heads/squad-state`: delete it if
-   expendable, or explicitly authorize a scoped history rewrite if it must
-   remain. The current branch tip contains seven guarded agent-history paths.
-3. Decide which of the 74 affected GitHub-managed pull refs may require PR
-   closure, support-assisted dereferencing/deletion, or cached-view cleanup.
-   Those refs cannot be safely rewritten through a repository-local fetch/push.
-4. Refresh the complete object graph and rerun this audit after every
-   authorized external change; keep the issue open until verification passes.
+1. Privately classify the remaining author/committer identities and the 27 distinct non-reserved content candidates in the current bounded heuristic report, including the prior six-candidate subset. Pattern matches require context; do not paste values into issues or CI.
+2. Decide whether `squad-state` is an obsolete mutable-state branch to delete, a branch whose tip must be cleaned, or a branch that may retain this private mutable state with an explicit publication boundary. No exception is assumed here.
+3. Verify stale branch/tag and GitHub pull refs no longer retain removed agent-history paths after the authorized disposition.
+4. If historical commit objects remain reachable through other refs, decide whether a targeted rewrite is explicitly authorized.
+5. Refresh the reachable object graph and rerun this strict audit after
+   remediation. Keep PR enforcement strict throughout; no exception or
+   publication boundary is assumed.
 
-The current guard fetches branch, tag, pull, and notes refs into isolated audit
-namespaces and checks both `.squad/agents/*/history.md` and legacy
-`agents/*/history.md` paths. All public branch, tag, and checkout tips fail
-closed; pull-ref verification remains inventory-only because server-side
-PR/cache disposition is outside repository-local authority.
+The current guard fetches branch, tag, pull, and notes refs and checks both
+`.squad/agents/*/history.md` and legacy `agents/*/history.md` paths. Pull refs
+remain inventory-only because server-side PR/cache purge is outside
+repository-local authority. The PR workflow and
+`--fail-on-agent-history` fail on every non-pull branch, tag, and checkout tip.
 
 ## Repeatable checks
 
 ```bash
 npm run audit:privacy
 node scripts/check-artifact-hygiene.ts --staged
+node scripts/check-personal-data.ts --refresh-public-refs --fail-on-agent-history --ref-summary-only
 npm test
 npm run typecheck
 ```
