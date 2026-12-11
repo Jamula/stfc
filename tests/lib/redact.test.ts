@@ -116,6 +116,34 @@ describe("redactValue", () => {
     assert.equal(out.keep, "ok");
   });
 
+  it("redacts compound credential and account identity keys", () => {
+    const out = redactValue({
+      access_token: "access-secret",
+      refreshToken: "refresh-secret",
+      apiKey: "api-secret",
+      client_secret: "client-secret",
+      sessionId: "session-value",
+      session_cookie: "cookie-value",
+      accountId: "account-value",
+      player_id: "player-value",
+      allianceId: "alliance-value",
+      nested: {
+        email: "operator@example.invalid",
+        session_id: "nested-session-value",
+        harmless: "ok",
+      },
+    }) as Record<string, unknown>;
+
+    for (const [key, value] of Object.entries(out)) {
+      if (key !== "nested") assert.equal(value, "[REDACTED]");
+    }
+    assert.deepEqual(out.nested, {
+      email: "[REDACTED]",
+      session_id: "[REDACTED]",
+      harmless: "ok",
+    });
+  });
+
   it("returns the same string when no JWT pattern present", () => {
     assert.equal(redactValue("plain string"), "plain string");
   });

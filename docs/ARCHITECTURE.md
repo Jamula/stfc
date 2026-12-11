@@ -283,7 +283,7 @@ attempted on the first scheduled run at or after the deadline. Another
 transient failure starts a new 24-hour delay. Successful and definitively
 benign recovery outcomes clear the streak. Explicitly negative
 claimability/giftability flags are definitive skips (`NOT_CLAIMABLE`) but do
-not erase unresolved transient streaks or close #399; they do not reclassify
+not erase unresolved transient streaks or close #511; they do not reclassify
 an ambiguous HTTP 500 response. Negative claimability/giftability checks take
 precedence over conflicting benign flags so ambiguous conflicting evidence
 fails closed and cannot erase unresolved streak state. Pure
@@ -300,19 +300,32 @@ untracked retries. Omitted gifts retain their streak and cooldown state rather
 than treating omission as recovery. Claimability is explicit for both boolean
 and 0/1 API flags: `false`/`0` is never sent as a claim POST. Claim POSTs are
 never replayed within one run.
+Server-error diagnostics include only complete, parseable JSON bodies after
+recursive redaction. A diagnostic body that exceeds the 500-character cap,
+cannot be parsed as JSON, or cannot be read within the one-second diagnostic
+deadline is omitted while the HTTP status, method, path, degraded outcome,
+and error classification remain visible.
 
 **Loyalty Chest evidence boundary.** The persisted
 `automation-state` snapshot shows four known 7-Day/30-Day bundle streaks:
-594507174 (7-Day, 10), 890510351 (7-Day, 4), 1292135608 (30-Day, 8), and
+594507174 (7-Day, 10), 890510351 (7-Day, 6), 1292135608 (30-Day, 10), and
 2038800365 (30-Day, 106). `docs/redeem-history.md` records a 7-Day Loyalty
 Chest claim on 2026-11-10 and again on 2026-12-03, while it does not record a
 30-Day claim in the inspected history. This proves only that a 7-Day chest
 was claimable for the account on those historical runs. It does not prove the
-cause of a later HTTP 500 or establish 30-Day claimability. Negative
+cause of a later HTTP 500 or establish 30-Day claimability. The scheduled
+redeem run at https://github.com/Jamula/stfc/actions/runs/48636269230 completed
+an authenticated gift-list request on 2026-12-10: the 7-Day and 30-Day
+Loyalty Chest entries were classified `NOT_CLAIMABLE`, no claim POST was
+attempted, the account remained degraded, and the persisted streaks and
+open health alert were retained. That run used the legacy token-source
+fallback, so it is not evidence that the canonical Azure token-store path is
+configured; that production acceptance remains tracked by #452. Negative
 `is_claimable`/`is_giftable` fields in the synthetic
 `tests/fixtures/loyalty-chests-gated-simulated.json` fixture must skip claim
 POSTs, but a 500 response without those fields remains `TRANSIENT` and
-preserves #399 as the independent health signal.
+preserves the independent #511 health signal (which superseded closed alert
+#399 after the state persisted).
 
 ### 3.2 Discord Monitor — `src/discord/`
 

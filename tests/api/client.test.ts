@@ -293,7 +293,17 @@ describe("ApiClient", () => {
         error: "upstream failure",
         token: "opaque-token",
         api_key: "opaque-api-key",
-        nested: { password: "opaque-password" },
+        access_token: "opaque-access-token",
+        refreshToken: "opaque-refresh-token",
+        apiKey: "opaque-camel-api-key",
+        client_secret: "opaque-client-secret",
+        sessionId: "opaque-session-id",
+        accountId: "opaque-account-id",
+        player_id: "opaque-player-id",
+        nested: {
+          password: "opaque-password",
+          session_cookie: "opaque-session-cookie",
+        },
       }),
     );
     const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
@@ -302,11 +312,71 @@ describe("ApiClient", () => {
       (err: unknown) => {
         const msg = (err as Error).message;
         assert.match(msg, /upstream failure/);
-        assert.doesNotMatch(msg, /opaque-token|opaque-api-key|opaque-password/);
+        assert.doesNotMatch(
+          msg,
+          /opaque-token|opaque-api-key|opaque-access-token|opaque-refresh-token|opaque-camel-api-key|opaque-client-secret|opaque-session-id|opaque-session-cookie|opaque-account-id|opaque-player-id|opaque-password/,
+        );
         assert.match(msg, /\[REDACTED\]/);
         return err instanceof TransientError;
       },
     );
+  });
+
+  it("500 response diagnostics omit truncated bodies before structural redaction", async () => {
+    const secretPrefix = "opaque-truncated-secret";
+    mockFetch(() =>
+      new Response(
+        JSON.stringify({
+          error: "upstream failure",
+          padding: "x".repeat(450),
+          access_token: `${secretPrefix}${"x".repeat(100)}`,
+        }),
+        {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        },
+      ),
+    );
+    const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+    await assert.rejects(
+      () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+      (err: unknown) => {
+        const msg = (err as Error).message;
+        assert.match(msg, /truncated/i);
+        assert.doesNotMatch(msg, new RegExp(secretPrefix));
+        assert.doesNotMatch(msg, /upstream failure/);
+        return err instanceof TransientError;
+      },
+    );
+  });
+
+  it("500 response diagnostics stop waiting for a stalled body", async () => {
+    const body = new ReadableStream<Uint8Array>({ start() {} });
+    mockFetch(
+      () =>
+        new Response(body, {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = new ApiClient({
+      baseUrl: "https://example.com",
+      token: "tok",
+      diagnosticTimeoutMs: 25,
+    });
+    const result = await Promise.race<unknown>([
+      client.request({
+        path: "/x",
+        method: "POST",
+        body: { y: 1 },
+        schema: OkSchema,
+        signal: new AbortController().signal,
+      }).catch((err: unknown) => err),
+      new Promise((resolve) => setTimeout(() => resolve("pending"), 250)),
+    ]);
+    assert.notEqual(result, "pending", "the diagnostic body deadline must remain bounded");
+    assert.ok(result instanceof TransientError);
+    assert.match(result.message, /timed out/i);
   });
 
   it("network error → TransientError", async () => {

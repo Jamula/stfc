@@ -21,6 +21,24 @@ const UNQUOTED_CREDENTIAL_RE = new RegExp(
 );
 const QUERY_CODE_RE = /([?&])(code)(["']?\s*[:=]\s*)([^&#\s"'<>},\]]+)/gi;
 
+function isSensitiveKey(key: string): boolean {
+  const normalized = key.replace(/[^a-z0-9]/gi, "").toLowerCase();
+  if (
+    normalized === "authorization" ||
+    normalized === "auth" ||
+    normalized === "cookie" ||
+    normalized === "setcookie" ||
+    normalized === "email" ||
+    normalized === "identity" ||
+    normalized === "receipt"
+  ) {
+    return true;
+  }
+  return /(?:token|secret|apikey|password|credential|bearer|session|cookie|player|account|userid|allianceid|scopelyid|orderid|transactionid)/.test(
+    normalized,
+  );
+}
+
 export function redactString(input: string): string {
   return input
     .replace(DOUBLE_QUOTED_CREDENTIAL_RE, (_match, key: string, separator: string) =>
@@ -46,7 +64,7 @@ export function redactValue(value: unknown): unknown {
   if (typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (/^authorization$/i.test(k) || /token/i.test(k)) {
+      if (isSensitiveKey(k)) {
         out[k] = "[REDACTED]";
       } else {
         out[k] = redactValue(v);
