@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants } from "node:fs";
 import {
   copyFile,
@@ -12,10 +12,9 @@ import {
   realpath,
   rename,
   rm,
-  writeFile,
 } from "node:fs/promises";
 import path from "node:path";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
 import {
   deleteR2Object,
@@ -191,11 +190,50 @@ async function writeBufferAtomic(filePath: string, value: Buffer): Promise<void>
   const tempDir = await mkdtemp(path.join(path.dirname(filePath), ".migration-tmp-"));
   const tempPath = path.join(tempDir, "payload.json");
   try {
-    await writeFile(tempPath, value, { flag: "wx", mode: 0o600 });
+    const tempHandle = await open(tempPath, "wx", 0o600);
+    try {
+      await tempHandle.writeFile(value);
+      await tempHandle.sync();
+    } finally {
+      await tempHandle.close();
+    }
     await rename(tempPath, filePath);
+    await syncPublishedDirectoryChain(path.dirname(filePath));
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
+}
+
+async function syncPublishedFile(filePath: string): Promise<void> {
+  const handle = await open(filePath, "r+");
+  try {
+    await handle.sync();
+  } finally {
+    await handle.close();
+  }
+  await syncPublishedDirectoryChain(path.dirname(filePath));
+}
+
+async function syncPublishedDirectoryChain(directoryPath: string): Promise<void> {
+  if (process.platform === "win32") return;
+  let directory = path.resolve(directoryPath);
+  while (true) {
+    const directoryHandle = await open(directory, fsConstants.O_RDONLY);
+    try {
+      await directoryHandle.sync();
+    } finally {
+      await directoryHandle.close();
+    }
+    const parent = path.dirname(directory);
+    if (parent === directory) return;
+    directory = parent;
+  }
+}
+
+async function copyFileDurable(sourcePath: string, destinationPath: string): Promise<void> {
+  await mkdir(path.dirname(destinationPath), { recursive: true });
+  await copyFile(sourcePath, destinationPath);
+  await syncPublishedFile(destinationPath);
 }
 
 async function readRegularMigrationFile(filePath: string): Promise<Buffer> {
@@ -328,7 +366,9 @@ async function copyVerifiedMigrationFileAtomic({
       expectedSha256,
       expectedSize,
     });
+    await syncPublishedFile(tempPath);
     await link(tempPath, destinationPath);
+    await syncPublishedFile(destinationPath);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -961,6 +1001,7 @@ export async function executeHistoricalMigrationUpload({
   deleteImpl = deleteR2Object,
   onExecutionUpdate,
   resumeEmptyInitialization = false,
+  registryBindingDir,
 }: {
   plan: HistoricalMigrationPlan;
   config: R2Config;
@@ -972,6 +1013,7 @@ export async function executeHistoricalMigrationUpload({
   deleteImpl?: DeleteImpl;
   onExecutionUpdate: (execution: HistoricalMigrationExecution) => Promise<void>;
   resumeEmptyInitialization?: boolean;
+  registryBindingDir?: string;
 }): Promise<HistoricalMigrationExecution> {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
     throw new Error("historical migration upload is not owner-authorized");
@@ -992,6 +1034,14 @@ export async function executeHistoricalMigrationUpload({
     planSha256,
     lifecycleDir,
   );
+  await claimMigrationRegistryBinding({
+    accountId: config.accountId,
+    planSha256,
+    lifecycleRegistryPath,
+    registryBindingDir:
+      registryBindingDir ??
+      path.join(homedir(), ".stfc", "migration-registry-bindings"),
+  });
   const uploaded: HistoricalMigrationExecution["uploaded"] = [];
   const attempted_r2_keys: string[] = [];
   const cleanup_failures: string[] = [];
@@ -1627,6 +1677,9 @@ export async function restoreHistoricalMigrationRepository({
         try {
           if (payload.buffer === undefined) {
             await rm(payload.metadataPath, { force: true });
+            await syncPublishedDirectoryChain(
+              path.dirname(payload.metadataPath),
+            );
           } else {
             await writeBufferAtomic(payload.metadataPath, payload.buffer);
           }
@@ -1756,11 +1809,56 @@ async function preflightHistoricalMigrationMetadataRestore({
   backupRecord: HistoricalMigrationBackupRecord;
   metadataPaths: Set<string>;
 }): Promise<void> {
+  const changedMetadata: Array<{
+    metadataPath: string;
+    relativeMetadata: string;
+    current: Buffer | undefined;
+  }> = [];
+  for (const metadataPath of metadataPaths) {
+    const relativeMetadata = normalizeRelativePath(
+      path.relative(resolvedSource, metadataPath),
+    );
+    let current: Buffer | undefined;
+    try {
+      current = await readRegularMigrationFile(metadataPath);
+    } catch (error: unknown) {
+      if (
+        !(
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "ENOENT"
+        )
+      ) {
+        throw error;
+      }
+    }
+    const backupHash = backupRecord.metadata_hashes[relativeMetadata];
+    if (
+      (current === undefined && !backupHash) ||
+      (current && backupHash && sha256Hex(current) === backupHash)
+    ) {
+      continue;
+    }
+    changedMetadata.push({
+      metadataPath,
+      relativeMetadata,
+      current,
+    });
+  }
+  if (changedMetadata.length === 0) return;
+
+  const changedDays = new Set(
+    changedMetadata.map(({ relativeMetadata }) =>
+      relativeMetadata.split("/")[0],
+    ),
+  );
   const stagingRoot = await mkdtemp(
     path.join(backupDir, "metadata-destination-preflight-"),
   );
   try {
     for (const relativeMetadata of backupRecord.existing_metadata) {
+      if (!changedDays.has(relativeMetadata.split("/")[0])) continue;
       const snapshotPath = path.join(
         backupDir,
         "metadata",
@@ -1779,37 +1877,15 @@ async function preflightHistoricalMigrationMetadataRestore({
     }
     await writeHistoricalMigrationManifests({
       sourceDir: stagingRoot,
-      plan,
+      plan: {
+        ...plan,
+        files: plan.files.filter((file) =>
+          changedDays.has(file.relative_path.split("/")[0]),
+        ),
+      },
     });
 
-    for (const metadataPath of metadataPaths) {
-      const relativeMetadata = normalizeRelativePath(
-        path.relative(resolvedSource, metadataPath),
-      );
-      let current: Buffer | undefined;
-      try {
-        current = await readRegularMigrationFile(metadataPath);
-      } catch (error: unknown) {
-        if (
-          !(
-            error &&
-            typeof error === "object" &&
-            "code" in error &&
-            error.code === "ENOENT"
-          )
-        ) {
-          throw error;
-        }
-      }
-
-      const backupHash = backupRecord.metadata_hashes[relativeMetadata];
-      if (
-        (current === undefined && !backupHash) ||
-        (current && backupHash && sha256Hex(current) === backupHash)
-      ) {
-        continue;
-      }
-
+    for (const { relativeMetadata, current } of changedMetadata) {
       const appliedPath = path.join(
         stagingRoot,
         ...relativeMetadata.split("/"),
@@ -2129,6 +2205,11 @@ export async function applyHistoricalMigrationRepository({
   if (lifecycleState?.apply_state === "initializing") {
     throw new Error("migration execution upload initialization is incomplete");
   }
+  if (!ownerBackupDir) {
+    throw new Error(
+      "historical migration repository application requires a durable --backup-dir",
+    );
+  }
   const plannedSourceDir = normalizeRelativePath(
     path.relative(process.cwd(), path.resolve(sourceDir)),
   );
@@ -2162,21 +2243,44 @@ export async function applyHistoricalMigrationRepository({
   for (const file of plan.files) {
     await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
   }
-  const backupParent = ownerBackupDir ? path.resolve(ownerBackupDir) : tmpdir();
-  await mkdir(backupParent, { recursive: true });
+  const backupParent = path.resolve(ownerBackupDir);
+  await mkdir(backupParent, { recursive: true, mode: 0o700 });
   const realBackupParent = await realpath(backupParent);
   const realResolvedSource = await realpath(resolvedSource);
   const realScriptRoot = await realpath(process.cwd());
+  const realSourceWorktree =
+    await findGitWorktreeRoot(realResolvedSource);
+  const realTempRoot = await realpath(tmpdir());
+  if (pathsOverlap(realTempRoot, realBackupParent)) {
+    throw new Error("backup directory must not be inside the OS temporary directory");
+  }
   if (pathsOverlap(realScriptRoot, realBackupParent)) {
     throw new Error("backup directory must not be inside the script worktree");
   }
-  if (ownerBackupDir) {
-    const parentRelative = path.relative(realResolvedSource, realBackupParent);
+  if (
+    realSourceWorktree &&
+    pathsOverlap(realSourceWorktree, realBackupParent)
+  ) {
+    throw new Error("backup directory must not be inside the source worktree");
+  }
+  const parentRelative = path.relative(realResolvedSource, realBackupParent);
+  if (
+    parentRelative === "" ||
+    (!parentRelative.startsWith("..") && !path.isAbsolute(parentRelative))
+  ) {
+    throw new Error("backup directory must not be inside the migration source worktree");
+  }
+  if (process.platform !== "win32") {
+    const backupParentInfo = await lstat(realBackupParent);
     if (
-      parentRelative === "" ||
-      (!parentRelative.startsWith("..") && !path.isAbsolute(parentRelative))
+      !backupParentInfo.isDirectory() ||
+      (backupParentInfo.mode & 0o077) !== 0 ||
+      (typeof process.getuid === "function" &&
+        backupParentInfo.uid !== process.getuid())
     ) {
-      throw new Error("backup directory must not be inside the migration source worktree");
+      throw new Error(
+        "backup directory must be an owner-controlled private directory",
+      );
     }
   }
   const backupDir = await mkdtemp(
@@ -2215,8 +2319,7 @@ export async function applyHistoricalMigrationRepository({
       if (!metadataInfo.isFile() || metadataInfo.isSymbolicLink()) {
         throw new Error(`historical migration metadata is not a regular file: ${relativeMetadata}`);
       }
-      await mkdir(path.dirname(snapshotPath), { recursive: true });
-      await copyFile(metadataPath, snapshotPath);
+      await copyFileDurable(metadataPath, snapshotPath);
       const snapshotBuffer = await readFile(snapshotPath);
       metadataHashes[relativeMetadata] = sha256Hex(snapshotBuffer);
       existingMetadata.push(relativeMetadata);
@@ -2242,8 +2345,7 @@ export async function applyHistoricalMigrationRepository({
     for (const file of plan.files) {
       const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
       const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
-      await mkdir(path.dirname(backupPath), { recursive: true });
-      await copyFile(absolute, backupPath);
+      await copyFileDurable(absolute, backupPath);
       await verifyRegularMigrationFile({
         filePath: backupPath,
         expectedSha256: file.sha256,
@@ -2289,6 +2391,7 @@ export async function applyHistoricalMigrationRepository({
         throw new Error(`historical blob changed immediately before removal: ${file.relative_path}`);
       }
       await rm(absolute, { force: true });
+      await syncPublishedDirectoryChain(path.dirname(absolute));
     }
     await verifyHistoricalMigrationInvariants({ sourceDir: resolvedSource, plan, requireBlobsRemoved: true });
     execution.repository_applied = true;
@@ -2371,6 +2474,254 @@ async function withMigrationLifecycleLock<T>(
   }
 }
 
+async function retireStaleMigrationGuard(guardPath: string): Promise<boolean> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(guardPath, fsConstants.O_RDONLY);
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return true;
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    const parsed = JSON.parse(await handle.readFile("utf8")) as Record<string, unknown>;
+    const pid = parsed["pid"];
+    if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+      return false;
+    }
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error: unknown) {
+      if (
+        !(
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "ESRCH"
+        )
+      ) {
+        return false;
+      }
+    }
+    const current = await lstat(guardPath);
+    if (current.dev !== info.dev || current.ino !== info.ino) {
+      return false;
+    }
+    await rm(guardPath, { force: true });
+    return true;
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return true;
+    }
+    if (error instanceof SyntaxError) {
+      return false;
+    }
+    throw error;
+  } finally {
+    await handle.close();
+  }
+}
+
+async function retireStaleMigrationLock(lockPath: string): Promise<boolean> {
+  let ownerInode: { dev: number; ino: number };
+  let stale = false;
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(lockPath, fsConstants.O_RDONLY);
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "ENOENT"
+    ) {
+      return true;
+    }
+    throw error;
+  }
+  try {
+    const info = await handle.stat();
+    ownerInode = { dev: info.dev, ino: info.ino };
+    try {
+      const parsed = JSON.parse(await handle.readFile("utf8")) as Record<string, unknown>;
+      const pid = parsed["pid"];
+      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) {
+        return false;
+      }
+      try {
+        process.kill(pid, 0);
+      } catch (error: unknown) {
+        if (
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "ESRCH"
+        ) {
+          stale = true;
+        }
+      }
+    } catch {
+      stale = Date.now() - info.mtimeMs > 24 * 60 * 60 * 1000;
+    }
+  } finally {
+    await handle.close();
+  }
+  if (!stale) return false;
+  const guardPath = `${lockPath}.retire-${ownerInode.dev}-${ownerInode.ino}`;
+  let guardHandle: Awaited<ReturnType<typeof open>>;
+  try {
+    guardHandle = await open(guardPath, "wx", 0o600);
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      error.code === "EEXIST"
+    ) {
+      if (!(await retireStaleMigrationGuard(guardPath))) {
+        return false;
+      }
+      try {
+        guardHandle = await open(guardPath, "wx", 0o600);
+      } catch (guardError: unknown) {
+        if (
+          guardError &&
+          typeof guardError === "object" &&
+          "code" in guardError &&
+          guardError.code === "EEXIST"
+        ) {
+          return false;
+        }
+        throw guardError;
+      }
+    } else {
+      throw error;
+    }
+  }
+  const stalePath = `${lockPath}.stale-${process.pid}-${randomUUID()}`;
+  try {
+    await guardHandle.writeFile(
+      stableJson({ version: 1, pid: process.pid }),
+    );
+    await guardHandle.sync();
+    const current = await lstat(lockPath);
+    if (current.dev !== ownerInode.dev || current.ino !== ownerInode.ino) {
+      return false;
+    }
+    await rename(lockPath, stalePath);
+    await rm(stalePath, { force: true });
+    return true;
+  } catch (error: unknown) {
+    if (
+      error &&
+      typeof error === "object" &&
+      "code" in error &&
+      (error.code === "ENOENT" || error.code === "EEXIST")
+    ) {
+      return true;
+    }
+    throw error;
+  } finally {
+    await guardHandle.close();
+    await rm(guardPath, { force: true });
+  }
+}
+
+interface AcquiredMigrationLock {
+  handle: Awaited<ReturnType<typeof open>>;
+  path: string;
+  token: string;
+}
+
+async function acquireMigrationLock(
+  lockPath: string,
+  identity: string,
+): Promise<AcquiredMigrationLock> {
+  await mkdir(path.dirname(lockPath), { recursive: true });
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const handle = await open(lockPath, "wx", 0o600);
+      const token = randomUUID();
+      try {
+        await handle.writeFile(
+          stableJson({
+            version: 1,
+            pid: process.pid,
+            token,
+            identity,
+            created_at: new Date().toISOString(),
+          }),
+        );
+        await handle.sync();
+      } catch (error: unknown) {
+        await handle.close();
+        await rm(lockPath, { force: true });
+        throw error;
+      }
+      return { handle, path: lockPath, token };
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "EEXIST" &&
+        await retireStaleMigrationLock(lockPath)
+      ) {
+        continue;
+      }
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "EEXIST"
+      ) {
+        throw new Error(
+          `migration lifecycle operation already in progress: ${identity}`,
+        );
+      }
+      throw error;
+    }
+  }
+  throw new Error(`migration lifecycle lock remained busy: ${identity}`);
+}
+
+async function releaseMigrationLock(
+  lock: AcquiredMigrationLock,
+): Promise<void> {
+  try {
+    const owner = JSON.parse(await readFile(lock.path, "utf8")) as Record<string, unknown>;
+    if (owner["token"] === lock.token) {
+      await rm(lock.path, { force: true });
+    }
+  } catch (error: unknown) {
+    if (
+      !(
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "ENOENT"
+      )
+    ) {
+      throw error;
+    }
+  } finally {
+    await lock.handle.close();
+  }
+}
+
 async function withExecutionFileLock<T>(
   executionPath: string,
   operation: () => Promise<T>,
@@ -2396,33 +2747,19 @@ async function withExecutionFileLock<T>(
     tmpdir(),
     `stfc-migration-lifecycle-${sha256Hex(identity)}.lock`,
   );
-  let sharedHandle: Awaited<ReturnType<typeof open>> | undefined;
+  const sharedLock = await acquireMigrationLock(sharedLockPath, identity);
+  let executionLock: AcquiredMigrationLock | undefined;
   try {
-    sharedHandle = await open(sharedLockPath, "wx", 0o600);
+    executionLock = await acquireMigrationLock(lockPath, identity);
   } catch (error: unknown) {
-    if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
-      throw new Error(`migration lifecycle operation already in progress: ${identity}`);
-    }
-    throw error;
-  }
-  let lockHandle: Awaited<ReturnType<typeof open>>;
-  try {
-    lockHandle = await open(lockPath, "wx", 0o600);
-  } catch (error: unknown) {
-    await sharedHandle?.close();
-    await rm(sharedLockPath, { force: true });
-    if (error && typeof error === "object" && "code" in error && error.code === "EEXIST") {
-      throw new Error(`migration lifecycle operation already in progress: ${executionPath}`);
-    }
+    await releaseMigrationLock(sharedLock);
     throw error;
   }
   try {
     return await operation();
   } finally {
-    await lockHandle.close();
-    await rm(lockPath, { force: true });
-    await sharedHandle?.close();
-    await rm(sharedLockPath, { force: true });
+    await releaseMigrationLock(executionLock);
+    await releaseMigrationLock(sharedLock);
   }
 }
 
@@ -2449,6 +2786,73 @@ function migrationLifecycleStatePath(
 ): string {
   const filename = `stfc-migration-lifecycle-${sha256Hex(`${accountId}:${planSha}`)}.json`;
   return path.join(path.resolve(lifecycleDir), filename);
+}
+
+async function claimMigrationRegistryBinding({
+  accountId,
+  planSha256,
+  lifecycleRegistryPath,
+  registryBindingDir,
+}: {
+  accountId: string;
+  planSha256: string;
+  lifecycleRegistryPath: string;
+  registryBindingDir: string;
+}): Promise<void> {
+  const bindingPath = path.join(
+    path.resolve(registryBindingDir),
+    `${sha256Hex(`${accountId}:${planSha256}`)}.json`,
+  );
+  const binding = {
+    version: 1,
+    lifecycle_registry_path: path.resolve(lifecycleRegistryPath),
+  };
+  await mkdir(path.dirname(bindingPath), { recursive: true, mode: 0o700 });
+  const tempDir = await mkdtemp(
+    path.join(path.dirname(bindingPath), ".migration-binding-"),
+  );
+  const tempPath = path.join(tempDir, "binding.json");
+  try {
+    const handle = await open(tempPath, "wx", 0o600);
+    try {
+      await handle.writeFile(stableJson(binding));
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    try {
+      await link(tempPath, bindingPath);
+      await syncPublishedDirectoryChain(path.dirname(bindingPath));
+      return;
+    } catch (error: unknown) {
+      if (
+        error &&
+        typeof error === "object" &&
+        "code" in error &&
+        error.code === "EEXIST"
+      ) {
+        // Validate the already-published binding below.
+      } else {
+        throw error;
+      }
+    }
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+
+  const existing = await readExistingJson(bindingPath);
+  if (
+    !existing ||
+    existing["version"] !== 1 ||
+    typeof existing["lifecycle_registry_path"] !== "string" ||
+    path.resolve(existing["lifecycle_registry_path"]) !==
+      path.resolve(lifecycleRegistryPath)
+  ) {
+    throw new Error(
+      `migration account/plan is already bound to a different lifecycle registry: ${bindingPath}`,
+    );
+  }
+  await syncPublishedFile(bindingPath);
 }
 
 function migrationRejectedKeysPath(
@@ -2662,6 +3066,32 @@ async function writeMigrationLifecycleState(
   );
 }
 
+async function findGitWorktreeRoot(
+  startPath: string,
+): Promise<string | undefined> {
+  let current = path.resolve(startPath);
+  while (true) {
+    try {
+      await lstat(path.join(current, ".git"));
+      return current;
+    } catch (error: unknown) {
+      if (
+        !(
+          error &&
+          typeof error === "object" &&
+          "code" in error &&
+          error.code === "ENOENT"
+        )
+      ) {
+        throw error;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
 function pathsOverlap(left: string, right: string): boolean {
   const leftResolved = path.resolve(left);
   const rightResolved = path.resolve(right);
@@ -2781,7 +3211,8 @@ function printMigrationUsage(write: (value: string) => unknown): void {
       "  --upload                 Upload planned objects to R2. Requires both --owner-authorized and",
       "                           STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1 plus R2 credentials.",
       "  --apply-repo             Write manifests and remove listed blobs after a matching --upload",
-      "                           execution file. Requires --owner-authorized.",
+      "                           execution file. Requires --owner-authorized and a durable --backup-dir",
+      "                           outside the script and source worktrees.",
       "  --rollback               Delete uploaded R2 objects listed in --execution-file.",
       "                           Requires --owner-authorized and R2 credentials.",
       "  --reconcile              Owner-reconcile an unresolved R2 key in --execution-file.",
@@ -2802,11 +3233,13 @@ export async function runHistoricalMigrationCli({
   env = process.env,
   stdout = process.stdout,
   stderr = process.stderr,
+  requireDurablePlatform = false,
 }: {
   argv?: readonly string[];
   env?: Record<string, string | undefined>;
   stdout?: { write: (chunk: string) => unknown };
   stderr?: { write: (chunk: string) => unknown };
+  requireDurablePlatform?: boolean;
 } = {}): Promise<number> {
   const args = parseMigrationArgs(argv);
   if (args.help) {
@@ -2817,6 +3250,15 @@ export async function runHistoricalMigrationCli({
     stderr.write(`${args.invalid}\n`);
     printMigrationUsage((value) => stderr.write(value));
     return 2;
+  }
+  if (
+    requireDurablePlatform &&
+    process.platform === "win32" &&
+    args.mode !== "plan"
+  ) {
+    throw new Error(
+      "historical migration mutation requires a host with durable directory fsync; run it from Linux or Codespaces",
+    );
   }
 
   if (args.mode === "plan") {
@@ -3112,7 +3554,7 @@ const isDirectRun =
     path.resolve(process.argv[1]).endsWith("migrate-historical-game-state.ts"));
 
 if (isDirectRun) {
-  runHistoricalMigrationCli().then(
+  runHistoricalMigrationCli({ requireDurablePlatform: true }).then(
     (code) => {
       if (code !== 0) process.exitCode = code;
     },

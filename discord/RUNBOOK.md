@@ -569,6 +569,9 @@ blob removal.
  `--source-dir ../stfc-automation-state/data/discord/game-state`
 - Plan only (default): `npm run migrate:historical-game-state -- --source-dir ../stfc-automation-state/data/discord/game-state --bucket stfc-game-state`
 - No live R2 or repository mutation occurs in plan mode.
+- Run upload, apply, reconcile, restore, and rollback from a Linux/Codespaces
+  host. The direct CLI refuses mutation on Windows because Node cannot durably
+  fsync a published directory entry there.
 - Mutation is threshold-gated: activation is the 100 MiB storage monitor
   (`STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1`) or an explicit owner
   authorization call (`--owner-authorized`). `--threshold-exceeded` records the
@@ -598,9 +601,11 @@ blob removal.
 - Repository application requires the matching execution file and owner
   authorization. It verifies and stages every blob backup, persists the
   `applying` journal, then writes manifests, lineage JSON, and `_index.json`.
-  It removes listed blobs only after metadata and invariants pass and prints a
-  backup directory:
-  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
+  It requires an owner-controlled backup parent outside both worktrees and
+  retains that backup until repository publication and R2 recovery are settled.
+  OS temporary storage is not accepted. It removes listed blobs only after
+  metadata and invariants pass:
+  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json --backup-dir <private-durable-backup-dir>`
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
 - A DELETE failure or crash leaves the key unresolved and journaled before the
