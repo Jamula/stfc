@@ -26,11 +26,14 @@ function isSensitiveKey(key: string): boolean {
   if (
     normalized === "authorization" ||
     normalized === "auth" ||
+    normalized.startsWith("authorization") ||
+    normalized.startsWith("authentication") ||
+    /^auth(?:header|token|code|secret|credential|key)$/.test(normalized) ||
     normalized === "cookie" ||
     normalized === "setcookie" ||
-    normalized === "email" ||
-    normalized === "identity" ||
-    normalized === "receipt"
+    normalized.includes("email") ||
+    normalized.includes("identity") ||
+    normalized.includes("receipt")
   ) {
     return true;
   }

@@ -291,18 +291,23 @@ describe("ApiClient", () => {
     mockFetch(() =>
       jsonResponse(500, {
         error: "upstream failure",
-        token: "opaque-token",
-        api_key: "opaque-api-key",
-        access_token: "opaque-access-token",
-        refreshToken: "opaque-refresh-token",
-        apiKey: "opaque-camel-api-key",
-        client_secret: "opaque-client-secret",
-        sessionId: "opaque-session-id",
-        accountId: "opaque-account-id",
-        player_id: "opaque-player-id",
+        token: "s01",
+        api_key: "s02",
+        access_token: "s03",
+        refreshToken: "s04",
+        apiKey: "s05",
+        client_secret: "s06",
+        sessionId: "s07",
+        authorizationHeader: "s08",
+        authHeader: "s09",
+        accountId: "s10",
+        emailAddress: "s11",
+        identityId: "s12",
+        receiptData: "s13",
+        player_id: "s14",
         nested: {
-          password: "opaque-password",
-          session_cookie: "opaque-session-cookie",
+          password: "s15",
+          session_cookie: "s16",
         },
       }),
     );
@@ -314,7 +319,7 @@ describe("ApiClient", () => {
         assert.match(msg, /upstream failure/);
         assert.doesNotMatch(
           msg,
-          /opaque-token|opaque-api-key|opaque-access-token|opaque-refresh-token|opaque-camel-api-key|opaque-client-secret|opaque-session-id|opaque-session-cookie|opaque-account-id|opaque-player-id|opaque-password/,
+          /s01|s02|s03|s04|s05|s06|s07|s08|s09|s10|s11|s12|s13|s14|s15|s16/,
         );
         assert.match(msg, /\[REDACTED\]/);
         return err instanceof TransientError;
@@ -348,6 +353,64 @@ describe("ApiClient", () => {
         return err instanceof TransientError;
       },
     );
+  });
+
+  it("500 response diagnostics redact an expanded body before output truncation", async () => {
+    const signaturePrefix = "opaque-signature";
+    const items = Array.from({ length: 16 }, () => ({ apiKey: "x" }));
+    const signature = `${signaturePrefix}${"x".repeat(100)}`;
+    const body = JSON.stringify({ items, signature });
+    const expandedBody = JSON.stringify({
+      items: items.map(() => ({ apiKey: "[REDACTED]" })),
+      signature,
+    });
+    assert.ok(body.length <= 500, "the source response must fit the input cap");
+    assert.ok(expandedBody.length > 500, "structural redaction must expand beyond the output cap");
+    mockFetch(
+      () =>
+        new Response(body, {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+    const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+    await assert.rejects(
+      () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+      (err: unknown) => {
+        const msg = (err as Error).message;
+        assert.doesNotMatch(msg, new RegExp(signaturePrefix));
+        return err instanceof TransientError;
+      },
+    );
+  });
+
+  it("500 response diagnostics honor the 500-character body boundary", async () => {
+    for (const length of [499, 500, 501]) {
+      const wrapperLength = JSON.stringify({ padding: "" }).length;
+      const body = JSON.stringify({ padding: "x".repeat(length - wrapperLength) });
+      assert.equal(body.length, length);
+      mockFetch(() =>
+        new Response(body, {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+
+      await assert.rejects(
+        () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+        (err: unknown) => {
+          assert.ok(err instanceof TransientError);
+          if (length <= 500) {
+            assert.match(err.message, /"padding":/);
+            assert.doesNotMatch(err.message, /truncated/);
+          } else {
+            assert.match(err.message, /response body omitted \(truncated\)/);
+          }
+          return true;
+        },
+      );
+    }
   });
 
   it("500 response diagnostics stop waiting for a stalled body", async () => {

@@ -124,24 +124,31 @@ describe("redactValue", () => {
       client_secret: "client-secret",
       sessionId: "session-value",
       session_cookie: "cookie-value",
+      authorizationHeader: "authorization-header-value",
+      authHeader: "auth-header-value",
       accountId: "account-value",
       player_id: "player-value",
       allianceId: "alliance-value",
+      emailAddress: "operator@example.invalid",
+      identityId: "identity-value",
+      receiptData: "receipt-value",
       nested: {
         email: "operator@example.invalid",
         session_id: "nested-session-value",
         harmless: "ok",
       },
+      author: "release-bot",
     }) as Record<string, unknown>;
 
     for (const [key, value] of Object.entries(out)) {
-      if (key !== "nested") assert.equal(value, "[REDACTED]");
+      if (key !== "nested" && key !== "author") assert.equal(value, "[REDACTED]");
     }
     assert.deepEqual(out.nested, {
       email: "[REDACTED]",
       session_id: "[REDACTED]",
       harmless: "ok",
     });
+    assert.equal(out.author, "release-bot");
   });
 
   it("returns the same string when no JWT pattern present", () => {

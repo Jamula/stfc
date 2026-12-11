@@ -414,33 +414,28 @@ async function readResponseTextLimited(
   const decoder = new TextDecoder();
   const deadline = Date.now() + timeoutMs;
   let text = "";
-  let completed = false;
   try {
-    while (text.length < maxChars) {
+    while (true) {
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) throw new DiagnosticBodyTimeoutError("diagnostic body read timed out");
       const { done, value } = await readDiagnosticChunk(reader, remainingMs);
       if (done) {
         text += decoder.decode();
-        completed = true;
-        break;
+        return { state: "complete", text };
       }
       text += decoder.decode(value, { stream: true });
+      if (text.length > maxChars) return { state: "truncated", text: "" };
     }
-    if (!completed) return { state: "truncated", text: "" };
-    return { state: "complete", text };
   } catch (err) {
     return {
       state: err instanceof DiagnosticBodyTimeoutError ? "timed out" : "unreadable",
       text: "",
     };
   } finally {
-    if (!completed) {
-      try {
-        void reader.cancel().catch(() => undefined);
-      } catch {
-        // Cancellation is best-effort after the diagnostic deadline expires.
-      }
+    try {
+      void reader.cancel().catch(() => undefined);
+    } catch {
+      // Cancellation is best-effort after the diagnostic deadline expires.
     }
   }
 }
@@ -468,7 +463,7 @@ async function readDiagnosticChunk(
 function redactResponseBody(body: string): string {
   try {
     const parsed: unknown = JSON.parse(body);
-    return JSON.stringify(redactValue(parsed));
+    return redactString(JSON.stringify(redactValue(parsed)));
   } catch {
     return "(response body omitted: not valid JSON)";
   }
