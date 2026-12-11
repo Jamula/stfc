@@ -67,21 +67,13 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `docs/TCO-AND-CONSOLIDATION.md must have exactly one workflow row for ${wf.file}`,
       );
       const triggerCell = rows[0]?.split("|")[2]?.trim() ?? "";
-      const knownTriggers = [
-        "pull_request",
-        "pull_request_target",
-        "push",
-        "repository_dispatch",
-        "schedule",
-        "workflow_dispatch",
-      ];
-      const actualTriggers = knownTriggers
-        .filter((trigger) => {
-          const escaped = trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-          return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}(?=$|[^A-Za-z0-9_-])`).test(
-            triggerCell,
-          );
-        })
+      const actualTriggers = [
+        ...triggerCell
+          .replaceAll("`", "")
+          .matchAll(/(?:^|,\s*)([a-z][a-z0-9_-]*)(?=\s*(?::|\(|,|$))/gi),
+      ]
+        .map((match) => match[1] ?? "")
+        .filter(Boolean)
         .sort();
       const actualCrons = [...triggerCell.matchAll(/schedule:\s*([^,`]+)/g)].map(
         (match) => match[1]?.trim() ?? "",
@@ -224,6 +216,7 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `Standalone token ${fakeJwt}`,
         `Token ${fakeGhPat} and ${fakeAccountKey}`,
         `${fakeCfAccount} contact ${fakeEmail}`,
+        `Contact ${fakeEmail}`,
         `Private game payload {${fakeGameDetails}}`,
         `Short/single-quoted payload ${fakeShortGameDetails}`,
         `Azure OIDC AZURE_CLIENT_ID=${fakeAzureClientId} AZURE_TENANT_ID=${fakeAzureTenantId}`,
@@ -233,6 +226,13 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `YAML key AUTO_MERGE_APP_PRIVATE_KEY: |\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_yaml=visible`,
         "R2 credentials STFC_R2_ACCESS_KEY_ID=private-r2-key STFC_R2_SECRET_ACCESS_KEY=private-r2-secret",
         "Token coordinates AZURE_TOKEN_STORAGE_ACCOUNT=privateaccount AZURE_TOKEN_CONTAINER=privatecontainer AZURE_TOKEN_BLOB=private/accounts.json",
+        "Spaced blob AZURE_TOKEN_BLOB=private/folder with spaces/accounts.json",
+        "Quoted continuation STFC_PASSWORD: \"prefix\n  quoted-continuation-secret\"\npost_quoted_continuation=visible",
+        "Indented client client_secret:\n  \"indented-client-secret\"\npost_indented_client=visible",
+        'Ambiguous quote PWA_TOKEN_API_KEY="truncated PWA_BROWSER_KEY="same-line-browser-secret"',
+        "Backslash quote PWA_TOKEN_API_KEY='backslash-value\\'\npost_backslash_quote=visible",
+        "Grouped balance balance: 1,234,567",
+        "Marker suffix STFC_PASSWORD=[REDACTED]opaque-marker-suffix",
         "Refresh STFC_ACCOUNT_REFRESH={\"token\":\"private-refresh-token\"}",
         `Escaped JSON ${fakeEscapedSecret}`,
         `Structured STFC_ACCOUNTS=${fakeAccounts}`,
@@ -240,9 +240,14 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `Truncated single {'Authorization':'Bearer ${fakeTruncatedSingleAuth}`,
         `Dangling double {"Authorization":"Bearer ${fakeDanglingDoubleAuth}\\`,
         `Dangling single {'Authorization':'Bearer ${fakeDanglingSingleAuth}\\`,
+        "Empty authorization Authorization:\nPWA_TOKEN_API_KEY=after-empty-auth-secret",
+        "Bearer-only Authorization: Bearer\nPWA_BROWSER_KEY=after-bearer-auth-secret",
+        "Block authorization Authorization: |\n  block-authorization-secret\npost_auth_block=visible",
         "Empty mapping AZURE_CLIENT_ID:\nAZURE_CLIENT_SECRET: adjacent-azure-secret",
         "YAML quote STFC_PASSWORD: 'prefix''doubled-private-suffix'",
         "YAML collection STFC_ACCOUNTS:\n  - name: privateYamlName\n    token: opaque-yaml-token\npost_collection=visible",
+        "Indentless accounts STFC_ACCOUNTS:\n- name: indentlessPrivateName\n  token: indentless-opaque-token\npost_indentless=visible",
+        "Commented accounts STFC_ACCOUNTS: # account export\n  - name: commentedPrivateName\n    token: commented-opaque-token\npost_commented=visible",
         `YAML whitespace block AUTO_MERGE_APP_PRIVATE_KEY: | \n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_whitespace=visible`,
         `YAML comment block AUTO_MERGE_APP_PRIVATE_KEY: | # key export\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_comment=visible`,
         `YAML indicator block AUTO_MERGE_APP_PRIVATE_KEY: |2-\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_indicator=visible`,
@@ -303,6 +308,20 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       "flow-private-suffix",
       "truncated-bare-private-body",
       fakeBrowserSecret,
+      "after-empty-auth-secret",
+      "after-bearer-auth-secret",
+      "block-authorization-secret",
+      "with spaces/accounts.json",
+      "quoted-continuation-secret",
+      "indented-client-secret",
+      "same-line-browser-secret",
+      "backslash-value",
+      "1,234,567",
+      "opaque-marker-suffix",
+      "indentlessPrivateName",
+      "indentless-opaque-token",
+      "commentedPrivateName",
+      "commented-opaque-token",
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -317,13 +336,11 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.match(summary, /\[REDACTED-EMAIL\]/);
     assert.match(summary, /\[REDACTED\]/);
     const summaryLines = summary.split("\n");
-    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED], status=ok"));
-    assert.ok(summaryLines.includes('- Header "authorization": [REDACTED], status=ok'));
-    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED] status=ok"));
-    assert.ok(
-      summaryLines.includes("- Env CLOUDFLARE_API_TOKEN=[REDACTED] PWA_TOKEN_API_KEY=[REDACTED]"),
-    );
-    assert.ok(summaryLines.includes('- Json {"AccountKey":[REDACTED]}'));
+    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED]"));
+    assert.ok(summaryLines.includes('- Header "authorization": [REDACTED]'));
+    assert.ok(summaryLines.includes("- Header Authorization: [REDACTED]"));
+    assert.ok(summaryLines.includes("- Env CLOUDFLARE_API_TOKEN=[REDACTED]"));
+    assert.ok(summaryLines.includes('- Json {"AccountKey":[REDACTED]'));
     assert.ok(
       summaryLines.includes(
         "- R2 endpoint https://[REDACTED-ACCOUNT-ID].r2.cloudflarestorage.com/stfc-game-state/2026-12-06/shot.png",
@@ -331,12 +348,12 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.ok(
       summaryLines.includes(
-        `- Short/single-quoted payload {"bal${"ance"}":[REDACTED], 'account_${"id"}':[REDACTED]}`,
+        `- Short/single-quoted payload {"bal${"ance"}":[REDACTED]`,
       ),
     );
     assert.ok(
       summary.includes(
-        "Azure OIDC AZURE_CLIENT_ID=[REDACTED] AZURE_TENANT_ID=[REDACTED]",
+        "Azure OIDC AZURE_CLIENT_ID=[REDACTED]",
       ),
     );
     assert.ok(
@@ -353,19 +370,32 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.ok(
       summary.includes(
-        "R2 credentials STFC_R2_ACCESS_KEY_ID=[REDACTED] STFC_R2_SECRET_ACCESS_KEY=[REDACTED]",
+        "R2 credentials STFC_R2_ACCESS_KEY_ID=[REDACTED]",
       ),
     );
     assert.ok(
       summary.includes(
-        "Token coordinates AZURE_TOKEN_STORAGE_ACCOUNT=[REDACTED] AZURE_TOKEN_CONTAINER=[REDACTED] AZURE_TOKEN_BLOB=[REDACTED]",
+        "Token coordinates AZURE_TOKEN_STORAGE_ACCOUNT=[REDACTED]",
       ),
     );
+    assert.ok(summary.includes("Spaced blob AZURE_TOKEN_BLOB=[REDACTED]"));
+    assert.ok(
+      summary.includes(
+        "Quoted continuation STFC_PASSWORD: [REDACTED]\npost_quoted_continuation=visible",
+      ),
+    );
+    assert.ok(
+      summary.includes("Indented client client_secret:[REDACTED]\npost_indented_client=visible"),
+    );
+    assert.ok(summary.includes("Ambiguous quote PWA_TOKEN_API_KEY=[REDACTED]"));
+    assert.ok(summary.includes("Backslash quote PWA_TOKEN_API_KEY=[REDACTED]\npost_backslash_quote=visible"));
+    assert.ok(summary.includes("Grouped balance balance: [REDACTED]"));
+    assert.ok(summary.includes("Marker suffix STFC_PASSWORD=[REDACTED]"));
     assert.ok(
       summary.includes("Refresh STFC_ACCOUNT_REFRESH=[REDACTED]"),
     );
     assert.ok(
-      summary.includes('Escaped JSON {"client_secret":[REDACTED]}'),
+      summary.includes('Escaped JSON {"client_secret":[REDACTED]'),
     );
     assert.ok(
       summary.includes("Structured STFC_ACCOUNTS=[REDACTED]"),
@@ -383,6 +413,15 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       summary.includes("Dangling single {'Authorization':[REDACTED]"),
     );
     assert.ok(
+      summary.includes("Empty authorization Authorization:[REDACTED]\nPWA_TOKEN_API_KEY=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Bearer-only Authorization: [REDACTED]\nPWA_BROWSER_KEY=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Block authorization Authorization: [REDACTED]\npost_auth_block=visible"),
+    );
+    assert.ok(
       summary.includes(
         "Empty mapping AZURE_CLIENT_ID:[REDACTED]\nAZURE_CLIENT_SECRET: [REDACTED]",
       ),
@@ -392,6 +431,12 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.ok(
       summary.includes("YAML collection STFC_ACCOUNTS:[REDACTED]\npost_collection=visible"),
+    );
+    assert.ok(
+      summary.includes("Indentless accounts STFC_ACCOUNTS:[REDACTED]\npost_indentless=visible"),
+    );
+    assert.ok(
+      summary.includes("Commented accounts STFC_ACCOUNTS: [REDACTED]\npost_commented=visible"),
     );
     assert.ok(summary.includes("post_whitespace=visible"));
     assert.ok(summary.includes("post_comment=visible"));

@@ -68,14 +68,13 @@ export interface TcoAlertEvaluation {
   unknowns: string[];
 }
 
-const AUTH_HEADER_RE =
-  /(authorization["']?\s*[:=]\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r?\n|$))|'(?:''|\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r?\n|$))|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const CLOUDFLARE_R2_ENDPOINT_RE =
   /(https?:\/\/)[A-Za-z0-9-]+(\.(?:[A-Za-z0-9-]+\.)?r2\.cloudflarestorage\.com\b)/gi;
 const SENSITIVE_FIELD_PATTERNS = [
+  "authorization",
   "subscription[_-]?id",
   "tenant[_-]?id",
   "client[_-]?id",
@@ -121,17 +120,10 @@ const SENSITIVE_FIELD_RE = new RegExp(
   `(["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?[ \\t]*[:=][ \\t]*)`,
   "gi",
 );
-const SENSITIVE_FIELD_AT_START_RE = new RegExp(
-  `["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?[ \\t]*[:=][ \\t]*`,
-  "iy",
-);
 const STRUCTURED_FIELD_RE =
   /\b(?:STFC_ACCOUNTS|STFC_ACCOUNT_REFRESH(?:_[A-Z0-9]+)?)\b/i;
-const IDENTIFIER_FIELD_RE =
-  /\b(?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance|AZURE_(?:CLIENT|MIGRATION_CLIENT|SUBSCRIPTION|TENANT)_ID|AZURE_TOKEN_(?:BLOB|CONTAINER|STORAGE_ACCOUNT))\b/i;
 const STORAGE_SAS_RE = /(\b(?:SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
-const REDACTION_MARKERS = ["[REDACTED]", "[REDACTED-PEM]"] as const;
 
 function lineEnd(input: string, start: number): number {
   const newline = input.indexOf("\n", start);
@@ -142,66 +134,53 @@ function lineEnd(input: string, start: number): number {
       : newline;
 }
 
-function findQuotedValueEnd(input: string, start: number): number {
-  const first = input[start];
-  const end = lineEnd(input, start);
-  for (let index = start + 1; index < end; index++) {
-    if (first === "'" && input[index] === "'" && input[index + 1] === "'") {
+function hasUnclosedQuote(value: string): boolean {
+  const quote = value.trimStart()[0];
+  if (quote !== "'" && quote !== '"') return false;
+  for (let index = 1; index < value.length; index++) {
+    if (quote === "'" && value[index] === "'" && value[index + 1] === "'") {
       index++;
-    } else if (input[index] === "\\") {
-      if (index + 1 < end) {
-        index++;
-      }
-    } else if (input[index] === first) {
-      return index + 1;
+    } else if (quote === '"' && value[index] === "\\" && index + 1 < value.length) {
+      index++;
+    } else if (value[index] === quote) {
+      return false;
     }
   }
-  return end;
+  return true;
 }
 
-function findFlowCollectionEnd(input: string, start: number): number {
-  const expectedClosers = [input[start] === "[" ? "]" : "}"];
-  let quote: "'" | '"' | null = null;
-  for (let index = start + 1; index < input.length; index++) {
-    const char = input[index];
-    if (quote) {
-      if (quote === "'" && char === "'" && input[index + 1] === "'") {
-        index++;
-      } else if (char === "\\") {
-        index++;
-      } else if (char === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (char === "'" || char === '"') {
-      quote = char;
-    } else if (char === "[" || char === "{") {
-      expectedClosers.push(char === "[" ? "]" : "}");
-    } else if (char === expectedClosers.at(-1)) {
-      expectedClosers.pop();
-      if (expectedClosers.length === 0) return index + 1;
-    }
-  }
-  return input.length;
-}
-
-function findIndentedBlockEnd(input: string, start: number): number {
+function findSensitiveBlockEnd(
+  input: string,
+  start: number,
+  field: string,
+): number | null {
   const lineStart = input.lastIndexOf("\n", start - 1) + 1;
   const baseIndent = /^[ \t]*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
   const headerEnd = input.indexOf("\n", start);
+  if (headerEnd === -1) return null;
+
   let nextLine = headerEnd === -1 ? input.length : headerEnd + 1;
+  let consumed = false;
 
   while (nextLine < input.length) {
     const nextNewline = input.indexOf("\n", nextLine);
     const content = input.slice(nextLine, nextNewline === -1 ? input.length : nextNewline);
     if (content.trim().length > 0) {
       const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
-      if (indent <= baseIndent) {
+      const sequenceAtFieldIndent =
+        STRUCTURED_FIELD_RE.test(field) &&
+        indent === baseIndent &&
+        /^-\s+/.test(content.slice(indent));
+      if (!sequenceAtFieldIndent && indent <= baseIndent) {
         const separatorLength =
           input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
-        return nextLine - separatorLength;
+        return consumed
+          ? nextLine - separatorLength
+          : headerEnd > start && input[headerEnd - 1] === "\r"
+            ? headerEnd - 1
+            : headerEnd;
       }
+      consumed = true;
     }
     if (nextNewline === -1) return input.length;
     nextLine = nextNewline + 1;
@@ -209,48 +188,18 @@ function findIndentedBlockEnd(input: string, start: number): number {
   return input.length;
 }
 
-function findCredentialScalarEnd(input: string, start: number): number {
-  const end = lineEnd(input, start);
-  for (let index = start; index < end; index++) {
-    if (!/[ \t;&]/.test(input[index] ?? "")) continue;
-    let nextField = index;
-    while (nextField < end && /[ \t;&]/.test(input[nextField] ?? "")) nextField++;
-    SENSITIVE_FIELD_AT_START_RE.lastIndex = nextField;
-    if (nextField < end && SENSITIVE_FIELD_AT_START_RE.test(input)) return index;
-  }
-  return end;
-}
-
-function findIdentifierScalarEnd(input: string, start: number): number {
-  let end = start;
-  const limit = lineEnd(input, start);
-  while (end < limit && !/[\s;&,})\]`]/.test(input[end] ?? "")) end++;
-  return end;
-}
-
 function findSensitiveValueEnd(input: string, start: number, field: string): number {
-  for (const marker of REDACTION_MARKERS) {
-    if (input.startsWith(marker, start)) return start + marker.length;
-  }
-
-  const first = input[start];
-  if (first === "'" || first === '"') return findQuotedValueEnd(input, start);
-
-  if (
-    /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?(?=\r?\n|$)/.test(
-      input.slice(start),
-    )
-  ) {
-    return findIndentedBlockEnd(input, start);
-  }
-
-  if (STRUCTURED_FIELD_RE.test(field)) {
-    if (first === "\r" || first === "\n") return findIndentedBlockEnd(input, start);
-    if (first === "[" || first === "{") return findFlowCollectionEnd(input, start);
-  }
-
-  if (IDENTIFIER_FIELD_RE.test(field)) return findIdentifierScalarEnd(input, start);
-  return findCredentialScalarEnd(input, start);
+  const end = lineEnd(input, start);
+  const header = input.slice(start, end);
+  const isEmptyOrComment = /^(?:#.*)?$/.test(header.trim());
+  const isBlock = /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?$/.test(
+    header.trim(),
+  );
+  const blockEnd =
+    isBlock || isEmptyOrComment || hasUnclosedQuote(header)
+      ? findSensitiveBlockEnd(input, start, field)
+      : null;
+  return blockEnd ?? end;
 }
 
 function redactPemBlocks(input: string): string {
@@ -297,7 +246,6 @@ function redactSensitiveFields(input: string): string {
 
 export function redactTcoText(input: string): string {
   return redactSensitiveFields(redactPemBlocks(input)
-    .replace(AUTH_HEADER_RE, "$1[REDACTED]")
     .replace(JWT_RE, "[REDACTED-JWT]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED-TOKEN]")
     .replace(AZURE_SUBSCRIPTION_PATH_RE, "$1[REDACTED-SUBSCRIPTION]")
@@ -515,7 +463,9 @@ export function formatRedactedTcoSummary(
     }
   }
 
-  return redactTcoText(lines.join("\n"));
+  return lines
+    .map((line) => redactTcoText(line))
+    .join("\n");
 }
 
 function main(): void {
