@@ -284,10 +284,13 @@ not erase unresolved transient streaks or close #399; they do not reclassify
 an ambiguous HTTP 500 response. Negative claimability/giftability checks take
 precedence over conflicting benign flags so ambiguous conflicting evidence
 fails closed and cannot erase unresolved streak state. Pure
-`NOT_CLAIMABLE` results keep the account degraded in logs and summaries
-while unresolved streak evidence is retained. Deferred claims remain `TRANSIENT` in the logs and step
+`NOT_CLAIMABLE` results are benign when no failure history exists; a gift with
+retained failure history remains degraded in logs and summaries without being
+misreported as a new `TRANSIENT` observation. Deferred claims remain
+`TRANSIENT` in the logs and step
 summary, keeping the account degraded and the existing repeated-failure alert
-open. State is migrated from versions 1 and 2 before claims proceed. Missing
+open. An unresolved streak also remains degraded when its gift is omitted from
+the latest list. State is migrated from versions 1 and 2 before claims proceed. Missing
 state is initialized; unreadable or unwritable state is surfaced as an
 infrastructure error and prevents gift claim POSTs rather than risking
 untracked retries. Omitted gifts retain their streak and cooldown state rather

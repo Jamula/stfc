@@ -108,6 +108,7 @@ describe("isExpectedOutcome", () => {
       Outcomes.AT_MAX,
       Outcomes.IS_SPECIAL,
       Outcomes.HAS_COST,
+      Outcomes.NOT_CLAIMABLE,
       Outcomes.NO_GIFTS_AVAILABLE,
       Outcomes.CODE_REDEEMED,
       Outcomes.CODE_ALREADY_USED,
@@ -121,7 +122,7 @@ describe("isExpectedOutcome", () => {
   });
 
   it("returns false for outcomes that mean we got no usable answer", () => {
-    for (const value of [Outcomes.UNKNOWN_RESULT, Outcomes.TOKEN_EXPIRED, Outcomes.TRANSIENT, Outcomes.NOT_CLAIMABLE]) {
+    for (const value of [Outcomes.UNKNOWN_RESULT, Outcomes.TOKEN_EXPIRED, Outcomes.TRANSIENT]) {
       assert.equal(isExpectedOutcome(value as Outcome), false, `expected ${value} to be degraded`);
     }
   });

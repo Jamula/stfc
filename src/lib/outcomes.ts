@@ -40,6 +40,7 @@ const EXPECTED: ReadonlySet<Outcome> = new Set<Outcome>([
   Outcomes.AT_MAX,
   Outcomes.IS_SPECIAL,
   Outcomes.HAS_COST,
+  Outcomes.NOT_CLAIMABLE,
   Outcomes.NO_GIFTS_AVAILABLE,
   Outcomes.CODE_REDEEMED,
   Outcomes.CODE_ALREADY_USED,
