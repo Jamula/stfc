@@ -53,7 +53,6 @@ jobs:
       # not additional commits made on the base branch after the branch point.
       - name: Scan changed files for secrets
         id: scan
-        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           git fetch --no-tags --quiet origin "${{ github.base_ref }}"
@@ -74,10 +73,10 @@ jobs:
           FILES=()
           for file in "${CANDIDATES[@]}"; do
             case "$file" in
-              package.json|README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
+              package.json|package-lock.json|README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
               specs/*|plans/*|tasks/*|docs/*|config/*|.github/*|data/digests/*|data/discord/*|\
               data/crew/roster/*|discord/*|.squad/*|.squad/**|agents/*|agents/**|\
-              src/*|scripts/*|tests/*|api/*|web/*|worker/*|shared/*)
+              src/*|scripts/*|tests/*|api/*|web/*|worker/*|pwa-token-api/*|pwa-browser/*|shared/*)
                 FILES+=("$file")
                 ;;
             esac

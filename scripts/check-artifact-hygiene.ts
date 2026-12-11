@@ -45,10 +45,14 @@ const WATCHED_PREFIXES = [
   "api/",
   "web/",
   "worker/",
+  "pwa-token-api/",
+  "pwa-browser/",
   "shared/",
 ];
 
 const WATCHED_ROOT_FILES = new Set([
+  "package.json",
+  "package-lock.json",
   "README.md",
   "CHANGELOG.md",
   "SECURITY.md",
@@ -61,7 +65,7 @@ const WATCHED_ROOT_FILES = new Set([
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;
 
 const FORBIDDEN_AGENT_HISTORY_PATH =
-  /(?:^|\/)\.squad\/agents\/[^/]+\/history\.md$/i;
+  /(?:^|\/)(?:\.squad\/agents|agents)\/[^/]+\/history\.md$/i;
 
 const PATTERNS: readonly SecretPattern[] = [
   {
@@ -112,22 +116,37 @@ const PATTERNS: readonly SecretPattern[] = [
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
+function getIsolatedGitEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_")) delete env[key];
+  }
+  return env;
+}
+
 function getStagedFiles(): string[] {
   const out = execFileSync(
     "git",
     ["diff", "--name-only", "-z", "--cached", "--diff-filter=ACMR"],
-    { encoding: "utf8" },
+    { encoding: "utf8", env: getIsolatedGitEnv(), stdio: ["pipe", "pipe", "pipe"] },
   );
   return out.split("\0").filter(Boolean);
 }
 
 function getAllTrackedFiles(): string[] {
-  const out = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" });
+  const out = execFileSync("git", ["ls-files", "-z"], {
+    encoding: "utf8",
+    env: getIsolatedGitEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   return out.split("\0").filter(Boolean);
 }
 
 function getChangedFiles(baseRef: string): string[] {
-  const out = execFileSync("git", ["diff", "--name-only", "-z", `${baseRef}...HEAD`]);
+  const out = execFileSync("git", ["diff", "--name-only", "-z", `${baseRef}...HEAD`], {
+    env: getIsolatedGitEnv(),
+    stdio: ["pipe", "pipe", "pipe"],
+  });
   const decoded = out.toString("utf8");
   if (!Buffer.from(decoded, "utf8").equals(out)) {
     throw new Error("Changed-file list contains a path that is not valid UTF-8.");
@@ -138,7 +157,9 @@ function getChangedFiles(baseRef: string): string[] {
 function readStagedFile(filePath: string): string {
   return execFileSync("git", ["show", `:${filePath}`], {
     encoding: "utf8",
+    env: getIsolatedGitEnv(),
     maxBuffer: 10 * 1024 * 1024,
+    stdio: ["pipe", "pipe", "pipe"],
   });
 }
 

@@ -829,13 +829,16 @@ describe("workflow consolidation", () => {
     assert.match(source, /\.squad\/\*|\.squad\/\*\*/, "agent-history paths must be selected by the changed-file scan");
     assert.match(source, /agents\/\*|agents\/\*\*/, "legacy agent-history paths must be selected by the changed-file scan");
     assert.match(source, /package\.json/, "package-only PRs must trigger the changed-file scan");
+    assert.match(source, /package-lock\.json/, "lockfile-only PRs must trigger the changed-file scan");
+    assert.match(source, /pwa-token-api\/\*/, "PWA token API files must trigger the changed-file scan");
+    assert.match(source, /pwa-browser\/\*/, "PWA browser files must trigger the changed-file scan");
     assert.doesNotMatch(source, /\[skip-token-scan\]/, "PR text must not bypass the scan");
 
     const scan = Object.values(hygiene.workflow.jobs ?? {})
       .flatMap((job) => job.steps ?? [])
       .find((step) => step.id === "scan");
     assert.ok(scan?.run, "the changed-file scanner step must exist");
-    assert.equal(scan.if, "${{ !cancelled() }}", "the scan must run independently of ref-audit outcome");
+    assert.equal(scan.if, undefined, "the scan must run without masking setup failures");
   });
 
   it(
@@ -910,7 +913,10 @@ describe("workflow consolidation", () => {
           "data/crew/roster/demo.yaml",
           "discord/commands.json",
           "data/discord/channel log.jsonl",
+          "package-lock.json",
           ".github/workflows/quick-check.YML",
+          "pwa-token-api/package-lock.json",
+          "pwa-browser/package-lock.json",
           "src/handler.ts",
           "scripts/check.mjs",
           "scripts/types.d.mts",

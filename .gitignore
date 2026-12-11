@@ -33,4 +33,5 @@ data/crew/ocr-poc/
 
 # Private agent-session history
 .squad/agents/*/history.md
+agents/*/history.md
 

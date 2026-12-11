@@ -379,12 +379,14 @@ describe("coding style & repository manifest invariants", () => {
 
     const trackedPaths = lsFiles.stdout.split("\0").filter(Boolean);
     const agentHistoryPaths = trackedPaths.filter((file) =>
-      /^\.squad\/agents\/[^/]+\/history\.md$/i.test(file.replace(/\\/g, "/")),
+      /(?:^|\/)(?:\.squad\/agents|agents)\/[^/]+\/history\.md$/i.test(
+        file.replace(/\\/g, "/"),
+      ),
     );
     assert.deepEqual(
       agentHistoryPaths,
       [],
-      "Tracked .squad/agents/*/history.md files are private state and must not be published",
+      "Tracked agent-history files are private state and must not be published",
     );
 
     const checkIgnore = spawnSync(
@@ -397,6 +399,17 @@ describe("coding style & repository manifest invariants", () => {
       checkIgnore.status,
       0,
       ".squad/agents/*/history.md must remain gitignored",
+    );
+    const checkLegacyIgnore = spawnSync(
+      "git",
+      ["check-ignore", "--no-index", "-q", "--", "agents/example/history.md"],
+      { cwd: REPO_ROOT },
+    );
+    assert.ifError(checkLegacyIgnore.error);
+    assert.equal(
+      checkLegacyIgnore.status,
+      0,
+      "agents/*/history.md must remain gitignored",
     );
   });
 
