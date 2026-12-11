@@ -112,6 +112,8 @@ const handler = loadWorkflow(".github/workflows/discord-command-handler.yml");
 const refreshToken = loadWorkflow(".github/workflows/refresh-token.yml");
 const refreshTokenSource = readFileSync(".github/workflows/refresh-token.yml", "utf8");
 const storage = loadWorkflow(".github/workflows/storage-size-monitor.yml");
+const readme = readFileSync("README.md", "utf8");
+const tokenStoreDocs = readFileSync("docs/STFC-TOKEN-PWA.md", "utf8");
 
 describe("legacy account-store migration workflow", () => {
   it("is manual-only and uploads the legacy secret only when the Blob does not exist", () => {
@@ -192,6 +194,38 @@ describe("automation-state scheduled workflow contract", () => {
       AZURE_TOKEN_BLOB: "private/folder with spaces/accounts.json",
     });
     assert.deepEqual(result, { missing: [], invalid: [] });
+  });
+
+  it("documents the canonical token store and each scheduled workflow's fallback boundary", () => {
+    const redeemRow = tokenStoreDocs.split(/\r?\n/).find(
+      (line) => line.startsWith("| `redeem.yml` |"),
+    );
+    const monitorRow = tokenStoreDocs.split(/\r?\n/).find(
+      (line) => line.startsWith("| `discord-monitor.yml` |"),
+    );
+    assert.ok(redeemRow, "token-store docs must include a redeem source-selection row");
+    assert.ok(monitorRow, "token-store docs must include a monitor source-selection row");
+    assert.match(redeemRow, /Private Azure Blob through GitHub OIDC/);
+    assert.match(redeemRow, /all six Azure variables are absent or empty/);
+    assert.match(redeemRow, /fail closed for partial or invalid configuration/);
+    assert.match(monitorRow, /Private Azure Blob through GitHub OIDC/);
+    assert.match(monitorRow, /None; missing, invalid, unauthenticated or unauthorized access stops the run/);
+    assert.match(
+      tokenStoreDocs,
+      /`discord-monitor\.yml` fails its preflight when any Azure variable is missing\s+or malformed/,
+    );
+    assert.match(
+      tokenStoreDocs,
+      /`redeem\.yml` fails on partial or invalid Azure configuration,\s+but selects its bounded legacy fallback only when all six Azure variables are\s+absent or empty/,
+    );
+    assert.match(
+      readme,
+      /canonical hosted account-token source\s+for both scheduled workflows is private Azure Blob Storage through GitHub OIDC/i,
+    );
+    assert.doesNotMatch(
+      readme,
+      /legacy `STFC_ACCOUNTS` secret is used only for the one-time migration/i,
+    );
   });
 
   it("requires the fresh secret for recovery checks and validates it on the shared queue", () => {

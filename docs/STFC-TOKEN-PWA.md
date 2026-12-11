@@ -139,6 +139,38 @@ values. This preflight cannot verify that the identity, federation, container
 privacy or Blob permissions actually work; those require authorized live checks.
 `discord-monitor.yml` still requires Azure configuration.
 
+| Scheduled consumer | Canonical hosted source | Fallback boundary |
+|---|---|---|
+| `redeem.yml` | Private Azure Blob through GitHub OIDC | `STFC_ACCOUNTS` only when all six Azure variables are absent or empty; fail closed for partial or invalid configuration |
+| `discord-monitor.yml` | Private Azure Blob through GitHub OIDC | None; missing, invalid, unauthenticated or unauthorized access stops the run |
+
+### Scheduled failure, alert and recovery behavior
+
+- `discord-monitor.yml` fails its preflight when any Azure variable is missing
+  or malformed. `redeem.yml` fails on partial or invalid Azure configuration,
+  but selects its bounded legacy fallback only when all six Azure variables are
+  absent or empty. Both workflows write failure annotations and summaries that
+  name only variable names, skip unauthorized token use and never log variable
+  or token-file values.
+- A configured but rejected OIDC credential or Blob permission fails
+  `azure/login` or the download step respectively. GitHub Actions then exposes
+  the failed run and skips the token consumer; this is a source-access failure,
+  not a successful empty Discord scan. Token-file cleanup still runs.
+- A completed monitor run with no new messages is not proof that Azure source
+  access works unless that run visibly completed Azure login, token download
+  and Discord ingestion. Discord and state-write failures have distinct exit
+  and summary signals documented in `docs/DISCORD-BOT-SETUP.md`.
+- Recovery requires an approved configuration or identity fix followed by a
+  scheduled run or separately authorized manual rerun. Never add, replace or
+  broaden a fallback in response to a partial configuration failure.
+- Production acceptance still requires a redacted successful run URL showing
+  Azure login, the private Blob read and bounded ingestion for the approved
+  channel scope, plus a matching non-empty `automation-state` commit containing
+  the expected digest, cursor and candidate/tip state. Record interaction or
+  channel identifiers only as authorized; never publish private messages,
+  credentials, account tokens or Blob contents. A green run with skipped
+  steps, or an empty scan, does not satisfy this evidence requirement.
+
 This fallback does not refresh expired tokens. Without a current complete
 account backup, do not replace `STFC_ACCOUNTS` with a single refreshed account.
 The local capture helper requires that backup and independently verified
@@ -214,7 +246,8 @@ identity is separate from both GitHub identities.
 
 ## Build and verification
 
-From the repository root, build both images with Node version 24:
+From the repository root, build both images with the Node 26 version from the
+root `.nvmrc`:
 
 ```bash
 docker build --build-arg NODE_VERSION=26 -f pwa-token-api/Dockerfile -t stfc-token-api .
