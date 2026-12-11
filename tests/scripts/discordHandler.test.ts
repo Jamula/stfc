@@ -119,6 +119,119 @@ describe("scripts/discord-handler.ts", () => {
     assert.ok(source.includes('["push", "--no-verify", "origin", `HEAD:${ref}`]'));
   });
 
+  it("routes every game-state publication through the recovery helper", () => {
+    const source = readFileSync("scripts/discord-handler.ts", "utf8");
+    assert.equal(
+      source.match(/await publishAutomationStateCommit\(\{/g)?.length,
+      4,
+      "pre-upload, preserved, final, and cleanup commits must share publication recovery",
+    );
+    assert.equal(
+      source.match(/\["push", "--no-verify", "origin", `HEAD:\$\{ref\}`\]/g)?.length,
+      1,
+      "the hook bypass belongs only to the shared publication helper",
+    );
+    assert.match(
+      source,
+      /validateRemoteStateImpl:\s*\(\{\s*remoteCommit:[^}]+\}\) =>\s*rejectRemoteReservationReplayOnRoot/,
+      "pre-upload publication must reject destructive orphan registry replay",
+    );
+  });
+
+  it("classifies retry reasons from full Git stderr", async () => {
+    let pushes = 0;
+    let reconciliations = 0;
+    const publication = await mod.publishAutomationStateCommit({
+      stateDir: process.cwd(),
+      ref: "automation-state",
+      relativePaths: ["state.json"],
+      runGit: async (args) => {
+        if (args[0] === "rev-parse") return "abc123\n";
+        if (args[0] === "push") {
+          pushes += 1;
+          if (pushes === 1) {
+            throw new Error(`${"git preamble ".repeat(80)}fetch first`);
+          }
+        }
+        if (args[0] === "-C" && args[2] === "merge-base") {
+          throw Object.assign(new Error("not published"), { code: 1 });
+        }
+        return "";
+      },
+      reconcileAutomationStateImpl: async () => {
+        reconciliations += 1;
+        return "rebased";
+      },
+    });
+
+    assert.equal(publication.attempts, 2);
+    assert.equal(pushes, 2);
+    assert.equal(reconciliations, 1);
+  });
+
+  it("compacts production Git error prefixes before uncertainty limits", async () => {
+    await assert.rejects(
+      mod.publishAutomationStateCommit({
+        stateDir: process.cwd(),
+        ref: "automation-state",
+        relativePaths: ["state.json"],
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123\n";
+          if (args[0] === "push") throw new Error("push acknowledgement lost");
+          if (args[0] === "-C" && args[2] === "merge-base") {
+            throw new Error(
+              `git -C ${"long-worktree-path/".repeat(20)} fetch origin refs/heads/automation-state:refs/remotes/origin/automation-state failed: fatal: remote unavailable`,
+            );
+          }
+          return "";
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /fatal: remote unavailable/);
+        assert.doesNotMatch(error.message, /long-worktree-path/);
+        assert.match(error.message, /automation-state commit abc123 remained uncertain after attempt 1/);
+        return true;
+      },
+    );
+  });
+
+  it("surfaces the actionable pre-upload publication cause", async () => {
+    const mem = createMemFs();
+    await assert.rejects(
+      mod.persistPrePutReservation({
+        r2Bucket: "stfc-game-state",
+        r2Key: "2026-06-02/state.png",
+        sha256: "a".repeat(64),
+        size: 5,
+        capturedAt: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "fixture",
+        sourceUrl: "https://discord.com/channels/g1/c1/message",
+        filenameOriginal: "state.png",
+        contentType: "image/png",
+        ref: "automation-state",
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123";
+          if (args[0] === "rev-list") return "abc123 parent";
+          if (args[0] === "push") throw new Error("non-fast-forward");
+          if (args[0] === "-C" && args[2] === "merge-base") {
+            throw Object.assign(new Error("not published"), { code: 1 });
+          }
+          return "";
+        },
+        readFileImpl: mem.readFile,
+        writeFileImpl: mem.writeFile,
+        renameImpl: mem.rename,
+        runArtifactHygieneImpl: async () => {},
+        reconcileAutomationStateImpl: async () => {
+          throw new Error("permission denied while rebasing");
+        },
+      }),
+      /automation-state push recovery failed after attempt 1: permission denied while rebasing/,
+    );
+  });
+
   it("reservation prep allows an orphan automation-state worktree", async () => {
     const calls: string[][] = [];
     const hasHead = await mod.prepareReservationWorktree(
@@ -151,6 +264,71 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(commit, "abc123");
     assert.equal(calls.some((args) => args[0] === "commit"), false);
     assert.equal(calls.some((args) => args[0] === "push"), false);
+  });
+
+  it("clearing a preserved reservation stages the reconciled daily index", async () => {
+    const registryPath = "data/discord/game-state/_verification-reservations.json";
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const r2Key = "2026-06-02/064800000-state.png";
+    const mem = createMemFs({
+      [registryPath]: JSON.stringify({
+        version: 1,
+        reservations: [{
+          r2_key: r2Key,
+          sha256: "abc123",
+          status: "verification-preserved",
+          reconciliation: "required",
+        }],
+      }),
+      [indexPath]: JSON.stringify({
+        files: [{
+          filename: "064800000-state.png",
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "captain",
+          note: "fixture",
+          size_bytes: 5,
+          status: "verification-preserved",
+          r2_bucket: "stfc-game-state",
+          r2_key: r2Key,
+          sha256: "abc123",
+          verification: "preserved",
+          reconciliation: "required",
+        }],
+      }),
+    });
+    const calls: string[][] = [];
+
+    const commit = await mod.clearPostOutcomeReservation({
+      r2Key,
+      ref: "automation-state",
+      runGit: async (args) => {
+        calls.push(args);
+        if (args[0] === "rev-parse") return "abc123";
+        return "";
+      },
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      renameImpl: mem.rename,
+      runArtifactHygieneImpl: async () => {},
+    });
+
+    assert.equal(commit, "abc123");
+    assert.deepEqual(
+      calls.filter((args) => args[0] === "add"),
+      [
+        ["add", "--", registryPath],
+        ["add", "--", indexPath],
+      ],
+    );
+    assert.equal(calls.some((args) => args[0] === "push"), true);
+    assert.deepEqual(
+      JSON.parse(await mem.readFile(registryPath, "utf8")),
+      { version: 1, reservations: [] },
+    );
+    const index = JSON.parse(await mem.readFile(indexPath, "utf8"));
+    assert.equal(index.files[0].status, "captured");
+    assert.equal(index.files[0].reconciliation, "satisfied");
+    assert.equal(index.files[0].verification, "retrieved-byte-match");
   });
 
   it("redeem-status command reads history and patches Discord", async () => {
@@ -403,6 +581,168 @@ describe("scripts/discord-handler.ts", () => {
       gitCalls.find((c) => c.args[0] === "push")?.args,
       ["push", "--no-verify", "origin", "HEAD:automation-state"],
     );
+  });
+
+  it("reloads daily metadata after pre-upload reservation recovery", async () => {
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const manifestPath = "data/discord/game-state/2026-06-02/manifest.json";
+    const peerEntry = {
+      filename: "peer.png",
+      captured_at: "2026-06-02T06:47:00Z",
+      uploader: "peer",
+      note: "peer capture",
+      size_bytes: 3,
+      r2_bucket: "stfc-game-state",
+      r2_key: "2026-06-02/peer.png",
+      sha256: "a".repeat(64),
+    };
+    const mem = createMemFs();
+    let reservationPublishes = 0;
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123\n" : "",
+      persistPrePutReservationImpl: async () => {
+        reservationPublishes += 1;
+        mem.files.set(indexPath, JSON.stringify({ files: [peerEntry] }));
+        mem.files.set(manifestPath, JSON.stringify({
+          version: 1,
+          bucket: "stfc-game-state",
+          files: [peerEntry],
+        }));
+        return "peer-reservation";
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    assert.equal(reservationPublishes, 1);
+    const index = JSON.parse(await mem.readFile(indexPath, "utf8"));
+    const manifest = JSON.parse(await mem.readFile(manifestPath, "utf8"));
+    assert.deepEqual(index.files.map((file: { filename: string }) => file.filename), [
+      "peer.png",
+      "064800000-state.png",
+    ]);
+    assert.deepEqual(manifest.files.map((file: { filename: string }) => file.filename), [
+      "peer.png",
+      "064800000-state.png",
+    ]);
+  });
+
+  it("removes the request reservation after pre-PUT revalidation failure", async () => {
+    const registryPath = "data/discord/game-state/_verification-reservations.json";
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const r2Key = "2026-06-02/064800000-state.png";
+
+    for (const cleanupFails of [false, true]) {
+      const mem = createMemFs();
+      let r2Requests = 0;
+      let pushes = 0;
+      let discordResponse = "";
+      const code = await mod.runCli({
+        env: baseEnv(gameStatePayload()),
+        nowFn: () => new Date("2026-06-02T06:48:00Z"),
+        readFileImpl: mem.readFile,
+        writeFileImpl: mem.writeFile,
+        mkdirImpl: mem.mkdir,
+        renameImpl: mem.rename,
+        rmImpl: mem.rm,
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123\n";
+          if (args[0] === "push") pushes += 1;
+          return "";
+        },
+        persistPrePutReservationImpl: async () => {
+          mem.files.set(registryPath, JSON.stringify({
+            version: 1,
+            reservations: [{ r2_key: r2Key }],
+          }));
+          mem.files.set(indexPath, JSON.stringify({
+            files: Array.from({ length: 20 }, (_, index) => ({
+              filename: `peer-${index}.png`,
+              captured_at: "2026-06-02T06:47:00Z",
+              uploader: "peer",
+              note: "peer capture",
+              size_bytes: 1,
+            })),
+          }));
+          return "reservation";
+        },
+        ...(cleanupFails
+          ? {
+              clearPostOutcomeReservationImpl: async () => {
+                throw new Error("cleanup push rejected");
+              },
+            }
+          : {}),
+        runArtifactHygieneImpl: async () => {},
+        fetchImpl: async (url: string, init: any) => {
+          if (isHost(url, "cdn.discordapp.com")) {
+            return {
+              ok: true,
+              status: 200,
+              url,
+              headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+            r2Requests += 1;
+            return { ok: true, status: 200, text: async () => "" };
+          }
+          discordResponse = String(init.body);
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        stdout: makeStdout().stream,
+        stderr: makeStdout().stream,
+      });
+
+      assert.equal(code, 1);
+      assert.equal(r2Requests, 0);
+      assert.match(discordResponse, /daily file cap exceeded \(20 files\)/);
+      if (cleanupFails) {
+        assert.match(discordResponse, /reservation cleanup failed: cleanup push rejected/);
+      } else {
+        assert.match(discordResponse, /reservation cleanup completed/);
+        assert.equal(pushes, 1);
+        assert.deepEqual(
+          JSON.parse(await mem.readFile(registryPath, "utf8")).reservations,
+          [],
+        );
+      }
+    }
   });
 
   it("game-state verifies uploaded R2 bytes before writing git metadata", async () => {
@@ -1509,6 +1849,14 @@ describe("scripts/discord-handler.ts", () => {
           assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
           const registry = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json"]));
           assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
+          assert.match(
+            stderr.text(),
+            /automation-state commit [0-9a-f]{40} remained uncertain after attempt [12]/,
+          );
+          assert.match(
+            response,
+            /automation-state commit [0-9a-f]{40} remained uncertain after attempt [12]/,
+          );
           assert.match(stderr.text(), /remote unavailable|push acknowledgement lost/);
           assert.match(response, /remote unavailable|push acknowledgement lost/);
         }
