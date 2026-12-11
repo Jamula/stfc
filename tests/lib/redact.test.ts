@@ -169,6 +169,7 @@ describe("redactValue", () => {
       requestSignature: { algorithm: "hmac", value: "signature-object-value" },
       privateKey: ["private-key-part-1", "private-key-part-2"],
       username: "operator-name",
+      user: { id: "user-id-value", name: "private-name" },
       nested: {
         email: "operator@example.invalid",
         session_id: "nested-session-value",

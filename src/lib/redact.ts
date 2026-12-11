@@ -56,6 +56,7 @@ function isSensitiveKey(key: string): boolean {
   if (
     normalized === "authorization" ||
     normalized === "auth" ||
+    normalized === "user" ||
     normalized.startsWith("authorization") ||
     normalized.startsWith("authentication") ||
     /^auth(?:header|token|code|secret|credential|key)$/.test(normalized) ||
