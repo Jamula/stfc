@@ -270,7 +270,34 @@ describe("degraded-gift-alert", () => {
     assert.deepEqual(closeCalls, [
       {
         number: 42,
-        comment: "No unresolved gift-claim failure state remains as of https://github.com/Jamula/stfc/actions/runs/11 — closing automatically.",
+        comment: "No gift claim failure streak meets the 3-failure alert threshold as of https://github.com/Jamula/stfc/actions/runs/11 — closing automatically.",
+      },
+    ]);
+  });
+
+  it("auto-resolves the alert while sub-threshold retained streaks remain degraded", () => {
+    const closeCalls: Array<{ number: number; comment: string }> = [];
+    const result = syncDegradedGiftAlert({
+      state: {
+        version: 3,
+        accounts: {
+          accountHash: {
+            "771": { streak: PERSISTENT_TRANSIENT_RUNS - 1, title: "30 Day Loyalty Chest" },
+          },
+        },
+      },
+      runUrl: "https://github.com/Jamula/stfc/actions/runs/12",
+      listIssues: () => [{ number: 42, title: DEGRADED_ALERT_TITLE, labels: DEGRADED_ALERT_LABELS }],
+      closeIssue: (number, comment) => closeCalls.push({ number, comment }),
+      log: () => {},
+    });
+
+    assert.equal(result.status, "resolved");
+    assert.deepEqual(closeCalls, [
+      {
+        number: 42,
+        comment:
+          "No gift claim failure streak meets the 3-failure alert threshold as of https://github.com/Jamula/stfc/actions/runs/12 — closing automatically.",
       },
     ]);
   });

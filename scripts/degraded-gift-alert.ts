@@ -125,7 +125,7 @@ export function syncDegradedGiftAlert(options: DegradedAlertOptions = {}): Degra
       listIssues: options.listIssues,
       closeIssue: options.closeIssue,
       runUrl,
-      resolutionComment: `No unresolved gift-claim failure state remains as of ${runUrl} — closing automatically.`,
+      resolutionComment: `No gift claim failure streak meets the ${PERSISTENT_TRANSIENT_RUNS}-failure alert threshold as of ${runUrl} — closing automatically.`,
       log,
     });
     return { status: result.status === "closed" ? "resolved" : result.status, persistentCount: 0 };
