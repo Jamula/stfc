@@ -95,6 +95,19 @@ describe("redactString", () => {
       '{"id_token":"[REDACTED]","player_token":"[REDACTED]","session_token":"[REDACTED]"}',
     );
   });
+
+  it("redacts identifiers embedded in free-form text", () => {
+    const input =
+      "request failed for account_id=12345678, playerId=player-secret, " +
+      "identityId=identity-secret, and email=operator@example.invalid";
+    const out = redactString(input);
+
+    assert.doesNotMatch(out, /12345678|player-secret|identity-secret|operator@example\.invalid/);
+    assert.match(out, /account_id=\[REDACTED-ID\]/);
+    assert.match(out, /playerId=\[REDACTED-ID\]/);
+    assert.match(out, /identityId=\[REDACTED-ID\]/);
+    assert.match(out, /email=\[REDACTED\]/);
+  });
 });
 
 describe("redactValue", () => {

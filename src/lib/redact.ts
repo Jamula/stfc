@@ -5,8 +5,22 @@
 const JWT_RE = /\b[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const AUTH_HEADER_RE =
   /(authorization\s*["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Bot)\s+)?(?!["']?\[REDACTED\])[^"',\s}]+/gi;
+const IDENTIFIER_KEY_PATTERN =
+  "(?:account[_-]?id|player[_-]?id|user[_-]?id|alliance[_-]?id|scopely[_-]?id|identity[_-]?id|order[_-]?id|transaction[_-]?id)";
 const CREDENTIAL_KEY_PATTERN =
-  "(?:access[_-]?token|refresh[_-]?token|id[_-]?token|player[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?key|auth(?:entication|orization)?(?:[_-]?code|[_-]?token)?|bearer|client[_-]?secret|credential|password|secret|session|sig(?:nature)?|token)";
+  "(?:access[_-]?token|refresh[_-]?token|id[_-]?token|player[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?key|auth(?:entication|orization)?(?:[_-]?code|[_-]?token)?|bearer|client[_-]?secret|email|receipt|credential|password|secret|session|sig(?:nature)?|token)";
+const DOUBLE_QUOTED_IDENTIFIER_RE = new RegExp(
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
+  "gi",
+);
+const SINGLE_QUOTED_IDENTIFIER_RE = new RegExp(
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b'?)(\\s*[:=]\\s*)'(?:(?:\\\\.)|[^'\\\\])*'`,
+  "gi",
+);
+const UNQUOTED_IDENTIFIER_RE = new RegExp(
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)([^"'\\s&#)}\\[\\],]+)`,
+  "gi",
+);
 const DOUBLE_QUOTED_CREDENTIAL_RE = new RegExp(
   `(\\b${CREDENTIAL_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
   "gi",
@@ -44,6 +58,15 @@ function isSensitiveKey(key: string): boolean {
 
 export function redactString(input: string): string {
   return input
+    .replace(DOUBLE_QUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}"[REDACTED-ID]"`,
+    )
+    .replace(SINGLE_QUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}'[REDACTED-ID]'`,
+    )
+    .replace(UNQUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}[REDACTED-ID]`,
+    )
     .replace(DOUBLE_QUOTED_CREDENTIAL_RE, (_match, key: string, separator: string) =>
       `${key}${separator}"[REDACTED]"`,
     )

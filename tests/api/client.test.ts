@@ -384,6 +384,27 @@ describe("ApiClient", () => {
     );
   });
 
+  it("500 response diagnostics redact identifiers embedded in JSON text", async () => {
+    const accountId = "12345678";
+    const playerId = "player-secret";
+    mockFetch(() =>
+      jsonResponse(500, {
+        message: `request failed for account_id=${accountId} playerId=${playerId}`,
+      }),
+    );
+    const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+    await assert.rejects(
+      () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+      (err: unknown) => {
+        assert.ok(err instanceof TransientError);
+        assert.doesNotMatch(err.message, new RegExp(`${accountId}|${playerId}`));
+        assert.match(err.message, /account_id=\[REDACTED-ID\]/);
+        assert.match(err.message, /playerId=\[REDACTED-ID\]/);
+        return true;
+      },
+    );
+  });
+
   it("500 response diagnostics honor the 500-character body boundary", async () => {
     for (const length of [499, 500, 501]) {
       const wrapperLength = JSON.stringify({ padding: "" }).length;
