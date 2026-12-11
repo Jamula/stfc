@@ -246,17 +246,22 @@ jobs:
         if: always() && steps.redeem.outputs.exit_code == '2'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
+          TITLE: "STFC token rejected — redemption is stopped until the selected account-token source is refreshed"
+          LEGACY_TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
           REQUIRED_LABELS: "bug"
+          TOKEN_SOURCE: ${{ steps.token_source.outputs.source }}
         run: |
           set -euo pipefail
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          source_evidence=$(node scripts/dead-token-alert.ts describe-source)
           existing=$(node scripts/dead-token-alert.ts find)
 
           if [ -n "$existing" ]; then
             echo "Alert already open as #$existing — not filing a duplicate."
-            printf 'Token still rejected as of %s\n' "$run_url" \
-              | gh issue comment "$existing" --body-file -
+            {
+              printf 'Token still rejected as of %s\n\n' "$run_url"
+              printf '%s\n' "$source_evidence"
+            } | gh issue comment "$existing" --body-file -
             exit 0
           fi
 
@@ -271,11 +276,7 @@ jobs:
             echo "\`GET /offers/gifts?available=true\` returns 401. Trust this alert over"
             echo "the \`exp\` claim."
             echo ""
-            echo "To fix, open the authenticated control panel and use the"
-            echo "STFC token update tab to sign in and refresh the account."
-            echo ""
-            echo "The workflow reads tokens from private Azure Blob Storage; the PWA"
-            echo "updates that store without displaying or logging the token."
+            echo "$source_evidence"
             echo ""
             echo "Close this issue once a run claims gifts again."
           } > /tmp/alert-body.md
@@ -298,9 +299,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
+          TITLE: "STFC token rejected — redemption is stopped until the selected account-token source is refreshed"
+          LEGACY_TITLE: "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed"
           REQUIRED_LABELS: "bug"
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TOKEN_SOURCE: ${{ steps.token_source.outputs.source }}
         run: node scripts/dead-token-alert.ts resolve
 
       - name: Sync persistent degraded-gift alert
