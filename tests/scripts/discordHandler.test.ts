@@ -119,6 +119,20 @@ describe("scripts/discord-handler.ts", () => {
     assert.ok(source.includes('["push", "--no-verify", "origin", `HEAD:${ref}`]'));
   });
 
+  it("routes every game-state publication through the recovery helper", () => {
+    const source = readFileSync("scripts/discord-handler.ts", "utf8");
+    assert.equal(
+      source.match(/await publishAutomationStateCommit\(\{/g)?.length,
+      4,
+      "pre-upload, preserved, final, and cleanup commits must share publication recovery",
+    );
+    assert.equal(
+      source.match(/\["push", "--no-verify", "origin", `HEAD:\$\{ref\}`\]/g)?.length,
+      1,
+      "the hook bypass belongs only to the shared publication helper",
+    );
+  });
+
   it("reservation prep allows an orphan automation-state worktree", async () => {
     const calls: string[][] = [];
     const hasHead = await mod.prepareReservationWorktree(
@@ -151,6 +165,71 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(commit, "abc123");
     assert.equal(calls.some((args) => args[0] === "commit"), false);
     assert.equal(calls.some((args) => args[0] === "push"), false);
+  });
+
+  it("clearing a preserved reservation stages the reconciled daily index", async () => {
+    const registryPath = "data/discord/game-state/_verification-reservations.json";
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const r2Key = "2026-06-02/064800000-state.png";
+    const mem = createMemFs({
+      [registryPath]: JSON.stringify({
+        version: 1,
+        reservations: [{
+          r2_key: r2Key,
+          sha256: "abc123",
+          status: "verification-preserved",
+          reconciliation: "required",
+        }],
+      }),
+      [indexPath]: JSON.stringify({
+        files: [{
+          filename: "064800000-state.png",
+          captured_at: "2026-06-02T06:48:00Z",
+          uploader: "captain",
+          note: "fixture",
+          size_bytes: 5,
+          status: "verification-preserved",
+          r2_bucket: "stfc-game-state",
+          r2_key: r2Key,
+          sha256: "abc123",
+          verification: "preserved",
+          reconciliation: "required",
+        }],
+      }),
+    });
+    const calls: string[][] = [];
+
+    const commit = await mod.clearPostOutcomeReservation({
+      r2Key,
+      ref: "automation-state",
+      runGit: async (args) => {
+        calls.push(args);
+        if (args[0] === "rev-parse") return "abc123";
+        return "";
+      },
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      renameImpl: mem.rename,
+      runArtifactHygieneImpl: async () => {},
+    });
+
+    assert.equal(commit, "abc123");
+    assert.deepEqual(
+      calls.filter((args) => args[0] === "add"),
+      [
+        ["add", "--", registryPath],
+        ["add", "--", indexPath],
+      ],
+    );
+    assert.equal(calls.some((args) => args[0] === "push"), true);
+    assert.deepEqual(
+      JSON.parse(await mem.readFile(registryPath, "utf8")),
+      { version: 1, reservations: [] },
+    );
+    const index = JSON.parse(await mem.readFile(indexPath, "utf8"));
+    assert.equal(index.files[0].status, "captured");
+    assert.equal(index.files[0].reconciliation, "satisfied");
+    assert.equal(index.files[0].verification, "retrieved-byte-match");
   });
 
   it("redeem-status command reads history and patches Discord", async () => {
