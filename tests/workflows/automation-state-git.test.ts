@@ -407,10 +407,11 @@ describe("automation-state linked-worktree bootstrap", () => {
           ref: "automation-state",
           relativePaths: [registryPath],
           runGit,
-          validateReconciliationImpl: () =>
+          validateRemoteStateImpl: ({ remoteCommit }) =>
             rejectRemoteReservationReplayOnRoot({
               ref: "automation-state",
               runGit,
+              remoteCommit,
             }),
         }),
         /refusing orphan registry replay before R2 upload/,

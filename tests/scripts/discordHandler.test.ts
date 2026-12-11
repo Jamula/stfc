@@ -133,7 +133,7 @@ describe("scripts/discord-handler.ts", () => {
     );
     assert.match(
       source,
-      /validateReconciliationImpl:\s*\(\) =>\s*rejectRemoteReservationReplayOnRoot/,
+      /validateRemoteStateImpl:\s*\(\{\s*remoteCommit:[^}]+\}\) =>\s*rejectRemoteReservationReplayOnRoot/,
       "pre-upload publication must reject destructive orphan registry replay",
     );
   });
@@ -167,6 +167,33 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(publication.attempts, 2);
     assert.equal(pushes, 2);
     assert.equal(reconciliations, 1);
+  });
+
+  it("compacts production Git error prefixes before uncertainty limits", async () => {
+    await assert.rejects(
+      mod.publishAutomationStateCommit({
+        stateDir: process.cwd(),
+        ref: "automation-state",
+        relativePaths: ["state.json"],
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123\n";
+          if (args[0] === "push") throw new Error("push acknowledgement lost");
+          if (args[0] === "-C" && args[2] === "merge-base") {
+            throw new Error(
+              `git -C ${"long-worktree-path/".repeat(20)} fetch origin refs/heads/automation-state:refs/remotes/origin/automation-state failed: fatal: remote unavailable`,
+            );
+          }
+          return "";
+        },
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof Error);
+        assert.match(error.message, /fatal: remote unavailable/);
+        assert.doesNotMatch(error.message, /long-worktree-path/);
+        assert.match(error.message, /automation-state commit abc123 remained uncertain after attempt 1/);
+        return true;
+      },
+    );
   });
 
   it("surfaces the actionable pre-upload publication cause", async () => {
@@ -631,6 +658,91 @@ describe("scripts/discord-handler.ts", () => {
       "peer.png",
       "064800000-state.png",
     ]);
+  });
+
+  it("removes the request reservation after pre-PUT revalidation failure", async () => {
+    const registryPath = "data/discord/game-state/_verification-reservations.json";
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const r2Key = "2026-06-02/064800000-state.png";
+
+    for (const cleanupFails of [false, true]) {
+      const mem = createMemFs();
+      let r2Requests = 0;
+      let pushes = 0;
+      let discordResponse = "";
+      const code = await mod.runCli({
+        env: baseEnv(gameStatePayload()),
+        nowFn: () => new Date("2026-06-02T06:48:00Z"),
+        readFileImpl: mem.readFile,
+        writeFileImpl: mem.writeFile,
+        mkdirImpl: mem.mkdir,
+        renameImpl: mem.rename,
+        rmImpl: mem.rm,
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123\n";
+          if (args[0] === "push") pushes += 1;
+          return "";
+        },
+        persistPrePutReservationImpl: async () => {
+          mem.files.set(registryPath, JSON.stringify({
+            version: 1,
+            reservations: [{ r2_key: r2Key }],
+          }));
+          mem.files.set(indexPath, JSON.stringify({
+            files: Array.from({ length: 20 }, (_, index) => ({
+              filename: `peer-${index}.png`,
+              captured_at: "2026-06-02T06:47:00Z",
+              uploader: "peer",
+              note: "peer capture",
+              size_bytes: 1,
+            })),
+          }));
+          return "reservation";
+        },
+        ...(cleanupFails
+          ? {
+              clearPostOutcomeReservationImpl: async () => {
+                throw new Error("cleanup push rejected");
+              },
+            }
+          : {}),
+        runArtifactHygieneImpl: async () => {},
+        fetchImpl: async (url: string, init: any) => {
+          if (isHost(url, "cdn.discordapp.com")) {
+            return {
+              ok: true,
+              status: 200,
+              url,
+              headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+            r2Requests += 1;
+            return { ok: true, status: 200, text: async () => "" };
+          }
+          discordResponse = String(init.body);
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        stdout: makeStdout().stream,
+        stderr: makeStdout().stream,
+      });
+
+      assert.equal(code, 1);
+      assert.equal(r2Requests, 0);
+      assert.match(discordResponse, /daily file cap exceeded \(20 files\)/);
+      if (cleanupFails) {
+        assert.match(discordResponse, /reservation cleanup failed: cleanup push rejected/);
+      } else {
+        assert.match(discordResponse, /reservation cleanup completed/);
+        assert.equal(pushes, 1);
+        assert.deepEqual(
+          JSON.parse(await mem.readFile(registryPath, "utf8")).reservations,
+          [],
+        );
+      }
+    }
   });
 
   it("game-state verifies uploaded R2 bytes before writing git metadata", async () => {

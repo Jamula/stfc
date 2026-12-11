@@ -130,6 +130,11 @@ export type ReconcileAutomationStateLike = (args: {
   stateDir: string;
   ref: string;
   relativePaths: string[];
+  validateRemoteStateImpl?: (args: {
+    stateDir: string;
+    ref: string;
+    remoteCommit: string;
+  }) => Promise<void>;
 }) => Promise<string>;
 export type RunArtifactHygieneLike = () => Promise<void>;
 
@@ -171,7 +176,7 @@ export async function publishAutomationStateCommit({
   relativePaths,
   runGit,
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
-  validateReconciliationImpl,
+  validateRemoteStateImpl,
   maxAttempts = 3,
 }: {
   stateDir: string;
@@ -179,7 +184,11 @@ export async function publishAutomationStateCommit({
   relativePaths: string[];
   runGit: RunGitLike;
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
-  validateReconciliationImpl?: () => Promise<void>;
+  validateRemoteStateImpl?: (args: {
+    stateDir: string;
+    ref: string;
+    remoteCommit: string;
+  }) => Promise<void>;
   maxAttempts?: number;
 }): Promise<{ commit: string; attempts: number; confirmedAfterPushFailure: boolean }> {
   if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
@@ -234,8 +243,12 @@ export async function publishAutomationStateCommit({
       }
 
       try {
-        await validateReconciliationImpl?.();
-        await reconcileAutomationStateImpl({ stateDir, ref, relativePaths });
+        await reconcileAutomationStateImpl({
+          stateDir,
+          ref,
+          relativePaths,
+          validateRemoteStateImpl,
+        });
       } catch (reconcileError: unknown) {
         throw new AutomationStatePublicationError({
           message: `automation-state push recovery failed after attempt ${attempt}: ${errorText(reconcileError, "reconcile failed", 500)}`,
@@ -268,6 +281,7 @@ export interface HandleGameStateOptions {
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
   runArtifactHygieneImpl?: RunArtifactHygieneLike;
   persistPrePutReservationImpl?: typeof persistPrePutReservation;
+  clearPostOutcomeReservationImpl?: typeof clearPostOutcomeReservation;
 }
 
 export interface ResolveResponseTextOptions {
@@ -290,6 +304,7 @@ export interface ResolveResponseTextOptions {
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
   runArtifactHygieneImpl?: RunArtifactHygieneLike;
   persistPrePutReservationImpl?: typeof persistPrePutReservation;
+  clearPostOutcomeReservationImpl?: typeof clearPostOutcomeReservation;
 }
 
 export interface RunCliOptions {
@@ -306,6 +321,7 @@ export interface RunCliOptions {
   reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
   runArtifactHygieneImpl?: RunArtifactHygieneLike;
   persistPrePutReservationImpl?: typeof persistPrePutReservation;
+  clearPostOutcomeReservationImpl?: typeof clearPostOutcomeReservation;
   stdout?: { write: (chunk: string) => unknown };
   stderr?: { write: (chunk: string) => unknown };
 }
@@ -458,7 +474,10 @@ function gitErrorText(input: unknown, fallback = "unknown", maxLength = 240): st
     : typeof input === "string"
       ? input
       : fallback;
-  const compact = raw.replace(/^Command failed:\s+git[^\n]*(?:\n|$)/i, "").trim();
+  const compact = raw
+    .replace(/^Command failed:\s+git[^\n]*(?:\n|$)/i, "")
+    .replace(/^git\b.*? failed:\s*/i, "")
+    .trim();
   return sanitizeLine(compact || raw, fallback, maxLength);
 }
 
@@ -1253,14 +1272,16 @@ export async function prepareReservationWorktree(
 export async function rejectRemoteReservationReplayOnRoot({
   ref,
   runGit,
+  remoteCommit,
 }: {
   ref: string;
   runGit: RunGitLike;
+  remoteCommit?: string;
 }): Promise<void> {
   const headLine = await runGit(["rev-list", "--parents", "-n", "1", "HEAD"]);
   if (headLine.trim().split(/\s+/).length > 1) return;
 
-  const remoteRef = `origin/${ref}`;
+  const remoteRef = remoteCommit ?? `origin/${ref}`;
   const registryPaths = (
     await runGit([
       "ls-tree",
@@ -1560,8 +1581,12 @@ export async function persistPrePutReservation({
       relativePaths: [GAME_STATE_RESERVATIONS_PATH],
       runGit,
       reconcileAutomationStateImpl,
-      validateReconciliationImpl: () =>
-        rejectRemoteReservationReplayOnRoot({ ref, runGit }),
+      validateRemoteStateImpl: ({ remoteCommit: reconciledRemoteCommit }) =>
+        rejectRemoteReservationReplayOnRoot({
+          ref,
+          runGit,
+          remoteCommit: reconciledRemoteCommit,
+        }),
     });
   } catch (pushError: unknown) {
     const outcome =
@@ -1728,6 +1753,7 @@ async function handleGameStateCommand({
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
   runArtifactHygieneImpl = defaultRunArtifactHygiene,
   persistPrePutReservationImpl = persistPrePutReservation,
+  clearPostOutcomeReservationImpl = clearPostOutcomeReservation,
 }: HandleGameStateOptions): Promise<{
   responseText: string;
   outFile: string;
@@ -1810,6 +1836,7 @@ async function handleGameStateCommand({
       ? attachment.content_type
       : responseContentType;
   const uploadSha256 = sha256Hex(buffer);
+  let preUploadReservationPublished = false;
   if (
     runGit === defaultRunGit ||
     persistPrePutReservationImpl !== persistPrePutReservation
@@ -1836,18 +1863,52 @@ async function handleGameStateCommand({
       runArtifactHygieneImpl,
       reconcileAutomationStateImpl,
     });
+    preUploadReservationPublished = true;
   }
-  const refreshedIndex = await readDailyIndex(indexPath, readFileImpl);
-  assertDailyIndexHasNoPreservedReservations(indexPath, refreshedIndex);
-  const indexDoc = appendDailyIndexEntry(
-    { files: [...refreshedIndex.files] },
-    indexEntry,
-  );
-  const manifestDoc = await readDailyManifest(
-    manifestPath,
-    readFileImpl,
-    r2Config.bucket,
-  );
+  let indexDoc: ReturnType<typeof appendDailyIndexEntry>;
+  let manifestDoc: Awaited<ReturnType<typeof readDailyManifest>>;
+  try {
+    const refreshedIndex = await readDailyIndex(indexPath, readFileImpl);
+    assertDailyIndexHasNoPreservedReservations(indexPath, refreshedIndex);
+    indexDoc = appendDailyIndexEntry(
+      { files: [...refreshedIndex.files] },
+      indexEntry,
+    );
+    manifestDoc = await readDailyManifest(
+      manifestPath,
+      readFileImpl,
+      r2Config.bucket,
+    );
+  } catch (validationError: unknown) {
+    if (!preUploadReservationPublished) throw validationError;
+    try {
+      await clearPostOutcomeReservationImpl({
+        r2Key,
+        ref,
+        runGit,
+        readFileImpl,
+        writeFileImpl,
+        renameImpl,
+        runArtifactHygieneImpl,
+        reconcileAutomationStateImpl,
+      });
+    } catch (cleanupError: unknown) {
+      throw new R2VerificationFailureError(
+        `R2 pre-upload validation failed: ${errorText(validationError, "invalid refreshed state", 240)}; reservation cleanup failed: ${errorText(cleanupError, "cleanup failed", 240)}; no PUT attempted`,
+        {
+          cleanupOutcome: "failed",
+          cause: new AggregateError([validationError, cleanupError]),
+        },
+      );
+    }
+    throw new R2VerificationFailureError(
+      `R2 pre-upload validation failed: ${errorText(validationError, "invalid refreshed state", 240)}; reservation cleanup completed; no PUT attempted`,
+      {
+        cleanupOutcome: "succeeded",
+        cause: validationError,
+      },
+    );
+  }
   let upload: { bucket: string; key: string; sha256: string; size: number };
   try {
     upload = await uploadR2Object({
@@ -1859,10 +1920,10 @@ async function handleGameStateCommand({
       now,
     });
   } catch (uploadError: unknown) {
-    if (runGit === defaultRunGit) {
+    if (preUploadReservationPublished) {
       const uploadMessage = uploadError instanceof Error ? uploadError.message : String(uploadError);
       if (!/outcome uncertain|possible object at/i.test(uploadMessage)) {
-        await clearPostOutcomeReservation({
+        await clearPostOutcomeReservationImpl({
           r2Key,
           ref,
           runGit,
@@ -1870,6 +1931,7 @@ async function handleGameStateCommand({
           writeFileImpl,
           renameImpl,
           runArtifactHygieneImpl,
+          reconcileAutomationStateImpl,
         });
       }
     }
@@ -2022,8 +2084,8 @@ async function handleGameStateCommand({
         },
       );
     }
-    if (runGit === defaultRunGit) {
-      await clearPostOutcomeReservation({
+    if (preUploadReservationPublished) {
+      await clearPostOutcomeReservationImpl({
         r2Key,
         ref,
         runGit,
@@ -2031,6 +2093,7 @@ async function handleGameStateCommand({
         writeFileImpl,
         renameImpl,
         runArtifactHygieneImpl,
+        reconcileAutomationStateImpl,
       });
     }
     throw new R2VerificationFailureError(
@@ -2130,8 +2193,8 @@ async function handleGameStateCommand({
       throw pushError;
     }
     commitPushed = true;
-    if (runGit === defaultRunGit) {
-      await clearPostOutcomeReservation({
+    if (preUploadReservationPublished) {
+      await clearPostOutcomeReservationImpl({
         r2Key,
         ref,
         runGit,
@@ -2364,6 +2427,7 @@ export async function resolveResponseText({
   reconcileAutomationStateImpl,
   runArtifactHygieneImpl,
   persistPrePutReservationImpl,
+  clearPostOutcomeReservationImpl,
 }: ResolveResponseTextOptions): Promise<string> {
   const command = payload.command;
 
@@ -2401,6 +2465,7 @@ export async function resolveResponseText({
       reconcileAutomationStateImpl,
       runArtifactHygieneImpl,
       persistPrePutReservationImpl,
+      clearPostOutcomeReservationImpl,
     });
     return responseText;
   }
@@ -2422,6 +2487,7 @@ export async function runCli({
   reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
   runArtifactHygieneImpl = defaultRunArtifactHygiene,
   persistPrePutReservationImpl = persistPrePutReservation,
+  clearPostOutcomeReservationImpl = clearPostOutcomeReservation,
   stdout = process.stdout,
   stderr = process.stderr,
 }: RunCliOptions = {}): Promise<number> {
@@ -2471,6 +2537,7 @@ export async function runCli({
       reconcileAutomationStateImpl,
       runArtifactHygieneImpl,
       persistPrePutReservationImpl,
+      clearPostOutcomeReservationImpl,
     });
 
     await postDiscordFollowup({
