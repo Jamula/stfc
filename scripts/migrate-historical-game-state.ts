@@ -2846,9 +2846,8 @@ export async function runHistoricalMigrationCli({
         lifecycleState.apply_state === "applied" &&
         lockedExecution.apply_state === "applied" &&
         lockedExecution.repository_applied;
-      let plan = lockedExecution.plan;
       if (!isFinalized) {
-        plan = await buildHistoricalMigrationPlan({
+        const plan = await buildHistoricalMigrationPlan({
           sourceDir: args.sourceDir,
           bucket: effectiveMigrationBucket(args, env),
         });
