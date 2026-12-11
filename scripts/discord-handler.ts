@@ -2130,6 +2130,7 @@ async function handleGameStateCommand({
   let commitPushed = false;
   let publicationUncertain = false;
   try {
+    // codeql[js/http-to-file-access] - The path and every persisted field are validated and sanitized before this intended metadata write.
     await writeFileImpl(lineagePath, `${JSON.stringify(lineage, null, 2)}\n`, "utf8");
     await writeDailyJsonAtomic(indexPath, indexDoc, writeFileImpl, renameImpl);
     manifestDoc.files.push({

@@ -569,6 +569,9 @@ blob removal.
  `--source-dir ../stfc-automation-state/data/discord/game-state`
 - Plan only (default): `npm run migrate:historical-game-state -- --source-dir ../stfc-automation-state/data/discord/game-state --bucket stfc-game-state`
 - No live R2 or repository mutation occurs in plan mode.
+- Run upload, apply, reconcile, restore, and rollback from a Linux/Codespaces
+  host. The direct CLI refuses mutation on Windows because Node cannot durably
+  fsync a published directory entry there.
 - Mutation is threshold-gated: activation is the 100 MiB storage monitor
   (`STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1`) or an explicit owner
   authorization call (`--owner-authorized`). `--threshold-exceeded` records the
@@ -577,31 +580,58 @@ blob removal.
   `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`, plus Cloudflare R2 credentials:
   `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --out-dir <private-output-dir>`
 - Upload writes `historical-migration-execution.json` outside the repository.
+  The same private output directory also holds a durable lifecycle registry.
+  The execution journal is bound to that registry's absolute path. Keep them
+  together in their original private output directory; independent copies fail
+  closed, and apply or rollback fails if the registry is missing. Interrupted
+  initial-journal publication is resumable before any PUT is attempted.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
 - If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
-  Verify each key by an owner-authorized R2 reconciliation and remove or retain
-  it deliberately; do not edit that state solely to make apply eligible.
+  Independently inspect each R2 key and the exclusive-writer evidence: the
+  conditional PUT reservation, owner-authorized audit record, absence of a
+  competing writer, and the planned bytes, SHA-256, and size. Matching bytes
+  alone do not prove ownership. `--reconcile` does not contact R2 or verify
+  either content or ownership; it only records the independently established
+  `created` or `absent` outcome. Keep the key unresolved when ownership cannot
+  be established; do not edit the state solely to make apply eligible.
 - Apply, upload, reconcile, restore, and rollback use both
   `<execution-file>.lock` and the OS temporary
   `stfc-migration-lifecycle-<identity>.lock` shared lifecycle lock. Remove stale
   lock files only after confirming no migration process is running and
   inspecting the execution journal. Do not remove locks while a process is active.
 - Repository application requires the matching execution file and owner
-  authorization. It writes manifests, lineage JSON, and `_index.json`, removes
-  listed blobs only after metadata and invariants pass, and prints a backup
-  directory:
-  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
+  authorization. It verifies and stages every blob backup, persists the
+  `applying` journal, then writes manifests, lineage JSON, and `_index.json`.
+  It requires an owner-controlled backup parent outside both worktrees and
+  retains that backup until repository publication and R2 recovery are settled.
+  OS temporary storage is not accepted. It removes listed blobs only after
+  metadata and invariants pass:
+  `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json --backup-dir <private-durable-backup-dir>`
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
+- A DELETE failure or crash leaves the key unresolved and journaled before the
+  request. Do not blindly retry it: independently prove that this migration
+  still owns the remote object under the exclusive-writer protocol and verify
+  its planned bytes with an authorized R2 read. Only then may
+  `--reconcile --reconcile-outcome created` retain it for another DELETE; if
+  ownership is uncertain, keep it
+  unresolved. `absent` removes an independently confirmed missing key from the
+  rollback set. Lifecycle state rejects stale execution files once repository
+  application has completed.
 - R2 rollback is rejected after repository application. Restore the repository
   migration and published manifests before retrying R2 rollback. Repository
   rollback is forward-only: inspect and `git revert` the migration commit.
   The apply stage also leaves a local backup outside the repository.
 - If apply is interrupted, run `--restore-repo --owner-authorized --execution-file`
   with the matching source and execution file to restore the retained backup.
-- For a timed-out PUT, reconcile the key with `--reconcile --reconcile-key`
-  and `--reconcile-outcome created|absent` before rollback or apply.
+  Restore preflights the complete retained backup and validates every metadata
+  snapshot and blob against the backup manifest's SHA-256 values before making
+  any repository write.
+- For a timed-out PUT, independently inspect the remote key and compare its
+  bytes, SHA-256, and size to the planned values first. Then record the verified
+  outcome with `--reconcile --reconcile-key` and
+  `--reconcile-outcome created|absent` before rollback or apply.
 
 Do not run upload or apply mode for an owner decision that has not been
 explicitly authorized. There is no workflow trigger and no automatic migration
