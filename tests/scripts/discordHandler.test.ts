@@ -131,6 +131,78 @@ describe("scripts/discord-handler.ts", () => {
       1,
       "the hook bypass belongs only to the shared publication helper",
     );
+    assert.match(
+      source,
+      /validateReconciliationImpl:\s*\(\) =>\s*rejectRemoteReservationReplayOnRoot/,
+      "pre-upload publication must reject destructive orphan registry replay",
+    );
+  });
+
+  it("classifies retry reasons from full Git stderr", async () => {
+    let pushes = 0;
+    let reconciliations = 0;
+    const publication = await mod.publishAutomationStateCommit({
+      stateDir: process.cwd(),
+      ref: "automation-state",
+      relativePaths: ["state.json"],
+      runGit: async (args) => {
+        if (args[0] === "rev-parse") return "abc123\n";
+        if (args[0] === "push") {
+          pushes += 1;
+          if (pushes === 1) {
+            throw new Error(`${"git preamble ".repeat(80)}fetch first`);
+          }
+        }
+        if (args[0] === "-C" && args[2] === "merge-base") {
+          throw Object.assign(new Error("not published"), { code: 1 });
+        }
+        return "";
+      },
+      reconcileAutomationStateImpl: async () => {
+        reconciliations += 1;
+        return "rebased";
+      },
+    });
+
+    assert.equal(publication.attempts, 2);
+    assert.equal(pushes, 2);
+    assert.equal(reconciliations, 1);
+  });
+
+  it("surfaces the actionable pre-upload publication cause", async () => {
+    const mem = createMemFs();
+    await assert.rejects(
+      mod.persistPrePutReservation({
+        r2Bucket: "stfc-game-state",
+        r2Key: "2026-06-02/state.png",
+        sha256: "a".repeat(64),
+        size: 5,
+        capturedAt: "2026-06-02T06:48:00Z",
+        uploader: "captain",
+        note: "fixture",
+        sourceUrl: "https://discord.com/channels/g1/c1/message",
+        filenameOriginal: "state.png",
+        contentType: "image/png",
+        ref: "automation-state",
+        runGit: async (args) => {
+          if (args[0] === "rev-parse") return "abc123";
+          if (args[0] === "rev-list") return "abc123 parent";
+          if (args[0] === "push") throw new Error("non-fast-forward");
+          if (args[0] === "-C" && args[2] === "merge-base") {
+            throw Object.assign(new Error("not published"), { code: 1 });
+          }
+          return "";
+        },
+        readFileImpl: mem.readFile,
+        writeFileImpl: mem.writeFile,
+        renameImpl: mem.rename,
+        runArtifactHygieneImpl: async () => {},
+        reconcileAutomationStateImpl: async () => {
+          throw new Error("permission denied while rebasing");
+        },
+      }),
+      /automation-state push recovery failed after attempt 1: permission denied while rebasing/,
+    );
   });
 
   it("reservation prep allows an orphan automation-state worktree", async () => {
@@ -482,6 +554,83 @@ describe("scripts/discord-handler.ts", () => {
       gitCalls.find((c) => c.args[0] === "push")?.args,
       ["push", "--no-verify", "origin", "HEAD:automation-state"],
     );
+  });
+
+  it("reloads daily metadata after pre-upload reservation recovery", async () => {
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const manifestPath = "data/discord/game-state/2026-06-02/manifest.json";
+    const peerEntry = {
+      filename: "peer.png",
+      captured_at: "2026-06-02T06:47:00Z",
+      uploader: "peer",
+      note: "peer capture",
+      size_bytes: 3,
+      r2_bucket: "stfc-game-state",
+      r2_key: "2026-06-02/peer.png",
+      sha256: "a".repeat(64),
+    };
+    const mem = createMemFs();
+    let reservationPublishes = 0;
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123\n" : "",
+      persistPrePutReservationImpl: async () => {
+        reservationPublishes += 1;
+        mem.files.set(indexPath, JSON.stringify({ files: [peerEntry] }));
+        mem.files.set(manifestPath, JSON.stringify({
+          version: 1,
+          bucket: "stfc-game-state",
+          files: [peerEntry],
+        }));
+        return "peer-reservation";
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    assert.equal(reservationPublishes, 1);
+    const index = JSON.parse(await mem.readFile(indexPath, "utf8"));
+    const manifest = JSON.parse(await mem.readFile(manifestPath, "utf8"));
+    assert.deepEqual(index.files.map((file: { filename: string }) => file.filename), [
+      "peer.png",
+      "064800000-state.png",
+    ]);
+    assert.deepEqual(manifest.files.map((file: { filename: string }) => file.filename), [
+      "peer.png",
+      "064800000-state.png",
+    ]);
   });
 
   it("game-state verifies uploaded R2 bytes before writing git metadata", async () => {
@@ -1588,6 +1737,14 @@ describe("scripts/discord-handler.ts", () => {
           assert.equal(index.files[0].r2_key, "2026-06-02/064800000-state.png");
           const registry = JSON.parse(await git(scratch, ["--git-dir", remote, "show", "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json"]));
           assert.equal(registry.reservations[0].r2_key, "2026-06-02/064800000-state.png");
+          assert.match(
+            stderr.text(),
+            /automation-state commit [0-9a-f]{40} remained uncertain after attempt [12]/,
+          );
+          assert.match(
+            response,
+            /automation-state commit [0-9a-f]{40} remained uncertain after attempt [12]/,
+          );
           assert.match(stderr.text(), /remote unavailable|push acknowledgement lost/);
           assert.match(response, /remote unavailable|push acknowledgement lost/);
         }

@@ -9,7 +9,10 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { execFileSync, spawnSync } from "node:child_process";
-import { publishAutomationStateCommit } from "../../scripts/discord-handler.ts";
+import {
+  publishAutomationStateCommit,
+  rejectRemoteReservationReplayOnRoot,
+} from "../../scripts/discord-handler.ts";
 import { isAutomationStateCommitPublished, reconcileAutomationStateAfterPushFailure } from "../../scripts/automation-state-retry.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
@@ -332,6 +335,97 @@ describe("automation-state linked-worktree bootstrap", () => {
           "refs/heads/automation-state:data/discord/game-state/_verification-reservations.json",
         ),
         '{"version":1,"reservations":[{"r2_key":"2026-06-02/state.png"}]}',
+      );
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to overwrite a winning remote reservation during orphan replay", async () => {
+    const scratch = mkdtempSync(path.join(SCRATCH_ROOT, "automation-state-root-reservation-"));
+    try {
+      const remote = path.join(scratch, "remote.git");
+      const seed = path.join(scratch, "seed");
+      const writer = path.join(scratch, "writer");
+      const registryPath = "data/discord/game-state/_verification-reservations.json";
+
+      git(scratch, "init", "--bare", remote);
+      mkdirSync(seed);
+      git(seed, "init", "-b", "automation-state");
+      git(seed, "config", "user.name", "Peer");
+      git(seed, "config", "user.email", "peer@example.invalid");
+      mkdirSync(path.join(seed, "data", "discord", "game-state"), { recursive: true });
+      writeFileSync(
+        path.join(seed, registryPath),
+        '{"version":1,"reservations":[{"r2_key":"2026-06-02/peer.png"}]}\n',
+      );
+      git(seed, "add", registryPath);
+      git(seed, "commit", "--no-verify", "-m", "peer reservation root");
+      git(seed, "remote", "add", "origin", remote);
+      git(seed, "push", "origin", "HEAD:automation-state");
+
+      mkdirSync(writer);
+      git(writer, "init", "-b", "automation-state");
+      git(writer, "config", "user.name", "Writer");
+      git(writer, "config", "user.email", "writer@example.invalid");
+      git(writer, "remote", "add", "origin", remote);
+      mkdirSync(path.join(writer, "data", "discord", "game-state"), { recursive: true });
+      writeFileSync(
+        path.join(writer, registryPath),
+        '{"version":1,"reservations":[{"r2_key":"2026-06-02/local.png"}]}\n',
+      );
+      git(writer, "add", registryPath);
+      git(writer, "commit", "--no-verify", "-m", "local reservation root");
+
+      let pushAttempts = 0;
+      const runGit: Parameters<typeof publishAutomationStateCommit>[0]["runGit"] =
+        async (args) => {
+          const normalized =
+            args[0] === "-C" && path.resolve(args[1] ?? "") === path.resolve(writer)
+              ? args.slice(2)
+              : args;
+          if (normalized[0] === "push") pushAttempts += 1;
+          try {
+            return git(writer, ...normalized);
+          } catch (error: unknown) {
+            if (
+              normalized[0] === "merge-base" &&
+              error &&
+              typeof error === "object" &&
+              "status" in error &&
+              error.status === 1
+            ) {
+              throw Object.assign(new Error("not published"), { code: 1 });
+            }
+            throw error;
+          }
+        };
+
+      await assert.rejects(
+        publishAutomationStateCommit({
+          stateDir: writer,
+          ref: "automation-state",
+          relativePaths: [registryPath],
+          runGit,
+          validateReconciliationImpl: () =>
+            rejectRemoteReservationReplayOnRoot({
+              ref: "automation-state",
+              runGit,
+            }),
+        }),
+        /refusing orphan registry replay before R2 upload/,
+      );
+
+      assert.equal(pushAttempts, 1);
+      assert.equal(
+        git(
+          scratch,
+          "--git-dir",
+          remote,
+          "show",
+          `refs/heads/automation-state:${registryPath}`,
+        ),
+        '{"version":1,"reservations":[{"r2_key":"2026-06-02/peer.png"}]}',
       );
     } finally {
       rmSync(scratch, { recursive: true, force: true });
