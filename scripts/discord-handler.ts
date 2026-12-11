@@ -133,6 +133,115 @@ export type ReconcileAutomationStateLike = (args: {
 }) => Promise<string>;
 export type RunArtifactHygieneLike = () => Promise<void>;
 
+export class AutomationStatePublicationError extends Error {
+  readonly publicationUncertain: boolean;
+  readonly attempts: number;
+  readonly pushError: unknown;
+  readonly confirmationError?: unknown;
+  readonly reconcileError?: unknown;
+
+  constructor({
+    message,
+    publicationUncertain,
+    attempts,
+    pushError,
+    confirmationError,
+    reconcileError,
+  }: {
+    message: string;
+    publicationUncertain: boolean;
+    attempts: number;
+    pushError: unknown;
+    confirmationError?: unknown;
+    reconcileError?: unknown;
+  }) {
+    super(message);
+    this.name = "AutomationStatePublicationError";
+    this.publicationUncertain = publicationUncertain;
+    this.attempts = attempts;
+    this.pushError = pushError;
+    this.confirmationError = confirmationError;
+    this.reconcileError = reconcileError;
+  }
+}
+
+export async function publishAutomationStateCommit({
+  stateDir,
+  ref,
+  relativePaths,
+  runGit,
+  reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
+  maxAttempts = 3,
+}: {
+  stateDir: string;
+  ref: string;
+  relativePaths: string[];
+  runGit: RunGitLike;
+  reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
+  maxAttempts?: number;
+}): Promise<{ commit: string; attempts: number; confirmedAfterPushFailure: boolean }> {
+  if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+    throw new Error("maxAttempts must be a positive integer");
+  }
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const commit = (await runGit(["rev-parse", "HEAD"])).trim();
+    try {
+      await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+      return { commit, attempts: attempt, confirmedAfterPushFailure: false };
+    } catch (pushError: unknown) {
+      let published: boolean;
+      try {
+        published = await isAutomationStateCommitPublished({
+          stateDir,
+          ref,
+          commit,
+          runGitImpl: runGit,
+        });
+      } catch (confirmationError: unknown) {
+        throw new AutomationStatePublicationError({
+          message: `confirmation error: ${errorText(confirmationError, "unknown", 120)}; push error: ${errorText(pushError, "unknown", 120)}; automation-state commit ${commit} remained uncertain after attempt ${attempt}`,
+          publicationUncertain: true,
+          attempts: attempt,
+          pushError,
+          confirmationError,
+        });
+      }
+
+      if (published) {
+        return { commit, attempts: attempt, confirmedAfterPushFailure: true };
+      }
+
+      const pushMessage = errorText(pushError, "push failed", 500);
+      if (
+        attempt === maxAttempts ||
+        !/non-fast-forward|fetch first|rejected/i.test(pushMessage)
+      ) {
+        throw new AutomationStatePublicationError({
+          message: `automation-state commit ${commit} was not published after push attempt ${attempt}: ${pushMessage}`,
+          publicationUncertain: false,
+          attempts: attempt,
+          pushError,
+        });
+      }
+
+      try {
+        await reconcileAutomationStateImpl({ stateDir, ref, relativePaths });
+      } catch (reconcileError: unknown) {
+        throw new AutomationStatePublicationError({
+          message: `automation-state push recovery failed after attempt ${attempt}: ${errorText(reconcileError, "reconcile failed", 500)}`,
+          publicationUncertain: false,
+          attempts: attempt,
+          pushError,
+          reconcileError,
+        });
+      }
+    }
+  }
+
+  throw new Error("unreachable automation-state publication state");
+}
+
 export interface HandleGameStateOptions {
   payload: DiscordClientPayload;
   repo: string;
@@ -1221,42 +1330,30 @@ export async function persistPreservedR2Reservation({
   });
 
   try {
-    await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+    await publishAutomationStateCommit({
+      stateDir: process.cwd(),
+      ref,
+      relativePaths: [indexPath, GAME_STATE_RESERVATIONS_PATH],
+      runGit,
+      reconcileAutomationStateImpl,
+    });
     return (await runGit(["rev-parse", "HEAD"])).trim();
   } catch (pushError: unknown) {
-    let publicationConfirmed: boolean;
-    try {
-      publicationConfirmed = await isAutomationStateCommitPublished({
-        stateDir: process.cwd(),
-        ref,
-        commit: (await runGit(["rev-parse", "HEAD"])).trim(),
-        runGitImpl: runGit === defaultRunGit ? undefined : runGit,
-      });
-    } catch (confirmationError: unknown) {
+    if (
+      pushError instanceof AutomationStatePublicationError &&
+      pushError.publicationUncertain
+    ) {
       throw new R2VerificationFailureError(
-        `R2 reconciliation reservation publication uncertain; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}; confirmation failed`,
+        `R2 reconciliation reservation publication uncertain: ${errorText(pushError, "confirmation failed", 500)}; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}`,
         {
           preserveObject: true,
           recoveryLocation: `${r2Bucket}/${r2Key}`,
           cleanupOutcome: "not attempted",
-          cause: new AggregateError([pushError, confirmationError]),
+          cause: pushError,
         },
       );
     }
-
-    if (publicationConfirmed) {
-      return (await runGit(["rev-parse", "HEAD"])).trim();
-    }
-    const message = pushError instanceof Error ? pushError.message : String(pushError);
-    if (/non-fast-forward|fetch first|rejected/i.test(message)) {
-      await reconcileAutomationStateImpl({
-        stateDir: process.cwd(),
-        ref,
-        relativePaths: [indexPath, GAME_STATE_RESERVATIONS_PATH],
-      });
-      await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
-      return (await runGit(["rev-parse", "HEAD"])).trim();
-    }
+    const message = errorText(pushError, "push failed", 500);
     throw new R2VerificationFailureError(
       `R2 reconciliation reservation publication failed; object location: ${r2Bucket}/${r2Key}; index: ${indexPath}; push error: ${message}`,
       {
@@ -1297,6 +1394,7 @@ async function persistPrePutReservation({
   writeFileImpl,
   renameImpl,
   runArtifactHygieneImpl = defaultRunArtifactHygiene,
+  reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
 }: {
   r2Bucket: string;
   r2Key: string;
@@ -1317,6 +1415,7 @@ async function persistPrePutReservation({
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
   runArtifactHygieneImpl?: RunArtifactHygieneLike;
+  reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1364,10 +1463,20 @@ async function persistPrePutReservation({
   });
 
   try {
-    await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+    await publishAutomationStateCommit({
+      stateDir: process.cwd(),
+      ref,
+      relativePaths: [GAME_STATE_RESERVATIONS_PATH],
+      runGit,
+      reconcileAutomationStateImpl,
+    });
   } catch (pushError: unknown) {
+    const outcome =
+      pushError instanceof AutomationStatePublicationError && pushError.publicationUncertain
+        ? "uncertain"
+        : "failed";
     throw new R2VerificationFailureError(
-      `R2 pre-upload reservation publication failed; object location: ${r2Bucket}/${r2Key}; registry: ${GAME_STATE_RESERVATIONS_PATH}; no PUT attempted`,
+      `R2 pre-upload reservation publication ${outcome}; object location: ${r2Bucket}/${r2Key}; registry: ${GAME_STATE_RESERVATIONS_PATH}; no PUT attempted`,
       {
         preserveObject: true,
         recoveryLocation: `${r2Bucket}/${r2Key}`,
@@ -1387,6 +1496,7 @@ export async function clearPostOutcomeReservation({
   writeFileImpl,
   renameImpl,
   runArtifactHygieneImpl = defaultRunArtifactHygiene,
+  reconcileAutomationStateImpl = reconcileAutomationStateAfterPushFailure,
 }: {
   r2Key: string;
   ref: string;
@@ -1395,6 +1505,7 @@ export async function clearPostOutcomeReservation({
   writeFileImpl: WriteFileLike;
   renameImpl: RenameLike;
   runArtifactHygieneImpl?: RunArtifactHygieneLike;
+  reconcileAutomationStateImpl?: ReconcileAutomationStateLike;
 }): Promise<string> {
   await prepareReservationWorktree(runGit, ref);
   const existing = await readPreservedReservations(readFileImpl);
@@ -1402,6 +1513,7 @@ export async function clearPostOutcomeReservation({
   const date = r2Key.split("/")[0] || "unknown";
   const indexPath = `${GAME_STATE_BASE_DIR}/${date}/_index.json`;
   let matchingPreservedIndex = false;
+  let indexChanged = false;
   try {
     const existingIndex = await readDailyIndex(indexPath, readFileImpl);
     matchingPreservedIndex = existingIndex.files.some(
@@ -1429,6 +1541,7 @@ export async function clearPostOutcomeReservation({
         continue;
       }
       if (entry.status === "verification-preserved") {
+        indexChanged = true;
         changedFiles.push({
           ...entry,
           status: "captured",
@@ -1443,12 +1556,14 @@ export async function clearPostOutcomeReservation({
         });
       }
     }
-    await writeDailyJsonAtomic(
-      indexPath,
-      { files: changedFiles },
-      writeFileImpl,
-      renameImpl,
-    );
+    if (indexChanged) {
+      await writeDailyJsonAtomic(
+        indexPath,
+        { files: changedFiles },
+        writeFileImpl,
+        renameImpl,
+      );
+    }
   } catch (error: unknown) {
     if (!error || typeof error !== "object" || !("code" in error) || error.code !== "ENOENT") {
       throw error;
@@ -1463,6 +1578,9 @@ export async function clearPostOutcomeReservation({
   await runGit(["config", "user.email", "actions@github.com"]);
   await runGit(["config", "user.name", "github-actions[bot]"]);
   await runGit(["add", "--", GAME_STATE_RESERVATIONS_PATH]);
+  if (indexChanged) {
+    await runGit(["add", "--", indexPath]);
+  }
   await runArtifactHygieneImpl();
   await runGit(["commit", "--no-verify", "-F", "-"], {
     stdin: [
@@ -1472,7 +1590,16 @@ export async function clearPostOutcomeReservation({
       "Status: reconciled",
     ].join("\n") + "\n",
   });
-  await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
+  await publishAutomationStateCommit({
+    stateDir: process.cwd(),
+    ref,
+    relativePaths: [
+      GAME_STATE_RESERVATIONS_PATH,
+      ...(indexChanged ? [indexPath] : []),
+    ],
+    runGit,
+    reconcileAutomationStateImpl,
+  });
   return (await runGit(["rev-parse", "HEAD"])).trim();
 }
 
@@ -1879,49 +2006,31 @@ async function handleGameStateCommand({
     ].join("\n");
     await runGit(["commit", "--no-verify", "-F", "-"], { stdin: `${commitMessage}\n` });
 
-    const doPush = async () => {
-      const commit = (await runGit(["rev-parse", "HEAD"])).trim();
-      try {
-        await runGit(["push", "--no-verify", "origin", `HEAD:${ref}`]);
-      } catch (error: unknown) {
-        try {
-          commitPushed = await isAutomationStateCommitPublished({
-            stateDir: process.cwd(),
-            ref,
-            commit,
-            runGitImpl: runGit === defaultRunGit ? undefined : runGit,
-          });
-        } catch (confirmationError: unknown) {
-          publicationUncertain = true;
-          throw new R2VerificationFailureError(
-            `R2 recovery: preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain; cleanup: not attempted; reconciliation required; confirmation error: ${errorText(confirmationError, "unknown", 240)}; push error: ${errorText(error, "unknown", 240)}`,
-            {
-              preserveObject: true,
-              recoveryLocation: `${upload.bucket}/${upload.key}`,
-              cleanupOutcome: "not attempted",
-              cause: new AggregateError([error, confirmationError]),
-            },
-          );
-        }
-        if (!commitPushed) throw error;
-      }
-    };
-
     try {
-      await doPush();
-    } catch (error: unknown) {
-      if (publicationUncertain) throw error;
-      const message = error instanceof Error ? error.message : String(error);
-      if (/non-fast-forward|fetch first|rejected/i.test(message)) {
-        await reconcileAutomationStateImpl({
-          stateDir: process.cwd(),
-          ref,
-          relativePaths: [lineagePath, indexPath, manifestPath],
-        });
-        await doPush();
-      } else {
-        throw error;
+      await publishAutomationStateCommit({
+        stateDir: process.cwd(),
+        ref,
+        relativePaths: [lineagePath, indexPath, manifestPath],
+        runGit,
+        reconcileAutomationStateImpl,
+      });
+    } catch (pushError: unknown) {
+      if (
+        pushError instanceof AutomationStatePublicationError &&
+        pushError.publicationUncertain
+      ) {
+        publicationUncertain = true;
+        throw new R2VerificationFailureError(
+          `R2 recovery: ${errorText(pushError, "confirmation failed", 240)}; preserved R2 object ${upload.bucket}/${upload.key}; publication status: uncertain; cleanup: not attempted; reconciliation required`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${upload.bucket}/${upload.key}`,
+            cleanupOutcome: "not attempted",
+            cause: pushError,
+          },
+        );
       }
+      throw pushError;
     }
     commitPushed = true;
     if (runGit === defaultRunGit) {
@@ -1933,6 +2042,7 @@ async function handleGameStateCommand({
         writeFileImpl,
         renameImpl,
         runArtifactHygieneImpl,
+        reconcileAutomationStateImpl,
       });
     }
   } catch (error: unknown) {
