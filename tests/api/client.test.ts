@@ -389,7 +389,10 @@ describe("ApiClient", () => {
     const playerId = "player-secret";
     mockFetch(() =>
       jsonResponse(500, {
-        message: `request failed for account_id=${accountId} playerId=${playerId}`,
+        message:
+          `request failed for account_id=${accountId} playerId=${playerId} ` +
+          "sessionId=session-secret authHeader=header-secret " +
+          "emailAddress=operator@example.invalid cookie=session-cookie receiptData=receipt-secret",
       }),
     );
     const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
@@ -397,9 +400,16 @@ describe("ApiClient", () => {
       () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
       (err: unknown) => {
         assert.ok(err instanceof TransientError);
-        assert.doesNotMatch(err.message, new RegExp(`${accountId}|${playerId}`));
+        assert.doesNotMatch(
+          err.message,
+          new RegExp(
+            `${accountId}|${playerId}|session-secret|header-secret|operator@example\\.invalid|session-cookie|receipt-secret`,
+          ),
+        );
         assert.match(err.message, /account_id=\[REDACTED-ID\]/);
         assert.match(err.message, /playerId=\[REDACTED-ID\]/);
+        assert.match(err.message, /sessionId=\[REDACTED\]/);
+        assert.match(err.message, /authHeader=\[REDACTED\]/);
         return true;
       },
     );

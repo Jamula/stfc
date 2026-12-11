@@ -108,6 +108,26 @@ describe("redactString", () => {
     assert.match(out, /identityId=\[REDACTED-ID\]/);
     assert.match(out, /email=\[REDACTED\]/);
   });
+
+  it("redacts compound sensitive assignments and quoted or escaped identifiers", () => {
+    const compounds =
+      "sessionId=session-secret authHeader=header-secret " +
+      "emailAddress=operator@example.invalid cookie=session-cookie " +
+      "receiptData=receipt-secret requestSignature=signature-secret";
+    const compoundOut = redactString(compounds);
+    assert.doesNotMatch(
+      compoundOut,
+      /session-secret|header-secret|operator@example\.invalid|session-cookie|receipt-secret|signature-secret/,
+    );
+
+    const quoted = String.raw`'account_id':12345678 "player_id"=987654321 account_id=\"11112222\" password=\"password-suffix\"`;
+    const quotedOut = redactString(quoted);
+    assert.doesNotMatch(quotedOut, /12345678|987654321|11112222|password-suffix/);
+    assert.match(quotedOut, /'account_id':\[REDACTED-ID\]/);
+    assert.match(quotedOut, /"player_id"=\[REDACTED-ID\]/);
+    assert.match(quotedOut, /account_id=\\"\[REDACTED-ID\]\\"/);
+    assert.match(quotedOut, /password=\\"\[REDACTED\]\\"/);
+  });
 });
 
 describe("redactValue", () => {

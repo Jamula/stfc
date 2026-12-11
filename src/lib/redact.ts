@@ -8,29 +8,45 @@ const AUTH_HEADER_RE =
 const IDENTIFIER_KEY_PATTERN =
   "(?:account[_-]?id|player[_-]?id|user[_-]?id|alliance[_-]?id|scopely[_-]?id|identity[_-]?id|order[_-]?id|transaction[_-]?id)";
 const CREDENTIAL_KEY_PATTERN =
-  "(?:access[_-]?token|refresh[_-]?token|id[_-]?token|player[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?key|auth(?:entication|orization)?(?:[_-]?code|[_-]?token)?|bearer|client[_-]?secret|email|receipt|credential|password|secret|session|sig(?:nature)?|token)";
+  "(?:access[_-]?token|refresh[_-]?token|id[_-]?token|player[_-]?token|session[_-]?token|bearer[_-]?token|api[_-]?key|auth(?:entication|orization)?(?:[_-]?(?:header|code|token))?|bearer|client[_-]?secret|session(?:[_-]?(?:id|cookie))?|email(?:[_-]?address)?|cookie(?:[_-]?header)?|receipt(?:[_-]?data)?|private[_-]?key|user[_-]?name|request[_-]?sig(?:nature)?|credential|password|secret|sig(?:nature)?|token)";
+const ESCAPED_DOUBLE_QUOTED_IDENTIFIER_RE = new RegExp(
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)\\\\\"(?:(?!\\\\\").)*\\\\\"`,
+  "gi",
+);
+const ESCAPED_SINGLE_QUOTED_IDENTIFIER_RE = new RegExp(
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)\\\\'(?:(?!\\\\').)*\\\\'`,
+  "gi",
+);
 const DOUBLE_QUOTED_IDENTIFIER_RE = new RegExp(
-  `(\\b${IDENTIFIER_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
   "gi",
 );
 const SINGLE_QUOTED_IDENTIFIER_RE = new RegExp(
-  `(\\b${IDENTIFIER_KEY_PATTERN}\\b'?)(\\s*[:=]\\s*)'(?:(?:\\\\.)|[^'\\\\])*'`,
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)'(?:(?:\\\\.)|[^'\\\\])*'`,
   "gi",
 );
 const UNQUOTED_IDENTIFIER_RE = new RegExp(
-  `(\\b${IDENTIFIER_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)([^"'\\s&#)}\\[\\],]+)`,
+  `(\\b${IDENTIFIER_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)((?!\\\\)[^"'\\s&#)}\\[\\],]+)`,
+  "gi",
+);
+const ESCAPED_DOUBLE_QUOTED_CREDENTIAL_RE = new RegExp(
+  `(\\b${CREDENTIAL_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)\\\\\"(?:(?!\\\\\").)*\\\\\"`,
+  "gi",
+);
+const ESCAPED_SINGLE_QUOTED_CREDENTIAL_RE = new RegExp(
+  `(\\b${CREDENTIAL_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)\\\\'(?:(?!\\\\').)*\\\\'`,
   "gi",
 );
 const DOUBLE_QUOTED_CREDENTIAL_RE = new RegExp(
-  `(\\b${CREDENTIAL_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
+  `(\\b${CREDENTIAL_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)"(?:(?:\\\\.)|[^"\\\\])*"`,
   "gi",
 );
 const SINGLE_QUOTED_CREDENTIAL_RE = new RegExp(
-  `(\\b${CREDENTIAL_KEY_PATTERN}\\b'?)(\\s*[:=]\\s*)'(?:(?:\\\\.)|[^'\\\\])*'`,
+  `(\\b${CREDENTIAL_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)'(?:(?:\\\\.)|[^'\\\\])*'`,
   "gi",
 );
 const UNQUOTED_CREDENTIAL_RE = new RegExp(
-  `(\\b${CREDENTIAL_KEY_PATTERN}\\b"?)(\\s*[:=]\\s*)([^"'\\s&#)}\\[\\],]+)`,
+  `(\\b${CREDENTIAL_KEY_PATTERN}\\b["']?)(\\s*[:=]\\s*)((?!\\\\)[^"'\\s&#)}\\[\\],]+)`,
   "gi",
 );
 const QUERY_CODE_RE = /([?&])(code)(["']?\s*[:=]\s*)([^&#\s"'<>},\]]+)/gi;
@@ -62,6 +78,12 @@ function isSensitiveKey(key: string): boolean {
 
 export function redactString(input: string): string {
   return input
+    .replace(ESCAPED_DOUBLE_QUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}\\"[REDACTED-ID]\\"`,
+    )
+    .replace(ESCAPED_SINGLE_QUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}\\'[REDACTED-ID]\\'`,
+    )
     .replace(DOUBLE_QUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
       `${key}${separator}"[REDACTED-ID]"`,
     )
@@ -70,6 +92,12 @@ export function redactString(input: string): string {
     )
     .replace(UNQUOTED_IDENTIFIER_RE, (_match, key: string, separator: string) =>
       `${key}${separator}[REDACTED-ID]`,
+    )
+    .replace(ESCAPED_DOUBLE_QUOTED_CREDENTIAL_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}\\"[REDACTED]\\"`,
+    )
+    .replace(ESCAPED_SINGLE_QUOTED_CREDENTIAL_RE, (_match, key: string, separator: string) =>
+      `${key}${separator}\\'[REDACTED]\\'`,
     )
     .replace(DOUBLE_QUOTED_CREDENTIAL_RE, (_match, key: string, separator: string) =>
       `${key}${separator}"[REDACTED]"`,
