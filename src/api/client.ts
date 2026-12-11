@@ -5,7 +5,7 @@
 // that up as a second line of defense.
 
 import type { ZodType } from "zod";
-import { redactString } from "../lib/redact.ts";
+import { redactString, redactValue } from "../lib/redact.ts";
 import {
   AuthMeResponseSchema,
   ClaimResponseSchema,
@@ -22,6 +22,8 @@ export const DEFAULT_BASE_URL =
   "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_DIAGNOSTIC_TIMEOUT_MS = 1_000;
+const MAX_DIAGNOSTIC_BODY_CHARS = 500;
 
 export class ApiError extends Error {
   override readonly name: string = "ApiError";
@@ -65,6 +67,8 @@ export interface ApiClientOptions {
   token: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
+  /** Test seam and safety bound for reading a 5xx response diagnostic body. */
+  diagnosticTimeoutMs?: number;
 }
 
 export interface RequestArgs<T> {
@@ -82,11 +86,18 @@ export class ApiClient {
   private readonly token: string;
   private readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
+  private readonly diagnosticTimeoutMs: number;
 
   constructor(opts: ApiClientOptions) {
     this.token = opts.token;
     this.baseUrl = (opts.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, "");
     this.fetchImpl = opts.fetchImpl ?? fetch;
+    this.diagnosticTimeoutMs =
+      opts.diagnosticTimeoutMs !== undefined &&
+      Number.isFinite(opts.diagnosticTimeoutMs) &&
+      opts.diagnosticTimeoutMs > 0
+        ? opts.diagnosticTimeoutMs
+        : DEFAULT_DIAGNOSTIC_TIMEOUT_MS;
   }
 
   // Replay policy (#243, constrained by #204).
@@ -163,6 +174,7 @@ export class ApiClient {
     return parseAndValidate(res, args.schema, method, args.path, {
       expectedStatus: args.expectedStatus,
       rejectRedirects: args.rejectRedirects,
+      diagnosticTimeoutMs: this.diagnosticTimeoutMs,
     });
   }
 
@@ -281,7 +293,11 @@ async function parseAndValidate<T>(
   schema: ZodType<T>,
   method: HttpMethod,
   path: string,
-  options: { expectedStatus?: number; rejectRedirects?: boolean } = {},
+  options: {
+    expectedStatus?: number;
+    rejectRedirects?: boolean;
+    diagnosticTimeoutMs?: number;
+  } = {},
 ): Promise<T> {
   const status = res.status;
 
@@ -293,10 +309,17 @@ async function parseAndValidate<T>(
   }
 
   if (status >= 500 && status <= 599) {
-    const body = await readResponseTextLimited(res, 500);
-    const bodyDetail = body.trim().length > 0
-      ? `: ${truncate(redactResponseBody(body), 500)}`
-      : "";
+    const body = await readResponseTextLimited(
+      res,
+      MAX_DIAGNOSTIC_BODY_CHARS,
+      options.diagnosticTimeoutMs ?? DEFAULT_DIAGNOSTIC_TIMEOUT_MS,
+    );
+    const bodyDetail =
+      body.state === "complete"
+        ? body.text.trim().length > 0
+          ? `: ${truncate(redactResponseBody(body.text), MAX_DIAGNOSTIC_BODY_CHARS)}`
+          : ""
+        : `: response body omitted (${body.state})`;
     throw new TransientError(
       redactString(`Server error ${status} on ${method} ${path}${bodyDetail}`),
       status,
@@ -366,55 +389,84 @@ async function safeReadText(res: Response): Promise<string> {
   }
 }
 
-async function readResponseTextLimited(res: Response, maxChars: number): Promise<string> {
-  if (!res.body) return safeReadText(res);
+type LimitedResponseBody =
+  | { state: "complete"; text: string }
+  | { state: "truncated" | "timed out" | "unreadable"; text: "" };
+
+class DiagnosticBodyTimeoutError extends Error {
+  override readonly name = "DiagnosticBodyTimeoutError";
+}
+
+async function readResponseTextLimited(
+  res: Response,
+  maxChars: number,
+  timeoutMs: number,
+): Promise<LimitedResponseBody> {
+  if (!res.body) {
+    try {
+      return { state: "complete", text: await res.text() };
+    } catch {
+      return { state: "unreadable", text: "" };
+    }
+  }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
+  const deadline = Date.now() + timeoutMs;
   let text = "";
   try {
-    while (text.length < maxChars) {
-      const { done, value } = await reader.read();
-      if (done) break;
+    while (true) {
+      const remainingMs = deadline - Date.now();
+      if (remainingMs <= 0) throw new DiagnosticBodyTimeoutError("diagnostic body read timed out");
+      const { done, value } = await readDiagnosticChunk(reader, remainingMs);
+      if (done) {
+        text += decoder.decode();
+        return { state: "complete", text };
+      }
       text += decoder.decode(value, { stream: true });
+      if (text.length > maxChars) return { state: "truncated", text: "" };
     }
-  } catch {
-    return "(could not read body)";
+  } catch (err) {
+    return {
+      state: err instanceof DiagnosticBodyTimeoutError ? "timed out" : "unreadable",
+      text: "",
+    };
   } finally {
     try {
-      await reader.cancel();
+      void reader.cancel().catch(() => undefined);
     } catch {
-      // The response can already be closed after decoding enough text.
+      // Cancellation is best-effort after the diagnostic deadline expires.
     }
   }
-  return text.slice(0, maxChars);
+}
+
+async function readDiagnosticChunk(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  timeoutMs: number,
+): Promise<ReadableStreamReadResult<Uint8Array>> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(
+          () => reject(new DiagnosticBodyTimeoutError("diagnostic body read timed out")),
+          timeoutMs,
+        );
+      }),
+    ]);
+  } finally {
+    if (timeout !== undefined) clearTimeout(timeout);
+  }
 }
 
 function redactResponseBody(body: string): string {
   try {
     const parsed: unknown = JSON.parse(body);
-    return JSON.stringify(redactResponseJson(parsed));
+    return redactString(JSON.stringify(redactValue(parsed)));
   } catch {
-    return redactString(body);
+    return "(response body omitted: not valid JSON)";
   }
-}
-
-function redactResponseJson(value: unknown): unknown {
-  if (value == null) return value;
-  if (typeof value === "string") return redactString(value);
-  if (Array.isArray(value)) return value.map(redactResponseJson);
-  if (typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, child] of Object.entries(value as Record<string, unknown>)) {
-      if (/^(authorization|auth|token|cookie|secret|api[-_]key|password|credential|bearer|player|account|identity|email)$/i.test(key)) {
-        out[key] = "[REDACTED]";
-      } else {
-        out[key] = redactResponseJson(child);
-      }
-    }
-    return out;
-  }
-  return value;
 }
 
 function truncate(s: string, max: number): string {
