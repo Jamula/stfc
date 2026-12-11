@@ -99,6 +99,9 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
     const cache = JSON.parse(
       readRepoFile("data", "crew", "knowledge-embeddings.json"),
     ) as KnowledgeCache;
+    const officers = JSON.parse(
+      readRepoFile("data", "crew", "officers.json"),
+    ) as unknown[];
     const cacheSources = [...new Set(cache.chunks.map((chunk) => chunk.source))].sort();
     assert.ok(cacheSources.length >= 6, "Expected committed knowledge cache to cite its source files");
     for (const source of cacheSources) {
@@ -110,6 +113,24 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
     assert.ok(
       notices.includes("data/crew/knowledge-embeddings.json"),
       "THIRD_PARTY_NOTICES.md must document data/crew/knowledge-embeddings.json",
+    );
+    assert.ok(
+      notices.includes(`${officers.length} structured officer records`),
+      "THIRD_PARTY_NOTICES.md must match the current officer record count",
+    );
+    assert.ok(
+      notices.includes(`model: ${cache.model}`) &&
+        notices.includes(`chunkerVersion: ${cache.chunkerVersion}`),
+      "THIRD_PARTY_NOTICES.md must match the committed knowledge-cache versions",
+    );
+    assert.ok(
+      notices.includes("hashed-bow-v2"),
+      "THIRD_PARTY_NOTICES.md must describe the default committed cache version",
+    );
+    assert.match(
+      notices,
+      /`vitest`[\s\S]*→[\s\S]*`vite` peer dependency chain \(`worker\/package-lock\.json`\), not `wrangler`/,
+      "THIRD_PARTY_NOTICES.md must attribute worker lightningcss through the Vitest/Vite chain",
     );
 
     // Must inventory every tracked npm lockfile across root and subpackages.

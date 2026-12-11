@@ -49,11 +49,19 @@ and the repository owner explicitly approves the next product version.
    is a manually dispatched release workflow. Dispatch it on `main`
    with the **exact approved version**; it verifies the input against
    root metadata, lockfile and changelog before creating the `v` tag
-   and GitHub Release. The release job is actor-gated to `cyrusjamula`, so
-   other GitHub actors cannot execute publication steps. The actor gate
-   proves who dispatches publication, not separate approval of scope or
-   production impact; that remains a procedural owner authorization.
-   A non-existent tag is not itself release approval.
+   and GitHub Release. The job accepts only dispatches and re-runs on `main`
+   by `cyrusjamula` as both actor and triggering actor. Existing tags are
+   verified against the checked-out commit, and a missing GitHub Release is
+   created even when its tag already exists so an owner can recover a partially
+   completed publication.
+   These workflow checks are not a complete authorization boundary: a
+   collaborator with write access can dispatch a modified workflow from a
+   branch. Before any release, the owner must configure repository-level
+   protection for publication credentials and Actions workflow dispatch so
+   branch-defined workflow content cannot replace these checks. Actor checks
+   prove neither separate approval of scope or production impact nor safe
+   credential isolation; those remain owner decisions. A non-existent tag is
+   not itself release approval.
 6. **Verify:** confirm published tag SHA, changelog entry and GitHub Release;
    record links in the release PR/issue. No release workflow, issue closure,
    merge or deployment is authorized merely by editing this policy.
@@ -80,9 +88,10 @@ future version against the full published-tag history before approval.
 
 - Ordinary pushes and PRs must never create a new product tag just because
   `package.json` was edited. The release pipeline's manual dispatch is a
-  publication action, not a substitute for an approved PR. The release job
-  is additionally gated to the repository owner's GitHub actor
-  (`cyrusjamula`); other actors cannot execute tag or release publication.
+  publication action, not a substitute for an approved PR. Repository code
+  rejects non-owner and re-run attempts from the normal `main` workflow, but
+  final protection requires owner-controlled repository Actions/token policy
+  outside this checkout.
 - Keep code changes and product release actions separate. A draft PR remains
   in review and is not permission to activate the repository's auto-merge.
 - Do not expose STFC login tokens, private account data, Discord credentials

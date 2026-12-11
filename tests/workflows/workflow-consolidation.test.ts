@@ -785,7 +785,8 @@ describe("workflow consolidation", () => {
     assert.ok(
       hygiene.workflow.jobs?.["privacy-ref-audit"]?.steps?.some((step) =>
         step.run?.includes("--refresh-public-refs") &&
-        step.run?.includes("--fail-on-agent-history")
+        step.run?.includes("--fail-on-release-refs") &&
+        step.run?.includes("--ref-summary-only")
       ),
       "the PR workflow must audit refreshed public and pull refs",
     );
@@ -835,7 +836,7 @@ describe("workflow consolidation", () => {
       .flatMap((job) => job.steps ?? [])
       .find((step) => step.id === "scan");
     assert.ok(scan?.run, "the changed-file scanner step must exist");
-    assert.equal(scan.if, "${{ !cancelled() }}", "the scan must run independently of ref-audit outcome");
+    assert.equal(scan.if, undefined, "the scan must not run after its own job setup has failed");
   });
 
   it(
@@ -1129,11 +1130,16 @@ describe("workflow consolidation", () => {
   it("requires an owner-approved manual release and freezes the 0.1.0 baseline", () => {
     const release = workflows.find(({ file }) => file === "release.yml");
     assert.ok(release, "release.yml must exist");
-    assert.equal(
-      release.workflow.jobs?.release?.if,
+    const releaseCondition = String(release.workflow.jobs?.release?.if ?? "");
+    for (const required of [
+      "github.event_name == 'workflow_dispatch'",
+      "github.ref == 'refs/heads/main'",
       "github.actor == 'cyrusjamula'",
-      "release publication must be job-gated to the repository owner",
-    );
+      "github.triggering_actor == 'cyrusjamula'",
+    ]) {
+      assert.match(releaseCondition, new RegExp(required.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    }
+    assert.doesNotMatch(releaseCondition, /run_attempt/, "owner reruns must be recoverable");
     const triggers = (release.workflow.on ?? {}) as Record<string, unknown>;
     assert.deepEqual(Object.keys(triggers), ["workflow_dispatch"]);
     const dispatch = triggers.workflow_dispatch as {
@@ -1142,6 +1148,18 @@ describe("workflow consolidation", () => {
     assert.equal(dispatch.inputs?.version?.required, true);
     assert.equal(dispatch.inputs?.version?.type, "string");
     assert.match(dispatch.inputs?.version?.description ?? "", /owner-approved/i);
+
+    const versioningPolicy = readFileSync("docs/VERSIONING.md", "utf8");
+    assert.match(
+      versioningPolicy,
+      /not a complete authorization boundary/i,
+      "release policy must document that branch workflows cannot be trusted as an owner boundary",
+    );
+    assert.match(
+      versioningPolicy,
+      /repository-level[\s\S]*protection for publication credentials/i,
+      "release policy must leave external credential and dispatch protection explicitly owner-gated",
+    );
 
     const root = JSON.parse(readFileSync("package.json", "utf8")) as { version: string };
     const lock = JSON.parse(readFileSync("package-lock.json", "utf8")) as {
@@ -1172,6 +1190,28 @@ describe("workflow consolidation", () => {
         assert.ok(validation >= 0 && validation < publish, `${command} must precede ${name}`);
       }
     }
+    const releaseState = steps.find((step) => step.name === "Inspect tag and release state");
+    assert.ok(releaseState?.run, "release must inspect tag and GitHub Release state independently");
+    assert.equal(releaseState?.id, "release_state");
+    assert.equal(releaseState?.env?.EXPECTED_SHA, "${{ github.sha }}");
+    assert.match(releaseState.run, /tag_exists=/);
+    assert.match(releaseState.run, /release_exists=/);
+    assert.match(releaseState.run, /gh release view/);
+    assert.equal(
+      steps.find((step) => step.name === "Create git tag")?.if,
+      "steps.release_state.outputs.tag_exists == 'false'",
+      "tag creation must depend only on tag absence",
+    );
+    assert.equal(
+      steps.find((step) => step.name === "Create GitHub Release")?.if,
+      "steps.release_state.outputs.release_exists == 'false'",
+      "release creation must recover when the tag exists but the GitHub Release does not",
+    );
+    assert.equal(
+      steps.find((step) => step.name === "Verify release")?.if,
+      undefined,
+      "both new and existing releases must be verified",
+    );
 
     const script = steps[gate]?.run?.match(/node --input-type=module <<'NODE'\r?\n([\s\S]*?)\r?\nNODE/)?.[1];
     assert.ok(script, "release request validation script must be present");
