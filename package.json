@@ -33,7 +33,7 @@
     "build:swa": "npm run build:web && npm run build:api",
     "build:contracts": "node scripts/build-contracts.ts",
     "check:contracts": "node scripts/ci/check-contracts-types.ts",
-    "audit:privacy": "node scripts/check-personal-data.ts",
+    "audit:privacy": "node scripts/check-personal-data.ts --refresh-public-refs",
     "migrate:historical-game-state": "node scripts/migrate-historical-game-state.ts",
     "dev:swa": "swa start http://localhost:5173 --api-location api",
     "typecheck": "tsc --noEmit",

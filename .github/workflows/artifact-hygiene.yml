@@ -32,7 +32,7 @@ jobs:
 
       - name: Audit public branch, tag, and pull refs
         run: |
-          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-agent-history
+          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-release-refs --ref-summary-only
 
   hygiene-scan:
     name: Scan for secret leakage
@@ -53,7 +53,6 @@ jobs:
       # not additional commits made on the base branch after the branch point.
       - name: Scan changed files for secrets
         id: scan
-        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           git fetch --no-tags --quiet origin "${{ github.base_ref }}"

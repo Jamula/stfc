@@ -11,6 +11,7 @@
 
 import { readFileSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
+import { isAgentHistoryPath } from "./check-personal-data.ts";
 
 interface SecretPattern {
   name: string;
@@ -53,15 +54,13 @@ const WATCHED_ROOT_FILES = new Set([
   "CHANGELOG.md",
   "SECURITY.md",
   "CONTRIBUTING.md",
+  "package.json",
   "LICENSE",
   "NOTICE",
   "THIRD_PARTY_NOTICES.md",
 ]);
 
 const WATCHED_EXTENSIONS = /\.(md|txt|yaml|yml|json|jsonl|cjs|js|mjs|jsx|ts|tsx|mts|html|sh)$/i;
-
-const FORBIDDEN_AGENT_HISTORY_PATH =
-  /(?:^|\/)\.squad\/agents\/[^/]+\/history\.md$/i;
 
 const PATTERNS: readonly SecretPattern[] = [
   {
@@ -145,7 +144,7 @@ function readStagedFile(filePath: string): string {
 function isWatched(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
   return (
-    FORBIDDEN_AGENT_HISTORY_PATH.test(normalized) ||
+    isAgentHistoryPath(normalized) ||
     WATCHED_ROOT_FILES.has(normalized) ||
     (WATCHED_EXTENSIONS.test(normalized) &&
       WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)))
@@ -175,7 +174,7 @@ function scanFile(filePath: string, { staged = false }: { staged?: boolean } = {
   const lines = content.split("\n");
   const found: HygieneViolation[] = [];
 
-  if (FORBIDDEN_AGENT_HISTORY_PATH.test(normalizedPath)) {
+  if (isAgentHistoryPath(normalizedPath)) {
     found.push({
       file: filePath,
       line: 1,
