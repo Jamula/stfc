@@ -125,7 +125,7 @@ export function syncDegradedGiftAlert(options: DegradedAlertOptions = {}): Degra
       listIssues: options.listIssues,
       closeIssue: options.closeIssue,
       runUrl,
-      resolutionComment: `No gift claim failure has persisted for ${PERSISTENT_TRANSIENT_RUNS} consecutive runs as of ${runUrl} — closing automatically.`,
+      resolutionComment: `No unresolved gift-claim failure state remains as of ${runUrl} — closing automatically.`,
       log,
     });
     return { status: result.status === "closed" ? "resolved" : result.status, persistentCount: 0 };
@@ -169,7 +169,7 @@ export function syncDegradedGiftAlert(options: DegradedAlertOptions = {}): Degra
     return { status: "create-failed", persistentCount: persistentFailures.length };
   }
   log(
-    `::warning::${persistentFailures.length} gift claim failure(s) have persisted for at least ${PERSISTENT_TRANSIENT_RUNS} consecutive runs; opened a tracking issue.`,
+    `::warning::${persistentFailures.length} gift claim failure streak(s) remain unresolved; opened a tracking issue.`,
   );
   return { status: "created", persistentCount: persistentFailures.length };
 }
@@ -178,17 +178,19 @@ function formatIssueBody(failures: DegradedGiftFailure[], runUrl: string): strin
   const rows = failures
     .map(({ gift, giftId, streak }) => {
       const label = giftId === undefined ? gift : `${gift} (bundle ${giftId})`;
-      return `- ${escapeMarkdown(label)} — ${streak} consecutive runs`;
+      return `- ${escapeMarkdown(label)} — ${streak} prior transient failures retained`;
     })
     .join("\n");
   return [
-    "The redeem workflow has observed the following gifts returning `TRANSIENT` on at least three consecutive runs.",
+    "The redeem workflow retains the following unresolved gift-claim failure streaks from prior `TRANSIENT` responses.",
     "",
     rows,
     "",
-    `Latest run: ${escapeMarkdown(runUrl)}`,
+    `Latest run synchronized this state: ${escapeMarkdown(runUrl)}`,
     "",
-    "This alert is automatically closed after a later run observes recovery for these gifts.",
+    "The latest run does not imply a new claim failure; a gift can be deferred or explicitly non-claimable while its prior failure streak remains unresolved.",
+    "",
+    "This alert is automatically closed after later observations clear all retained failure state for these gifts.",
   ].join("\n");
 }
 
