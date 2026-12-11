@@ -12,8 +12,10 @@ import {
   hashHistoricalMigrationPlan,
   hashHistoricalMigrationUploads,
   reconcileHistoricalMigrationExecution,
+  restoreHistoricalMigrationRepository,
   rollbackHistoricalMigrationUpload,
   runHistoricalMigrationCli,
+  type HistoricalMigrationPlan,
   validateHistoricalMigrationExecution,
   verifyHistoricalMigrationPlan,
   verifyHistoricalMigrationInvariants,
@@ -27,6 +29,14 @@ async function makeMigrationFixture(): Promise<{ root: string; sourceDir: string
   await writeFile(path.join(sourceDir, ".gitkeep"), "", "utf8");
   await writeFile(path.join(sourceDir, "2026-06-02", "capture.png"), "historical-png", "utf8");
   return { root, sourceDir };
+}
+
+function accountIdFor(fixture: { root: string }): string {
+  return `account-${path.basename(fixture.root)}`;
+}
+
+function lifecycleDirFor(fixture: { root: string }, suffix = "default"): string {
+  return path.join(fixture.root, "private-output", suffix);
 }
 
 describe("historical game-state migration", () => {
@@ -69,6 +79,40 @@ describe("historical game-state migration", () => {
       assert.throws(
         () => verifyHistoricalMigrationPlan(crafted),
         /invalid historical migration relative path/,
+      );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects plans that weaken the fixed R2 access or retention policy", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const publicAccess = {
+        ...plan,
+        files: plan.files.map((file) => ({
+          ...file,
+          access: "public",
+        })),
+      };
+      assert.throws(
+        () => verifyHistoricalMigrationPlan(publicAccess as HistoricalMigrationPlan),
+        /invalid access policy/,
+      );
+      const expiringRetention = {
+        ...plan,
+        files: plan.files.map((file) => ({
+          ...file,
+          retention: "90-days",
+        })),
+      };
+      assert.throws(
+        () => verifyHistoricalMigrationPlan(expiringRetention as HistoricalMigrationPlan),
+        /invalid retention policy/,
       );
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
@@ -326,8 +370,9 @@ describe("historical game-state migration", () => {
       const execution = await executeHistoricalMigrationUpload({
         plan,
         authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
         config: {
-          accountId: "account",
+          accountId: accountIdFor(fixture),
           accessKeyId: "access",
           secretAccessKey: "secret",
           bucket: "stfc-game-state",
@@ -339,13 +384,15 @@ describe("historical game-state migration", () => {
           size: buffer.length,
         }),
       });
+      const staleExecution = structuredClone(execution);
       const result = await applyHistoricalMigrationRepository({
         sourceDir: fixture.sourceDir,
         plan,
         authorization,
         execution,
+        lifecycleDir: lifecycleDirFor(fixture),
         remoteConfig: {
-          accountId: "account",
+          accountId: accountIdFor(fixture),
           accessKeyId: "access",
           secretAccessKey: "secret",
           bucket: "stfc-game-state",
@@ -365,16 +412,34 @@ describe("historical game-state migration", () => {
       assert.equal(execution.repository_applied, true);
       await assert.rejects(
         rollbackHistoricalMigrationUpload({
-          execution,
+          execution: staleExecution,
           authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
           config: {
-            accountId: "account",
+            accountId: accountIdFor(fixture),
             accessKeyId: "access",
             secretAccessKey: "secret",
             bucket: "stfc-game-state",
           },
         }),
         /repository migration has been applied/,
+      );
+      const lifecycleEntries = await readdir(lifecycleDirFor(fixture));
+      assert.equal(lifecycleEntries.length, 1);
+      await rm(path.join(lifecycleDirFor(fixture), lifecycleEntries[0]!));
+      await assert.rejects(
+        rollbackHistoricalMigrationUpload({
+          execution: staleExecution,
+          authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
+          config: {
+            accountId: accountIdFor(fixture),
+            accessKeyId: "access",
+            secretAccessKey: "secret",
+            bucket: "stfc-game-state",
+          },
+        }),
+        /lifecycle registry is missing/,
       );
       await assert.rejects(
         readFile(path.join(fixture.sourceDir, "2026-06-02", "capture.png"), "utf8"),
@@ -384,6 +449,163 @@ describe("historical game-state migration", () => {
       assert.deepEqual(backupFiles, ["capture.png"]);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps failed apply recovery available for restore without allowing R2 rollback", async () => {
+    const fixture = await makeMigrationFixture();
+    let retainedBackup: string | undefined;
+    try {
+      await writeFile(
+        path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
+        JSON.stringify({ version: 1, bucket: "stfc-game-state", files: [], future: true }),
+        "utf8",
+      );
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const authorization = authorizeHistoricalMigrationMutation({
+        ownerAuthorized: true,
+        env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+      });
+      const config = {
+        accountId: accountIdFor(fixture),
+        accessKeyId: "access",
+        secretAccessKey: "secret",
+        bucket: "stfc-game-state",
+      };
+      const execution = await executeHistoricalMigrationUpload({
+        plan,
+        authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
+        config,
+        uploadImpl: async ({ key, buffer }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: plan.files[0]?.sha256 ?? "",
+          size: buffer.length,
+        }),
+      });
+      let recoverableJournal:
+        | import("../../scripts/migrate-historical-game-state.ts").HistoricalMigrationExecution
+        | undefined;
+      await assert.rejects(
+        applyHistoricalMigrationRepository({
+          sourceDir: fixture.sourceDir,
+          plan,
+          authorization,
+          execution,
+          lifecycleDir: lifecycleDirFor(fixture),
+          remoteConfig: config,
+          remoteVerifyImpl: async ({ key }) => ({
+            bucket: "stfc-game-state",
+            key,
+            sha256: plan.files[0]?.sha256 ?? "",
+            size: plan.files[0]?.size_bytes ?? 0,
+          }),
+          onExecutionUpdate: async (updated) => {
+            if (updated.repository_applied) {
+              recoverableJournal = structuredClone(updated);
+              assert.ok(updated.backup_dir);
+              retainedBackup = updated.backup_dir;
+              await rm(
+                path.join(
+                  updated.backup_dir,
+                  "blobs",
+                  ...plan.files[0]!.relative_path.split("/"),
+                ),
+              );
+              throw new Error("synthetic final journal failure");
+            }
+            recoverableJournal = structuredClone(updated);
+          },
+        }),
+        /synthetic final journal failure.*restore blob/,
+      );
+      assert.ok(recoverableJournal);
+      assert.equal(recoverableJournal.apply_state, "applied");
+      await assert.rejects(
+        rollbackHistoricalMigrationUpload({
+          execution: recoverableJournal,
+          authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
+          config,
+          deleteImpl: async () => {
+            throw new Error("rollback must not run");
+          },
+        }),
+        /recovery is in progress/,
+      );
+      const manifestSnapshot = path.join(
+        recoverableJournal.backup_dir!,
+        "metadata",
+        "2026-06-02",
+        "manifest.json",
+      );
+      const originalManifestSnapshot = await readFile(manifestSnapshot);
+      await writeFile(manifestSnapshot, Buffer.from("tampered"), "utf8");
+      await assert.rejects(
+        restoreHistoricalMigrationRepository({
+          sourceDir: fixture.sourceDir,
+          plan,
+          execution: recoverableJournal,
+          authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
+        }),
+        /metadata snapshot verification failed/,
+      );
+      const backupBlob = path.join(
+        recoverableJournal.backup_dir!,
+        "blobs",
+        ...plan.files[0]!.relative_path.split("/"),
+      );
+      await mkdir(path.dirname(backupBlob), { recursive: true });
+      await writeFile(backupBlob, "historical-png");
+      await writeFile(manifestSnapshot, originalManifestSnapshot);
+      await assert.rejects(
+        restoreHistoricalMigrationRepository({
+          sourceDir: fixture.sourceDir,
+          plan,
+          execution: recoverableJournal,
+          authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
+          onExecutionUpdate: async () => {
+            throw new Error("synthetic restore journal failure");
+          },
+        }),
+        /synthetic restore journal failure/,
+      );
+      const restored = await restoreHistoricalMigrationRepository({
+        sourceDir: fixture.sourceDir,
+        plan,
+        execution: recoverableJournal,
+        authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
+      });
+      assert.equal(restored.restored, 1);
+      assert.equal(
+        await readFile(path.join(fixture.sourceDir, "2026-06-02", "capture.png"), "utf8"),
+        "historical-png",
+      );
+      await rollbackHistoricalMigrationUpload({
+        execution: recoverableJournal,
+        authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
+        config,
+        deleteImpl: async ({ key }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: "",
+          size: 0,
+        }),
+      });
+      assert.equal(recoverableJournal.rolled_back, true);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+      if (retainedBackup) {
+        await rm(retainedBackup, { recursive: true, force: true });
+      }
     }
   });
 
@@ -397,13 +619,14 @@ describe("historical game-state migration", () => {
       const uploadedKeys: string[] = [];
       const deletedKeys: string[] = [];
       const config = {
-        accountId: "account",
+        accountId: accountIdFor(fixture),
         accessKeyId: "access",
         secretAccessKey: "secret",
         bucket: "stfc-game-state",
       };
       const execution = await executeHistoricalMigrationUpload({
         plan,
+        lifecycleDir: lifecycleDirFor(fixture),
         authorization: authorizeHistoricalMigrationMutation({
           ownerAuthorized: true,
           env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
@@ -422,6 +645,7 @@ describe("historical game-state migration", () => {
       await assert.rejects(
         rollbackHistoricalMigrationUpload({
           execution,
+          lifecycleDir: lifecycleDirFor(fixture),
           authorization: authorizeHistoricalMigrationMutation({
             ownerAuthorized: true,
             env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
@@ -438,6 +662,7 @@ describe("historical game-state migration", () => {
 
       await rollbackHistoricalMigrationUpload({
         execution,
+        lifecycleDir: lifecycleDirFor(fixture),
         authorization: authorizeHistoricalMigrationMutation({
           ownerAuthorized: true,
           env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
@@ -466,12 +691,13 @@ describe("historical game-state migration", () => {
       await assert.rejects(
         executeHistoricalMigrationUpload({
           plan,
+          lifecycleDir: lifecycleDirFor(fixture),
           authorization: authorizeHistoricalMigrationMutation({
             ownerAuthorized: true,
             env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
           }),
           config: {
-            accountId: "account",
+            accountId: accountIdFor(fixture),
             accessKeyId: "access",
             secretAccessKey: "secret",
             bucket: "stfc-game-state",
@@ -500,6 +726,51 @@ describe("historical game-state migration", () => {
     }
   });
 
+  it("keeps a mismatched PUT result unresolved without journaling an invalid upload", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      let journal:
+        | import("../../scripts/migrate-historical-game-state.ts").HistoricalMigrationExecution
+        | undefined;
+      await assert.rejects(
+        executeHistoricalMigrationUpload({
+          plan,
+          lifecycleDir: lifecycleDirFor(fixture),
+          authorization: authorizeHistoricalMigrationMutation({
+            ownerAuthorized: true,
+            env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+          }),
+          config: {
+            accountId: accountIdFor(fixture),
+            accessKeyId: "access",
+            secretAccessKey: "secret",
+            bucket: "stfc-game-state",
+          },
+          uploadImpl: async ({ key, buffer }) => ({
+            bucket: "stfc-game-state",
+            key,
+            sha256: "0".repeat(64),
+            size: buffer.length,
+          }),
+          onExecutionUpdate: async (execution) => {
+            journal = execution;
+          },
+        }),
+        /R2 upload verification failed/,
+      );
+      assert.ok(journal);
+      assert.deepEqual(journal.uploaded, []);
+      assert.deepEqual(journal.unresolved_r2_keys, ["2026-06-02/capture.png"]);
+      assert.doesNotThrow(() => validateHistoricalMigrationExecution(journal!));
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it("does not delete a key rejected as already existing", async () => {
     const fixture = await makeMigrationFixture();
     try {
@@ -511,12 +782,13 @@ describe("historical game-state migration", () => {
       await assert.rejects(
         executeHistoricalMigrationUpload({
           plan,
+          lifecycleDir: lifecycleDirFor(fixture),
           authorization: authorizeHistoricalMigrationMutation({
             ownerAuthorized: true,
             env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
           }),
           config: {
-            accountId: "account",
+            accountId: accountIdFor(fixture),
             accessKeyId: "access",
             secretAccessKey: "secret",
             bucket: "stfc-game-state",
@@ -554,12 +826,13 @@ describe("historical game-state migration", () => {
       await assert.rejects(
         executeHistoricalMigrationUpload({
           plan,
+          lifecycleDir: lifecycleDirFor(fixture),
           authorization: authorizeHistoricalMigrationMutation({
             ownerAuthorized: true,
             env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
           }),
           config: {
-            accountId: "account",
+            accountId: accountIdFor(fixture),
             accessKeyId: "access",
             secretAccessKey: "secret",
             bucket: "stfc-game-state",
@@ -613,8 +886,9 @@ describe("historical game-state migration", () => {
       const execution = await executeHistoricalMigrationUpload({
         plan,
         authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
         config: {
-          accountId: "account",
+          accountId: accountIdFor(fixture),
           accessKeyId: "access",
           secretAccessKey: "secret",
           bucket: "stfc-game-state",
@@ -634,8 +908,9 @@ describe("historical game-state migration", () => {
         rollbackHistoricalMigrationUpload({
           execution,
           authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
           config: {
-            accountId: "account",
+            accountId: accountIdFor(fixture),
             accessKeyId: "access",
             secretAccessKey: "secret",
             bucket: "stfc-game-state",
@@ -649,6 +924,25 @@ describe("historical game-state migration", () => {
         /synthetic delete failure/,
       );
       assert.equal(deleted.length, 2);
+      assert.equal(execution.apply_state, "idle");
+      assert.equal(execution.uploaded.length, 1);
+      await rollbackHistoricalMigrationUpload({
+        execution,
+        authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
+        config: {
+          accountId: accountIdFor(fixture),
+          accessKeyId: "access",
+          secretAccessKey: "secret",
+          bucket: "stfc-game-state",
+        },
+        deleteImpl: async ({ key }) => {
+          deleted.push(key);
+          return { bucket: "stfc-game-state", key, sha256: "", size: 0 };
+        },
+      });
+      assert.equal(execution.rolled_back, true);
+      assert.deepEqual(execution.uploaded, []);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }
@@ -666,16 +960,19 @@ describe("historical game-state migration", () => {
         env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
       });
       const config = {
-        accountId: "account",
+        accountId: accountIdFor(fixture),
         accessKeyId: "access",
         secretAccessKey: "secret",
         bucket: "stfc-game-state",
       };
       const key = plan.files[0]!.r2_key;
+      let uncertainRun = 0;
       const makeUncertain = async () => {
+        const lifecycleDir = lifecycleDirFor(fixture, `uncertain-${++uncertainRun}`);
         const execution = await executeHistoricalMigrationUpload({
           plan,
           authorization,
+          lifecycleDir,
           config,
           uploadImpl: async ({ key, buffer }) => ({
             bucket: "stfc-game-state",
@@ -689,10 +986,11 @@ describe("historical game-state migration", () => {
         execution.attempted_r2_keys = [key];
         execution.unresolved_r2_keys = [key];
         execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-        return execution;
+        return { execution, lifecycleDir };
       };
 
-      const created = await makeUncertain();
+      const createdRun = await makeUncertain();
+      const created = createdRun.execution;
       reconcileHistoricalMigrationExecution({
         execution: created,
         key,
@@ -711,6 +1009,7 @@ describe("historical game-state migration", () => {
       await rollbackHistoricalMigrationUpload({
         execution: created,
         authorization,
+        lifecycleDir: createdRun.lifecycleDir,
         config,
         deleteImpl: async ({ key }) => ({
           bucket: "stfc-game-state",
@@ -720,7 +1019,8 @@ describe("historical game-state migration", () => {
         }),
       });
 
-      const absent = await makeUncertain();
+      const absentRun = await makeUncertain();
+      const absent = absentRun.execution;
       reconcileHistoricalMigrationExecution({
         execution: absent,
         key,
@@ -759,8 +1059,9 @@ describe("historical game-state migration", () => {
       const execution = await executeHistoricalMigrationUpload({
         plan,
         authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
         config: {
-          accountId: "account",
+          accountId: accountIdFor(fixture),
           accessKeyId: "access",
           secretAccessKey: "secret",
           bucket: "stfc-game-state",
@@ -831,6 +1132,63 @@ describe("historical game-state migration", () => {
         }),
         /execution file already exists/,
       );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("does not create an empty execution journal when its lifecycle registry exists", async () => {
+    const fixture = await makeMigrationFixture();
+    const outDir = path.join(fixture.root, "private-output");
+    try {
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const accountId = accountIdFor(fixture);
+      await executeHistoricalMigrationUpload({
+        plan,
+        lifecycleDir: outDir,
+        authorization: authorizeHistoricalMigrationMutation({
+          ownerAuthorized: true,
+          env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+        }),
+        config: {
+          accountId,
+          accessKeyId: "access",
+          secretAccessKey: "secret",
+          bucket: "stfc-game-state",
+        },
+        uploadImpl: async ({ key, buffer }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: plan.files[0]?.sha256 ?? "",
+          size: buffer.length,
+        }),
+      });
+      const executionPath = path.join(outDir, "historical-migration-execution.json");
+      await assert.rejects(
+        runHistoricalMigrationCli({
+          argv: [
+            "--upload",
+            "--owner-authorized",
+            "--source-dir",
+            fixture.sourceDir,
+            "--out-dir",
+            outDir,
+          ],
+          env: {
+            STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1",
+            CLOUDFLARE_ACCOUNT_ID: accountId,
+            CLOUDFLARE_R2_ACCESS_KEY_ID: "access",
+            CLOUDFLARE_R2_SECRET_ACCESS_KEY: "secret",
+          },
+          stdout: { write: () => {} },
+          stderr: { write: () => {} },
+        }),
+        /lifecycle registry already exists/,
+      );
+      await assert.rejects(readFile(executionPath), /ENOENT/);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

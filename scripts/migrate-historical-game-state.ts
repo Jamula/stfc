@@ -174,11 +174,15 @@ async function readExistingJson(filePath: string): Promise<Record<string, unknow
 }
 
 async function writeJsonAtomic(filePath: string, value: unknown): Promise<void> {
+  await writeBufferAtomic(filePath, Buffer.from(stableJson(value), "utf8"));
+}
+
+async function writeBufferAtomic(filePath: string, value: Buffer): Promise<void> {
   await mkdir(path.dirname(filePath), { recursive: true });
   const tempDir = await mkdtemp(path.join(path.dirname(filePath), ".migration-tmp-"));
   const tempPath = path.join(tempDir, "payload.json");
   try {
-    await writeFile(tempPath, stableJson(value), { encoding: "utf8", flag: "wx", mode: 0o600 });
+    await writeFile(tempPath, value, { flag: "wx", mode: 0o600 });
     await rename(tempPath, filePath);
   } finally {
     await rm(tempDir, { recursive: true, force: true });
@@ -192,8 +196,7 @@ async function readRegularMigrationFile(filePath: string): Promise<Buffer> {
       : fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW;
   let handle: Awaited<ReturnType<typeof open>>;
   try {
-    // lgtm[js/insecure-temporary-file] - Read-only migration blob open; no temporary file is created.
-    // lgtm[js/insecure-temporary-file] - read-only descriptor open of a migration blob, not temporary-file creation.
+    // codeql[js/insecure-temporary-file] - O_RDONLY/O_NOFOLLOW open of an existing migration blob; no temporary file is created.
     handle = await open(filePath, flags);
   } catch (error: unknown) {
     if (
@@ -460,6 +463,15 @@ export function verifyHistoricalMigrationPlan(plan: HistoricalMigrationPlan): vo
     }
     if (!/^[a-f0-9]{64}$/.test(file.sha256)) {
       throw new Error(`migration plan has invalid sha256 for ${file.relative_path}`);
+    }
+    if (!file.content_type.trim()) {
+      throw new Error(`migration plan has invalid content type for ${file.relative_path}`);
+    }
+    if (file.access !== "signed-url-required") {
+      throw new Error(`migration plan has invalid access policy for ${file.relative_path}`);
+    }
+    if (file.retention !== "forever") {
+      throw new Error(`migration plan has invalid retention policy for ${file.relative_path}`);
     }
     if (seen.has(file.r2_key)) {
       throw new Error(`duplicate migration R2 key: ${file.r2_key}`);
@@ -760,6 +772,7 @@ export async function executeHistoricalMigrationUpload({
   plan,
   config,
   authorization,
+  lifecycleDir,
   thresholdExceeded = false,
   fetchImpl,
   uploadImpl = uploadR2Object,
@@ -769,6 +782,7 @@ export async function executeHistoricalMigrationUpload({
   plan: HistoricalMigrationPlan;
   config: R2Config;
   authorization: MigrationMutationAuthorization;
+  lifecycleDir: string;
   thresholdExceeded?: boolean;
   fetchImpl?: SignedR2FetchImpl;
   uploadImpl?: UploadImpl;
@@ -782,6 +796,24 @@ export async function executeHistoricalMigrationUpload({
   if (config.bucket !== plan.bucket) {
     throw new Error(`R2 config bucket mismatch: ${config.bucket} !== ${plan.bucket}`);
   }
+  const existingLifecycle = await readMigrationLifecycleState(
+    config.accountId,
+    hashHistoricalMigrationPlan(plan),
+    lifecycleDir,
+  );
+  if (existingLifecycle) {
+    throw new Error("migration lifecycle registry already exists for this upload plan");
+  }
+  await writeMigrationLifecycleState(
+    config.accountId,
+    hashHistoricalMigrationPlan(plan),
+    {
+      apply_state: "idle",
+      repository_applied: false,
+      rolled_back: false,
+    },
+    lifecycleDir,
+  );
   const sourceDir = path.resolve(plan.source_dir);
   const uploaded: HistoricalMigrationExecution["uploaded"] = [];
   const attempted_r2_keys: string[] = [];
@@ -840,15 +872,15 @@ export async function executeHistoricalMigrationUpload({
       if (result.bucket !== plan.bucket || result.key !== file.r2_key) {
         throw new Error(`unexpected R2 upload location: ${result.bucket}/${result.key}`);
       }
+      if (result.sha256 !== file.sha256 || result.size !== file.size_bytes) {
+        throw new Error(`R2 upload verification failed: ${file.r2_key}`);
+      }
       uploaded.push({
         r2_key: file.r2_key,
         r2_bucket: result.bucket,
         sha256: result.sha256,
         size_bytes: result.size,
       });
-      if (result.sha256 !== file.sha256 || result.size !== file.size_bytes) {
-        throw new Error(`R2 upload verification failed: ${file.r2_key}`);
-      }
       const unresolvedIndex = unresolved_r2_keys.indexOf(file.r2_key);
       if (unresolvedIndex >= 0) {
         unresolved_r2_keys.splice(unresolvedIndex, 1);
@@ -1041,12 +1073,14 @@ export async function restoreHistoricalMigrationRepository({
   plan,
   execution,
   authorization,
+  lifecycleDir,
   onExecutionUpdate,
 }: {
   sourceDir: string;
   plan: HistoricalMigrationPlan;
   execution: HistoricalMigrationExecution;
   authorization: MigrationMutationAuthorization;
+  lifecycleDir: string;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ restored: number }> {
   if (authorization[MIGRATION_MUTATION_AUTH] !== true) {
@@ -1056,8 +1090,13 @@ export async function restoreHistoricalMigrationRepository({
   const lifecycleState = await readMigrationLifecycleState(
     execution.account_id,
     execution.plan_sha256,
+    lifecycleDir,
   );
-  if (lifecycleState?.repository_applied) {
+  assertLifecycleStateAvailable(lifecycleState);
+  if (
+    lifecycleState?.repository_applied &&
+    lifecycleState.apply_state !== "restore-required"
+  ) {
     throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
   }
   if (lifecycleState?.rolled_back) {
@@ -1076,7 +1115,12 @@ export async function restoreHistoricalMigrationRepository({
   if (!execution.backup_dir) {
     throw new Error("migration execution has no retained backup directory");
   }
-  if (execution.apply_state !== "applying" && execution.apply_state !== "restored") {
+  const restoreRequired = lifecycleState?.apply_state === "restore-required";
+  if (
+    execution.apply_state !== "applying" &&
+    execution.apply_state !== "restored" &&
+    !(restoreRequired && execution.apply_state === "applied")
+  ) {
     throw new Error("migration execution is not in a recoverable apply state");
   }
   const backupDir = await realpath(execution.backup_dir);
@@ -1084,27 +1128,62 @@ export async function restoreHistoricalMigrationRepository({
   const resolvedSource = path.resolve(sourceDir);
   const metadataPaths = new Set<string>();
   for (const file of plan.files) {
+    await verifyRealMigrationDirectoryChain(resolvedSource, file.relative_path);
     const day = file.relative_path.split("/")[0];
     if (!day) throw new Error(`migration file has no day folder: ${file.relative_path}`);
     metadataPaths.add(path.join(resolvedSource, day, "manifest.json"));
     metadataPaths.add(path.join(resolvedSource, day, "_index.json"));
     metadataPaths.add(`${resolveContainedMigrationPath(resolvedSource, file.relative_path)}.lineage.json`);
   }
+  const backupRecord = await readHistoricalMigrationBackupRecord(backupDir, plan);
+  const expectedMetadata = new Set(
+    [...metadataPaths].map((metadataPath) =>
+      normalizeRelativePath(path.relative(resolvedSource, metadataPath)),
+    ),
+  );
+  const existingMetadata = new Set(backupRecord.existing_metadata);
+  const missingMetadata = new Set(backupRecord.missing_metadata);
+  if ([...existingMetadata].some((relative) => missingMetadata.has(relative))) {
+    throw new Error("historical migration backup metadata presence is contradictory");
+  }
+  if (
+    expectedMetadata.size !== existingMetadata.size + missingMetadata.size ||
+    [...expectedMetadata].some(
+      (relative) => !existingMetadata.has(relative) && !missingMetadata.has(relative),
+    )
+  ) {
+    throw new Error("historical migration backup metadata inventory does not match the plan");
+  }
+  const hashEntries = Object.keys(backupRecord.metadata_hashes);
+  if (
+    hashEntries.length !== existingMetadata.size ||
+    hashEntries.some((relative) => !existingMetadata.has(relative))
+  ) {
+    throw new Error("historical migration backup metadata hashes do not match its inventory");
+  }
   const restoreFailures: string[] = [];
   for (const metadataPath of metadataPaths) {
     const relativeMetadata = normalizeRelativePath(path.relative(resolvedSource, metadataPath));
     const snapshotPath = path.join(snapshotRoot, ...relativeMetadata.split("/"));
     try {
-      await lstat(snapshotPath);
-      await copyFile(snapshotPath, metadataPath);
-    } catch (error: unknown) {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      if (missingMetadata.has(relativeMetadata)) {
+        await assertPathMissing(snapshotPath);
         await rm(metadataPath, { force: true });
-      } else {
-        restoreFailures.push(
-          `restore metadata ${relativeMetadata}: ${error instanceof Error ? error.message : String(error)}`,
-        );
+        continue;
       }
+      const expectedHash = backupRecord.metadata_hashes[relativeMetadata];
+      if (!expectedHash) {
+        throw new Error(`historical migration metadata hash is missing: ${relativeMetadata}`);
+      }
+      const snapshotBuffer = await readRegularMigrationFile(snapshotPath);
+      if (sha256Hex(snapshotBuffer) !== expectedHash) {
+        throw new Error(`historical metadata snapshot verification failed: ${relativeMetadata}`);
+      }
+      await writeBufferAtomic(metadataPath, snapshotBuffer);
+    } catch (error: unknown) {
+      restoreFailures.push(
+        `restore metadata ${relativeMetadata}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
   }
   let restoredBlobs = 0;
@@ -1112,13 +1191,13 @@ export async function restoreHistoricalMigrationRepository({
     const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
     const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
     try {
-      const backupBuffer = await readFile(backupPath);
+      const backupBuffer = await readRegularMigrationFile(backupPath);
       if (backupBuffer.length !== file.size_bytes || sha256Hex(backupBuffer) !== file.sha256) {
         restoreFailures.push(`restore blob verification failed ${file.relative_path}`);
         continue;
       }
       await mkdir(path.dirname(absolute), { recursive: true });
-      await copyFile(backupPath, absolute);
+      await writeBufferAtomic(absolute, backupBuffer);
       restoredBlobs += 1;
     } catch (error: unknown) {
       restoreFailures.push(
@@ -1138,21 +1217,109 @@ export async function restoreHistoricalMigrationRepository({
     execution.account_id,
     execution.plan_sha256,
     {
-      apply_state: "restored",
-      repository_applied: false,
+      apply_state: "restore-required",
+      repository_applied: true,
       rolled_back: false,
     },
+    lifecycleDir,
   );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
   }
+  await writeMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+    {
+      apply_state: "restored",
+      repository_applied: false,
+      rolled_back: false,
+    },
+    lifecycleDir,
+  );
   return { restored: restoredBlobs };
+}
+
+interface HistoricalMigrationBackupRecord {
+  version: 1;
+  plan_sha256: string;
+  existing_metadata: string[];
+  missing_metadata: string[];
+  metadata_hashes: Record<string, string>;
+  plan: HistoricalMigrationPlan;
+}
+
+async function readHistoricalMigrationBackupRecord(
+  backupDir: string,
+  plan: HistoricalMigrationPlan,
+): Promise<HistoricalMigrationBackupRecord> {
+  const raw = await readRegularMigrationFile(
+    path.join(backupDir, "historical-migration-backup.json"),
+  );
+  const parsed: unknown = JSON.parse(raw.toString("utf8"));
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("historical migration backup record is invalid");
+  }
+  const record = parsed as Record<string, unknown>;
+  const parsePaths = (value: unknown, field: string): string[] => {
+    if (
+      !Array.isArray(value) ||
+      value.some((entry) => typeof entry !== "string")
+    ) {
+      throw new Error(`historical migration backup ${field} is invalid`);
+    }
+    const entries = value as string[];
+    if (new Set(entries).size !== entries.length) {
+      throw new Error(`historical migration backup ${field} contains duplicates`);
+    }
+    return entries;
+  };
+  if (record["version"] !== 1) {
+    throw new Error("unsupported historical migration backup record version");
+  }
+  const backupPlan = record["plan"] as HistoricalMigrationPlan;
+  verifyHistoricalMigrationPlan(backupPlan);
+  if (
+    record["plan_sha256"] !== hashHistoricalMigrationPlan(plan) ||
+    hashHistoricalMigrationPlan(backupPlan) !== hashHistoricalMigrationPlan(plan)
+  ) {
+    throw new Error("historical migration backup plan does not match the execution");
+  }
+  const metadataHashes = record["metadata_hashes"];
+  if (!metadataHashes || typeof metadataHashes !== "object" || Array.isArray(metadataHashes)) {
+    throw new Error("historical migration backup metadata hashes are invalid");
+  }
+  for (const [relative, hash] of Object.entries(metadataHashes)) {
+    if (!relative || typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+      throw new Error(`historical migration backup metadata hash is invalid: ${relative}`);
+    }
+  }
+  return {
+    version: 1,
+    plan_sha256: String(record["plan_sha256"]),
+    existing_metadata: parsePaths(record["existing_metadata"], "existing metadata"),
+    missing_metadata: parsePaths(record["missing_metadata"], "missing metadata"),
+    metadata_hashes: metadataHashes as Record<string, string>,
+    plan: backupPlan,
+  };
+}
+
+async function assertPathMissing(filePath: string): Promise<void> {
+  try {
+    await lstat(filePath);
+    throw new Error(`unexpected historical migration backup snapshot: ${filePath}`);
+  } catch (error: unknown) {
+    if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") {
+      return;
+    }
+    throw error;
+  }
 }
 
 export async function rollbackHistoricalMigrationUpload({
   execution,
   config,
   authorization,
+  lifecycleDir,
   fetchImpl,
   deleteImpl = deleteR2Object,
   onExecutionUpdate,
@@ -1160,6 +1327,7 @@ export async function rollbackHistoricalMigrationUpload({
   execution: HistoricalMigrationExecution;
   config: R2Config;
   authorization: MigrationMutationAuthorization;
+  lifecycleDir: string;
   fetchImpl?: SignedR2FetchImpl;
   deleteImpl?: DeleteImpl;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
@@ -1171,6 +1339,24 @@ export async function rollbackHistoricalMigrationUpload({
     throw new Error("historical migration rollback is not owner-authorized");
   }
   validateHistoricalMigrationExecution(execution);
+  const lifecycleState = await readMigrationLifecycleState(
+    execution.account_id,
+    execution.plan_sha256,
+    lifecycleDir,
+  );
+  assertLifecycleStateAvailable(lifecycleState);
+  if (lifecycleState?.apply_state === "restore-required") {
+    throw new Error("cannot rollback while repository recovery is in progress");
+  }
+  if (lifecycleState?.repository_applied) {
+    throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
+  }
+  if (lifecycleState?.rolled_back) {
+    throw new Error("migration execution has already been rolled back");
+  }
+  if (lifecycleState?.apply_state === "applying") {
+    throw new Error("cannot rollback while repository application is in progress");
+  }
   if (execution.unresolved_r2_keys.length > 0) {
     throw new Error(
       `cannot rollback while unresolved R2 keys remain: ${execution.unresolved_r2_keys.join(", ")}`,
@@ -1190,8 +1376,8 @@ export async function rollbackHistoricalMigrationUpload({
   if (execution.repository_applied) {
     throw new Error("cannot roll back R2 uploads after the repository migration has been applied");
   }
-  if (execution.apply_state === "applying" || execution.apply_state === "rolling-back") {
-    throw new Error("cannot rollback while repository application or rollback is in progress");
+  if (execution.apply_state === "applying") {
+    throw new Error("cannot rollback while repository application is in progress");
   }
   execution.apply_state = "rolling-back";
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
@@ -1203,6 +1389,7 @@ export async function rollbackHistoricalMigrationUpload({
       repository_applied: false,
       rolled_back: false,
     },
+    lifecycleDir,
   );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
@@ -1234,7 +1421,18 @@ export async function rollbackHistoricalMigrationUpload({
       ...execution.cleanup_failures,
       ...deleteFailures,
     ];
+    execution.apply_state = "idle";
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "idle",
+        repository_applied: false,
+        rolled_back: false,
+      },
+      lifecycleDir,
+    );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
     }
@@ -1252,6 +1450,7 @@ export async function rollbackHistoricalMigrationUpload({
       repository_applied: false,
       rolled_back: true,
     },
+    lifecycleDir,
   );
   if (onExecutionUpdate) {
     await onExecutionUpdate(execution);
@@ -1268,6 +1467,7 @@ export async function applyHistoricalMigrationRepository({
   fetchImpl,
   remoteVerifyImpl = getR2Object,
   backupDir: ownerBackupDir,
+  lifecycleDir,
   onExecutionUpdate,
 }: {
   sourceDir: string;
@@ -1278,6 +1478,7 @@ export async function applyHistoricalMigrationRepository({
   fetchImpl?: SignedR2FetchImpl;
   remoteVerifyImpl?: RemoteVerifyImpl;
   backupDir?: string;
+  lifecycleDir: string;
   onExecutionUpdate?: (execution: HistoricalMigrationExecution) => Promise<void>;
 }): Promise<{ backupDir: string }> {
   return withMigrationLifecycleLock(
@@ -1311,7 +1512,9 @@ export async function applyHistoricalMigrationRepository({
   const lifecycleState = await readMigrationLifecycleState(
     execution.account_id,
     execution.plan_sha256,
+    lifecycleDir,
   );
+  assertLifecycleStateAvailable(lifecycleState);
   if (lifecycleState?.repository_applied) {
     throw new Error("migration execution has already been applied");
   }
@@ -1453,6 +1656,7 @@ export async function applyHistoricalMigrationRepository({
         repository_applied: false,
         rolled_back: false,
       },
+      lifecycleDir,
     );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
@@ -1478,6 +1682,7 @@ export async function applyHistoricalMigrationRepository({
         repository_applied: true,
         rolled_back: false,
       },
+      lifecycleDir,
     );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
@@ -1543,6 +1748,16 @@ export async function applyHistoricalMigrationRepository({
       }
     }
     if (restoreFailures.length > 0) {
+      await writeMigrationLifecycleState(
+        execution.account_id,
+        execution.plan_sha256,
+        {
+          apply_state: "restore-required",
+          repository_applied: true,
+          rolled_back: false,
+        },
+        lifecycleDir,
+      );
       throw new Error(
         `${error instanceof Error ? error.message : String(error)}; rollback restore failures: ${restoreFailures.join("; ")}; retained backup: ${backupDir}`,
         { cause: error },
@@ -1551,9 +1766,29 @@ export async function applyHistoricalMigrationRepository({
     execution.repository_applied = false;
     execution.apply_state = "restored";
     execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "restore-required",
+        repository_applied: true,
+        rolled_back: false,
+      },
+      lifecycleDir,
+    );
     if (onExecutionUpdate) {
       await onExecutionUpdate(execution);
     }
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "restored",
+        repository_applied: false,
+        rolled_back: false,
+      },
+      lifecycleDir,
+    );
     throw error;
   }
   return { backupDir };
@@ -1637,32 +1872,71 @@ async function withExecutionFileLock<T>(
 }
 
 interface MigrationLifecycleState {
-  apply_state: "idle" | "applying" | "applied" | "restored" | "rolling-back";
+  apply_state:
+    | "idle"
+    | "applying"
+    | "applied"
+    | "restored"
+    | "rolling-back"
+    | "restore-required";
   repository_applied: boolean;
   rolled_back: boolean;
 }
 
-function migrationLifecycleStatePath(accountId: string, planSha: string): string {
-  return path.join(
-    tmpdir(),
-    `stfc-migration-state-${sha256Hex(`${accountId}:${planSha}`)}.json`,
-  );
+function migrationLifecycleStatePath(
+  accountId: string,
+  planSha: string,
+  lifecycleDir: string,
+): string {
+  const filename = `stfc-migration-lifecycle-${sha256Hex(`${accountId}:${planSha}`)}.json`;
+  return path.join(path.resolve(lifecycleDir), filename);
 }
 
 async function readMigrationLifecycleState(
   accountId: string,
   planSha: string,
+  lifecycleDir: string,
 ): Promise<MigrationLifecycleState | undefined> {
-  const statePath = migrationLifecycleStatePath(accountId, planSha);
-  return await readExistingJson(statePath) as MigrationLifecycleState | undefined;
+  const state = await readExistingJson(
+    migrationLifecycleStatePath(accountId, planSha, lifecycleDir),
+  );
+  if (!state) return undefined;
+  if (
+    ![
+      "idle",
+      "applying",
+      "applied",
+      "restored",
+      "rolling-back",
+      "restore-required",
+    ].includes(
+      String(state["apply_state"]),
+    ) ||
+    typeof state["repository_applied"] !== "boolean" ||
+    typeof state["rolled_back"] !== "boolean"
+  ) {
+    throw new Error("migration lifecycle registry state is invalid");
+  }
+  return state as unknown as MigrationLifecycleState;
+}
+
+function assertLifecycleStateAvailable(
+  state: MigrationLifecycleState | undefined,
+): void {
+  if (!state) {
+    throw new Error(
+      "migration lifecycle registry is missing; restore the private migration output directory or stop",
+    );
+  }
 }
 
 async function writeMigrationLifecycleState(
   accountId: string,
   planSha: string,
   state: MigrationLifecycleState,
+  lifecycleDir: string,
 ): Promise<void> {
-  await writeJsonAtomic(migrationLifecycleStatePath(accountId, planSha), state);
+  await writeJsonAtomic(migrationLifecycleStatePath(accountId, planSha, lifecycleDir), state);
 }
 
 function pathsOverlap(left: string, right: string): boolean {
@@ -1893,28 +2167,10 @@ export async function runHistoricalMigrationCli({
         throw error;
       }
     }
-    const provisionalExecution: HistoricalMigrationExecution = {
-      version: 1,
-      account_id: accountId,
-      threshold_exceeded: args.thresholdExceeded,
-      rolled_back: false,
-      repository_applied: false,
-      apply_state: "idle",
-      backup_dir: undefined,
-      attempted_r2_keys: [],
-      unresolved_r2_keys: [],
-      cleanup_failures: [],
-      plan_sha256: hashHistoricalMigrationPlan(plan),
-      uploaded_sha256: hashHistoricalMigrationUploads([]),
-      execution_sha256: "",
-      plan,
-      uploaded: [],
-    };
-    provisionalExecution.execution_sha256 = hashHistoricalMigrationExecution(provisionalExecution);
-    await writeJsonAtomic(executionPath, provisionalExecution);
     execution = await executeHistoricalMigrationUpload({
       plan,
       authorization,
+      lifecycleDir: realOutDir,
       config: {
         accountId,
         accessKeyId,
@@ -1974,6 +2230,7 @@ export async function runHistoricalMigrationCli({
         plan,
         execution: lockedExecution,
         authorization,
+        lifecycleDir: path.dirname(executionPath),
         onExecutionUpdate: async (updatedExecution) => {
           await writeJsonAtomic(executionPath, updatedExecution);
         },
@@ -2017,6 +2274,7 @@ export async function runHistoricalMigrationCli({
           bucket: lockedExecution.plan.bucket,
         },
         backupDir: args.backupDir,
+        lifecycleDir: path.dirname(executionPath),
         onExecutionUpdate: async (updatedExecution) => {
           await writeJsonAtomic(executionPath, updatedExecution);
         },
@@ -2045,6 +2303,7 @@ export async function runHistoricalMigrationCli({
     await rollbackHistoricalMigrationUpload({
       execution: lockedExecution,
       authorization,
+      lifecycleDir: path.dirname(executionPath),
       config: {
         accountId,
         accessKeyId,

@@ -577,6 +577,9 @@ blob removal.
   `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`, plus Cloudflare R2 credentials:
   `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --out-dir <private-output-dir>`
 - Upload writes `historical-migration-execution.json` outside the repository.
+  The same private output directory also holds a durable lifecycle registry.
+  Keep the execution journal and registry together; apply and rollback fail
+  closed if that registry is missing.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
 - If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
@@ -594,12 +597,18 @@ blob removal.
   `npm run migrate:historical-game-state -- --apply-repo --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --execution-file <private-output-dir>/historical-migration-execution.json`
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
+- A handled delete failure leaves only the remaining keys in an idle execution
+  state, so the same owner-authorized rollback command can be retried safely.
+  Lifecycle state rejects stale execution files once repository application has
+  completed.
 - R2 rollback is rejected after repository application. Restore the repository
   migration and published manifests before retrying R2 rollback. Repository
   rollback is forward-only: inspect and `git revert` the migration commit.
   The apply stage also leaves a local backup outside the repository.
 - If apply is interrupted, run `--restore-repo --owner-authorized --execution-file`
   with the matching source and execution file to restore the retained backup.
+  Restore validates every retained metadata snapshot and blob against the backup
+  manifest's SHA-256 values before changing the repository.
 - For a timed-out PUT, reconcile the key with `--reconcile --reconcile-key`
   and `--reconcile-outcome created|absent` before rollback or apply.
 
