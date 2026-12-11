@@ -173,6 +173,10 @@ privacy or Blob permissions actually work; those require authorized live checks.
 
 This fallback does not refresh expired tokens. Without a current complete
 account backup, do not replace `STFC_ACCOUNTS` with a single refreshed account.
+Dead-token creation and automatic-resolution comments record whether the run
+selected Azure Blob through OIDC or the legacy secret fallback. A successful
+legacy-fallback run is not evidence that Azure identity, federation, Blob
+authorization, or the canonical store's contents work.
 The local capture helper requires that backup and independently verified
 account identity; enter login credentials and OTP only in the official browser.
 

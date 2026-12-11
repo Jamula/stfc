@@ -4,10 +4,12 @@
  * as YAML substrings (#243).
  *
  * Usage from the workflow:
+ *   node scripts/dead-token-alert.ts describe-source # prints source-specific evidence
  *   node scripts/dead-token-alert.ts find      # prints the alert number, or nothing
  *   node scripts/dead-token-alert.ts resolve   # closes at most one alert, never fails
  *
- * Env: TITLE (required), REQUIRED_LABELS (comma-separated), RUN_URL (resolve).
+ * Env: TITLE (required), LEGACY_TITLE (optional migration alias), REQUIRED_LABELS
+ * (comma-separated), RUN_URL (resolve), TOKEN_SOURCE (create/resolve evidence).
  */
 
 import { execFileSync } from "node:child_process";
@@ -21,6 +23,7 @@ export interface AlertIssue {
 
 export interface AlertSelectOptions {
   title: string;
+  legacyTitles?: readonly string[];
   requiredLabels?: readonly string[];
 }
 
@@ -32,6 +35,7 @@ export interface AlertLookupOptions extends AlertSelectOptions {
 
 export interface AlertResolveOptions extends AlertLookupOptions {
   runUrl?: string;
+  tokenSource?: string;
   resolutionComment?: string;
   closeIssue?: (number: number, comment: string) => void;
 }
@@ -51,6 +55,43 @@ export interface AlertResolveResult {
 
 export const DEFAULT_REQUIRED_LABELS: readonly string[] = ["bug"];
 const DEFAULT_ALERT_NAME = "Dead-token alert";
+
+export function describeAccountTokenSource(source: string): string {
+  if (source === "azure") {
+    return (
+      "**Account-token source:** the canonical private Azure Blob account-token store " +
+      "through GitHub OIDC. Refresh it through the authenticated STFC token-update PWA."
+    );
+  }
+  if (source === "secret") {
+    return (
+      "**Account-token source:** the legacy `STFC_ACCOUNTS` recovery fallback. " +
+      "This run did not verify Azure Blob/OIDC access; updating only the PWA-backed " +
+      "Azure store will not repair this fallback."
+    );
+  }
+  throw new Error(`dead-token-alert: unknown account-token source: ${source}`);
+}
+
+function resolutionCommentForSource(runUrl: string, source: string | undefined): string {
+  if (source === undefined || source.trim() === "") {
+    return `Token accepted again as of ${runUrl} — closing automatically.`;
+  }
+  if (source === "azure") {
+    return (
+      `Token accepted again from the canonical private Azure Blob account-token store ` +
+      `through GitHub OIDC as of ${runUrl} — closing automatically.`
+    );
+  }
+  if (source === "secret") {
+    return (
+      `Token accepted again from the legacy \`STFC_ACCOUNTS\` recovery fallback as of ` +
+      `${runUrl} — closing automatically. This run does not verify Azure Blob/OIDC ` +
+      `production access.`
+    );
+  }
+  throw new Error(`dead-token-alert: unknown account-token source: ${source}`);
+}
 
 export function parseIssues(raw: string | undefined | null): AlertIssue[] {
   const text = String(raw ?? "").trim();
@@ -104,10 +145,17 @@ export function selectAlertIssues(issues: unknown, options: AlertSelectOptions):
   if (!Array.isArray(issues)) {
     throw new Error("dead-token-alert: issue list must be an array");
   }
+  const acceptedTitles = new Set([title, ...(options.legacyTitles ?? [])]);
 
   return (issues as Array<Partial<AlertIssue> | null | undefined>)
     .filter((issue): issue is AlertIssue =>
-      Boolean(issue && issue.title === title && typeof issue.number === "number" && Number.isFinite(issue.number)),
+      Boolean(
+        issue &&
+        typeof issue.title === "string" &&
+        acceptedTitles.has(issue.title) &&
+        typeof issue.number === "number" &&
+        Number.isFinite(issue.number),
+      ),
     )
     .filter((issue) => {
       const names = labelNames(issue);
@@ -145,16 +193,20 @@ function ghCloseIssue(number: number, comment: string): void {
 export function findAlertIssue(options: AlertLookupOptions): AlertLookupResult {
   const title = options.title;
   const requiredLabels = options.requiredLabels ?? DEFAULT_REQUIRED_LABELS;
+  const legacyTitles = options.legacyTitles ?? [];
   const alertName = options.alertName ?? DEFAULT_ALERT_NAME;
-  const listIssues = options.listIssues ?? ghListIssues;
   const log = options.log ?? ((line: string) => console.error(line));
 
-  const listed = listIssues(title);
+  const listed = options.listIssues
+    ? options.listIssues(title)
+    : deduplicateIssues(
+        [title, ...legacyTitles].flatMap((candidateTitle) => ghListIssues(candidateTitle)),
+      );
   const issues =
     typeof listed === "string" || listed === undefined || listed === null
       ? parseIssues(listed)
       : listed;
-  const matches = selectAlertIssues(issues, { title, requiredLabels });
+  const matches = selectAlertIssues(issues, { title, legacyTitles, requiredLabels });
   const oldest = matches[0];
   if (matches.length > 1 && oldest) {
     log(
@@ -164,6 +216,10 @@ export function findAlertIssue(options: AlertLookupOptions): AlertLookupResult {
   return { number: oldest?.number, matchCount: matches.length };
 }
 
+function deduplicateIssues(issues: AlertIssue[]): AlertIssue[] {
+  return [...new Map(issues.map((issue) => [issue.number, issue])).values()];
+}
+
 export function resolveDeadTokenAlert(options: AlertResolveOptions): AlertResolveResult {
   const log = options.log ?? ((line: string) => console.error(line));
   const closeIssue = options.closeIssue ?? ghCloseIssue;
@@ -171,7 +227,7 @@ export function resolveDeadTokenAlert(options: AlertResolveOptions): AlertResolv
   const alertName = options.alertName ?? DEFAULT_ALERT_NAME;
   const resolutionComment =
     options.resolutionComment ??
-    `Token accepted again as of ${runUrl} — closing automatically.`;
+    resolutionCommentForSource(runUrl, options.tokenSource);
 
   let found: AlertLookupResult;
   try {
@@ -209,23 +265,45 @@ function requiredLabelsFromEnv(): readonly string[] {
     .filter((label) => label !== "");
 }
 
+function legacyTitlesFromEnv(): readonly string[] {
+  const raw = process.env["LEGACY_TITLE"];
+  return raw === undefined || raw.trim() === "" ? [] : [raw.trim()];
+}
+
 function main(argv: string[]): number {
   const command = argv[2];
   const title = process.env["TITLE"] ?? "";
   const requiredLabels = requiredLabelsFromEnv();
+  const legacyTitles = legacyTitlesFromEnv();
+
+  if (command === "describe-source") {
+    const source = process.env["TOKEN_SOURCE"];
+    if (source === undefined || source.trim() === "") {
+      console.error("dead-token-alert: TOKEN_SOURCE is required for describe-source");
+      return 1;
+    }
+    process.stdout.write(`${describeAccountTokenSource(source)}\n`);
+    return 0;
+  }
 
   if (command === "find") {
-    const { number } = findAlertIssue({ title, requiredLabels });
+    const { number } = findAlertIssue({ title, requiredLabels, legacyTitles });
     if (number !== undefined) process.stdout.write(`${number}\n`);
     return 0;
   }
 
   if (command === "resolve") {
-    resolveDeadTokenAlert({ title, requiredLabels, runUrl: process.env["RUN_URL"] });
+    resolveDeadTokenAlert({
+      title,
+      requiredLabels,
+      legacyTitles,
+      runUrl: process.env["RUN_URL"],
+      tokenSource: process.env["TOKEN_SOURCE"],
+    });
     return 0;
   }
 
-  console.error("usage: dead-token-alert.ts <find|resolve>");
+  console.error("usage: dead-token-alert.ts <describe-source|find|resolve>");
   return 1;
 }
 

@@ -405,17 +405,23 @@ describe(".github/workflows/redeem.yml", () => {
   );
 
   it(
-    "uses the same exact title and stable required labels for create and resolve",
+    "uses a source-neutral title with legacy deduplication for create and resolve",
     { skip: yaml === undefined },
     () => {
       const expectedTitle =
+        "STFC token rejected — redemption is stopped until the selected account-token source is refreshed";
+      const legacyTitle =
         "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
       const titles = [...yaml!.matchAll(/^\s+TITLE: "([^"]+)"\r?$/gm)].map((match) => match[1]);
+      const legacyTitles = [...yaml!.matchAll(/^\s+LEGACY_TITLE: "([^"]+)"\r?$/gm)].map(
+        (match) => match[1],
+      );
       const requiredLabels = [...yaml!.matchAll(/^\s+REQUIRED_LABELS: "([^"]+)"\r?$/gm)].map(
         (match) => match[1],
       );
 
       assert.deepEqual(titles, [expectedTitle, expectedTitle]);
+      assert.deepEqual(legacyTitles, [legacyTitle, legacyTitle]);
       assert.deepEqual(requiredLabels, ["bug", "bug"]);
       assert.match(yaml!, /--label "bug,priority:p1"/);
     },
@@ -485,7 +491,7 @@ describe(".github/workflows/redeem.yml", () => {
         /source_evidence=\$\(node scripts\/dead-token-alert\.ts describe-source\)/,
       );
       assert.match(createStep, /gh issue comment "\$existing" --body-file -/);
-      assert.match(createStep, /"\\$source_evidence"/);
+      assert.match(createStep, /"\$source_evidence"/);
       assert.match(
         resolveStep,
         /TOKEN_SOURCE: \$\{\{ steps\.token_source\.outputs\.source \}\}/,

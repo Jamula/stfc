@@ -17,7 +17,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
-const TITLE = "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
+const TITLE =
+  "STFC token rejected — redemption is stopped until the selected account-token source is refreshed";
+const LEGACY_TITLE =
+  "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
 const REQUIRED = ["bug", "priority:p1"];
 
 const mod = await import("../../scripts/dead-token-alert.ts");
@@ -129,6 +132,17 @@ describe("dead-token-alert — selection", () => {
     const legacy = issue(101, TITLE, ["help wanted", ...REQUIRED]);
     const matches = selectAlertIssues([legacy], { title: TITLE, requiredLabels: REQUIRED });
     assert.deepEqual(matches.map((match) => match.number), [101]);
+  });
+
+  it("matches the legacy title during migration without accepting unrelated issues", () => {
+    const legacy = issue(451, LEGACY_TITLE, ["bug", "priority:p1"]);
+    const unrelated = issue(452, "Redeem tokens need an owner decision", ["bug", "priority:p1"]);
+    const matches = selectAlertIssues([legacy, unrelated], {
+      title: TITLE,
+      legacyTitles: [LEGACY_TITLE],
+      requiredLabels: REQUIRED,
+    });
+    assert.deepEqual(matches.map((match) => match.number), [451]);
   });
 
   it("matches an alert whose priority was escalated from priority:p1 to priority:p0 (#451)", () => {
@@ -383,6 +397,42 @@ describe("dead-token-alert — find", () => {
 });
 
 describe("dead-token-alert — resolve", () => {
+  for (const {
+    source,
+    expected,
+    hasLegacyCaveat,
+  } of [
+    {
+      source: "azure",
+      expected: /canonical private Azure Blob account-token store through GitHub OIDC/,
+      hasLegacyCaveat: false,
+    },
+    {
+      source: "secret",
+      expected: /legacy `STFC_ACCOUNTS` recovery fallback/,
+      hasLegacyCaveat: true,
+    },
+  ] as const) {
+    it(`records ${source} evidence in the close comment`, () => {
+      const { calls, closeIssue } = closeRecorder();
+      resolveDeadTokenAlert({
+        title: TITLE,
+        requiredLabels: REQUIRED,
+        runUrl: "https://github.com/Jamula/stfc/actions/runs/source",
+        tokenSource: source,
+        listIssues: () => FIXTURE,
+        closeIssue,
+        log: () => {},
+      });
+      assert.equal(calls.length, 1);
+      assert.match(calls[0]!.comment, expected);
+      assert.equal(
+        /does not verify Azure Blob\/OIDC/.test(calls[0]!.comment),
+        hasLegacyCaveat,
+      );
+    });
+  }
+
   it("closes exactly one issue — the oldest exact match — and never a decoy", () => {
     const { calls, closeIssue } = closeRecorder();
     const { log } = recorder();
