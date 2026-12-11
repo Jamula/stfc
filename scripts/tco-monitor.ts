@@ -68,29 +68,188 @@ export interface TcoAlertEvaluation {
   unknowns: string[];
 }
 
-const AUTH_HEADER_RE =
-  /(authorization["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const CLOUDFLARE_R2_ENDPOINT_RE =
   /(https?:\/\/)[A-Za-z0-9-]+(\.(?:[A-Za-z0-9-]+\.)?r2\.cloudflarestorage\.com\b)/gi;
-const NAMED_ID_RE =
-  /(\b(?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[A-Za-z0-9._-]+)/gi;
-const SECRET_FIELD_RE =
-  /(\b(?:AccountKey|CLOUDFLARE_API_TOKEN|CLOUDFLARE_R2_ACCESS_KEY_ID|CLOUDFLARE_R2_SECRET_ACCESS_KEY|PWA_TOKEN_API_KEY|PWA_BROWSER_KEY|STFC_PWA_BACKEND_KEY|PWA_GITHUB_DISPATCH_TOKEN|GH_DISPATCH_TOKEN|DISCORD_BOT_TOKEN|AZURE_STATIC_WEB_APPS_API_TOKEN|AUTO_MERGE_APP_PRIVATE_KEY|GITHUB_OAUTH_CLIENT_SECRET|STFC_ACCOUNTS|STFC_PASSWORD|STFC_REFRESH_PAT|STFC_ACCOUNT_REFRESH_[A-Z0-9]+|(?:access|refresh|id|session|player)_?token|api[_-]?key|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[^;\s&'",})`]+)/gi;
+const SENSITIVE_FIELD_PATTERNS = [
+  "authorization",
+  "subscription[_-]?id",
+  "tenant[_-]?id",
+  "client[_-]?id",
+  "billing[_-]?(?:account|profile)[_-]?id",
+  "invoice[_-]?id",
+  "cloudflare[_-]?account[_-]?id",
+  "account[_-]?id",
+  "alliance[_-]?id",
+  "player[_-]?id",
+  "stfc[_-]?account",
+  "balance",
+  "AZURE_(?:CLIENT|MIGRATION_CLIENT|SUBSCRIPTION|TENANT)_ID",
+  "AZURE_TOKEN_(?:BLOB|CONTAINER|STORAGE_ACCOUNT)",
+  "AccountKey",
+  "AZURE_CLIENT_SECRET",
+  "AZURE_STATIC_WEB_APPS_API_TOKEN",
+  "AUTO_MERGE_APP_CLIENT_ID",
+  "AUTO_MERGE_APP_PRIVATE_KEY",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_R2_ACCESS_KEY_ID",
+  "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+  "PWA_TOKEN_API_KEY",
+  "PWA_BROWSER_KEY",
+  "STFC_PWA_BACKEND_KEY",
+  "PWA_GITHUB_DISPATCH_TOKEN",
+  "GH_DISPATCH_TOKEN",
+  "DISCORD_BOT_TOKEN",
+  "GITHUB_OAUTH_CLIENT_SECRET",
+  "STFC_ACCOUNTS",
+  "STFC_ACCOUNT_REFRESH(?:_[A-Z0-9]+)?",
+  "STFC_PASSWORD",
+  "STFC_R2_ACCESS_KEY_ID",
+  "STFC_R2_ENDPOINT",
+  "STFC_R2_SECRET_ACCESS_KEY",
+  "STFC_REFRESH_PAT",
+  "STFC_TOKEN_STORAGE_(?:ACCOUNT|CONTAINER)",
+  "(?:access|refresh|id|session|player)_?token",
+  "api[_-]?key",
+  "client[_-]?secret",
+  "private[_-]?key",
+] as const;
+const SENSITIVE_FIELD_RE = new RegExp(
+  `(["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?[ \\t]*[:=][ \\t]*)`,
+  "gi",
+);
+const STRUCTURED_FIELD_RE =
+  /\b(?:STFC_ACCOUNTS|STFC_ACCOUNT_REFRESH(?:_[A-Z0-9]+)?)\b/i;
 const STORAGE_SAS_RE = /(\b(?:SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
+function lineEnd(input: string, start: number): number {
+  const newline = input.indexOf("\n", start);
+  return newline === -1
+    ? input.length
+    : newline > start && input[newline - 1] === "\r"
+      ? newline - 1
+      : newline;
+}
+
+function hasUnclosedQuote(value: string): boolean {
+  const quote = value.trimStart()[0];
+  if (quote !== "'" && quote !== '"') return false;
+  for (let index = 1; index < value.length; index++) {
+    if (quote === "'" && value[index] === "'" && value[index + 1] === "'") {
+      index++;
+    } else if (quote === '"' && value[index] === "\\" && index + 1 < value.length) {
+      index++;
+    } else if (value[index] === quote) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function findSensitiveBlockEnd(
+  input: string,
+  start: number,
+  field: string,
+): number | null {
+  const lineStart = input.lastIndexOf("\n", start - 1) + 1;
+  const baseIndent = /^[ \t]*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
+  const headerEnd = input.indexOf("\n", start);
+  if (headerEnd === -1) return null;
+
+  let nextLine = headerEnd === -1 ? input.length : headerEnd + 1;
+  let consumed = false;
+
+  while (nextLine < input.length) {
+    const nextNewline = input.indexOf("\n", nextLine);
+    const content = input.slice(nextLine, nextNewline === -1 ? input.length : nextNewline);
+    if (content.trim().length > 0) {
+      const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
+      const sequenceAtFieldIndent =
+        STRUCTURED_FIELD_RE.test(field) &&
+        indent === baseIndent &&
+        /^-\s+/.test(content.slice(indent));
+      if (!sequenceAtFieldIndent && indent <= baseIndent) {
+        const separatorLength =
+          input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
+        return consumed
+          ? nextLine - separatorLength
+          : headerEnd > start && input[headerEnd - 1] === "\r"
+            ? headerEnd - 1
+            : headerEnd;
+      }
+      consumed = true;
+    }
+    if (nextNewline === -1) return input.length;
+    nextLine = nextNewline + 1;
+  }
+  return input.length;
+}
+
+function findSensitiveValueEnd(input: string, start: number, field: string): number {
+  const end = lineEnd(input, start);
+  const header = input.slice(start, end);
+  const isEmptyOrComment = /^(?:#.*)?$/.test(header.trim());
+  const isBlock = /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?$/.test(
+    header.trim(),
+  );
+  const blockEnd =
+    isBlock || isEmptyOrComment || hasUnclosedQuote(header)
+      ? findSensitiveBlockEnd(input, start, field)
+      : null;
+  return blockEnd ?? end;
+}
+
+function redactPemBlocks(input: string): string {
+  const matcher = /-----BEGIN ([A-Z0-9][A-Z0-9 ]*)-----/g;
+  let output = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = matcher.exec(input)) !== null) {
+    const label = match[1] ?? "";
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const endMatcher = new RegExp(`-----END ${escapedLabel}-----`, "g");
+    endMatcher.lastIndex = match.index + match[0].length;
+    const endMatch = endMatcher.exec(input);
+    const blockEnd = endMatch
+      ? endMatch.index + endMatch[0].length
+      : input.length;
+    output += input.slice(cursor, match.index);
+    output += "[REDACTED-PEM]";
+    cursor = blockEnd;
+    matcher.lastIndex = blockEnd;
+  }
+
+  return output + input.slice(cursor);
+}
+
+function redactSensitiveFields(input: string): string {
+  const matcher = new RegExp(SENSITIVE_FIELD_RE.source, SENSITIVE_FIELD_RE.flags);
+  let cursor = 0;
+  let output = "";
+  let match: RegExpExecArray | null;
+
+  while ((match = matcher.exec(input)) !== null) {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = findSensitiveValueEnd(input, valueStart, match[0]);
+    output += input.slice(cursor, valueStart);
+    output += "[REDACTED]";
+    cursor = valueEnd;
+    matcher.lastIndex = valueEnd;
+  }
+
+  return output + input.slice(cursor);
+}
+
 export function redactTcoText(input: string): string {
-  return input
-    .replace(AUTH_HEADER_RE, "$1[REDACTED]")
+  return redactSensitiveFields(redactPemBlocks(input)
     .replace(JWT_RE, "[REDACTED-JWT]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED-TOKEN]")
     .replace(AZURE_SUBSCRIPTION_PATH_RE, "$1[REDACTED-SUBSCRIPTION]")
-    .replace(CLOUDFLARE_R2_ENDPOINT_RE, "$1[REDACTED-ACCOUNT-ID]$2")
-    .replace(NAMED_ID_RE, "$1[REDACTED]")
-    .replace(SECRET_FIELD_RE, "$1[REDACTED]")
+    .replace(CLOUDFLARE_R2_ENDPOINT_RE, "$1[REDACTED-ACCOUNT-ID]$2"))
     .replace(STORAGE_SAS_RE, "$1[REDACTED]")
     .replace(EMAIL_RE, "[REDACTED-EMAIL]");
 }
@@ -215,7 +374,8 @@ export function evaluateTcoAlerts(snapshot: TcoTelemetrySnapshot): TcoAlertEvalu
       observed: `$${snapshot.azureActualSpendUsd.toFixed(2)}`,
       threshold: `$${TCO_ALERT_THRESHOLDS.azureActualSpendWarnUsd.toFixed(2)}`,
       severity: "warning",
-      remediation: "Verify Container Apps minReplicas=0, SWA Free SKU, and absence of ACR Basic.",
+      remediation:
+        "Keep token services unprovisioned; if hosted, verify SWA Free SKU, absence of ACR Basic, and a browser-relay policy that preserves the full 10-minute OTP session before scale-to-zero.",
     });
   }
 
@@ -299,11 +459,13 @@ export function formatRedactedTcoSummary(
   if (snapshot.notes && snapshot.notes.length > 0) {
     lines.push("", "### Notes", "");
     for (const note of snapshot.notes) {
-      lines.push(`- ${note}`);
+      lines.push(`- ${redactTcoText(note)}`);
     }
   }
 
-  return redactTcoText(lines.join("\n"));
+  return lines
+    .map((line) => redactTcoText(line))
+    .join("\n");
 }
 
 function main(): void {

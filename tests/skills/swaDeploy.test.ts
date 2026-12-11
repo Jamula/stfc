@@ -235,17 +235,22 @@ describe("swa-deploy.yml / contract pinning (T-SWA-001)", () => {
     assert.ok(fs.existsSync(quickstartPath), `SWA quickstart not found at ${quickstartPath}`);
     const quickstart = fs.readFileSync(quickstartPath, "utf8").replace(/\r\n/g, "\n");
 
-    assert.match(contract, /## 10\. Zero-cost deferral disposition \(2026-12-08 UTC\)/);
-    assert.match(contract, /47722507016/);
+    assert.match(contract, /## 10\. Zero-cost deferral disposition \(2026-12-11 UTC\)/);
+    assert.match(contract, /48704686390/);
+    assert.match(contract, /48150333073/);
+    assert.match(contract, /overall `failure`[\s\S]*`deployment-blocked` failed visibly/);
+    assert.match(contract, /`deploy` and `teardown` were[\s\S]*`skipped`/);
     assert.match(contract, /`deploy` job was `skipped`/);
     assert.match(contract, /No SWA deployment, Azure configuration change, or live spend was authorized/);
     assert.match(contract, /Live Azure resource and billing state remains unknown/);
-    assert.match(contract, /Organization-inherited[\s\S]*availability was not independently verified/);
+    assert.match(contract, /no non-empty[\s\S]*deployment token was available to its preflight job/);
     assert.match(contract, /gh secret list --repo Jamula\/stfc --json name/);
-    assert.match(contract, /gh run view 47722507016 --repo Jamula\/stfc --json jobs/);
-    assert.match(contract, /A workflow-level success with `deploy: skipped` must never be recorded/);
-    assert.match(contract, /preflight[\s\S]*deployment-token probe was false/);
-    assert.match(contract, /repository evidence does not record[\s\S]*any Azure action performed by that workflow run/);
+    assert.match(contract, /gh run view 48704686390 --repo Jamula\/stfc --json conclusion,jobs/);
+    assert.match(
+      contract,
+      /workflow-level success with `deploy: skipped`, or a visible[\s\S]*`deployment-blocked` failure with `deploy: skipped`, must never be recorded/,
+    );
+    assert.match(contract, /current workflow made the missing-token state visible as a failed[\s\S]*production run/);
     assert.match(contract, /No owner record in this repository claims that the deferral alone authorizes[\s\S]*closing #112/);
     assert.doesNotMatch(contract, /workflow has not been provisioned/i);
     assert.match(quickstart, /This snapshot does not itself update the external issue tracker/);

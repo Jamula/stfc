@@ -54,10 +54,10 @@ current rights status.
 | Path(s) | Origin | Contents | Rights & Terms Status |
 | --- | --- | --- | --- |
 | [`docs/stfc-game-knowledge.md`](./docs/stfc-game-knowledge.md) | Commit `13bfe1e9` / [PR #3](https://github.com/Jamula/stfc/pull/3); Section 14 converted to link-only in [PR #429](https://github.com/Jamula/stfc/pull/429) | Hand-compiled STFC overview (buildings, resources, ships, officers, factions, research, web-store endpoints, news links, promo-code trackers, and external links to `startrekfleetcommand.com`, `stfc.space`, STFC Fandom Wiki, Reddit, and the community sheet index) | **Unresolved.** No item-level source mapping or verified reuse grant exists in-repo. See §3.1 below for publisher terms evidence. |
-| [`data/crew/officers.json`](./data/crew/officers.json) | [PR #98](https://github.com/Jamula/stfc/pull/98), with original taxonomy provenance documented in [`docs/CREW-OPTIMIZER.md`](./docs/CREW-OPTIMIZER.md#provenance) | 322 structured officer records with Star Trek / STFC character names, factions, synergy groups, concise original maneuver/ability summaries and tags; every entry identifies this as an original factual taxonomy and says no third-party text was copied | **Owner review remains required** for the use and public distribution of character/game names and factual terminology under publisher terms. The repository does not claim that public facts, links, or original summaries alone grant trademark or reuse permission. |
+| [`data/crew/officers.json`](./data/crew/officers.json) | [PR #98](https://github.com/Jamula/stfc/pull/98); expanded to the current taxonomy in [PR #494](https://github.com/Jamula/stfc/pull/494) | 322 structured officer records spanning the `added_in_patch` values represented in the file, with Star Trek / STFC character names, factions, synergy groups, and original tag-oriented maneuver/ability summaries. Every record cites `docs/CREW-OPTIMIZER.md#provenance`, whose in-repository statement says no third-party text or dataset was copied. | **Unresolved.** The repository statement records authorship/provenance for the taxonomy, but it does not establish rights for any referenced trademarked names or verify any external item-level source terms. |
 | [`data/crew/tasks/armada-25.yaml`](./data/crew/tasks/armada-25.yaml), [`hostile-grind.yaml`](./data/crew/tasks/hostile-grind.yaml), [`mining-g3.yaml`](./data/crew/tasks/mining-g3.yaml), [`station-defense.yaml`](./data/crew/tasks/station-defense.yaml) | [PR #98](https://github.com/Jamula/stfc/pull/98) | Hand-authored crew-optimizer scoring weight configurations | **Unresolved** for any community-derived gameplay heuristics or STFC-specific terminology (no external source or terms recorded in-file); schema and optimizer weights are original project configuration. |
 | [`data/crew/roster/demo.yaml`](./data/crew/roster/demo.yaml), [`docs/crew/demo.md`](./docs/crew/demo.md) | Crew optimizer demo fixtures | Synthetic demo account roster referencing 5 STFC officer IDs (`chen`, `gowron`, `kirk`, `pike`, `seven-of-eleven`) and generated sample report | **Unresolved** only to the extent officer identifiers reference Star Trek / STFC character names; demo roster values are synthetic. |
-| [`data/crew/knowledge-embeddings.json`](./data/crew/knowledge-embeddings.json) | [PR #130](https://github.com/Jamula/stfc/pull/130); rebuilt in [PR #429](https://github.com/Jamula/stfc/pull/429) | Deterministic hashed bag-of-words retrieval cache (`model: hashed-bow-v2`, `chunkerVersion: v2`) containing literal text chunks and line-anchored citations built exclusively from 6 tracked files: `docs/stfc-game-knowledge.md`, `data/crew/officers.json`, and the 4 `data/crew/tasks/*.yaml` files. Does **not** ingest `docs/stfc-knowledge/**`. | **Inherits unresolved status** of its 6 input files because literal chunks are committed and returned by `!crew knowledge`. |
+| [`data/crew/knowledge-embeddings.json`](./data/crew/knowledge-embeddings.json) | [PR #130](https://github.com/Jamula/stfc/pull/130); rebuilt for the current corpus in [PR #494](https://github.com/Jamula/stfc/pull/494) | Deterministic hashed bag-of-words retrieval cache (`model: hashed-bow-v2`, `chunkerVersion: v2`) containing 363 literal text chunks and line-anchored citations built exclusively from 6 tracked files: `docs/stfc-game-knowledge.md`, `data/crew/officers.json`, and the 4 `data/crew/tasks/*.yaml` files. Does **not** ingest `docs/stfc-knowledge/**`. | **Inherits unresolved status** of its 6 input files because literal chunks are committed and returned by `!crew knowledge`. |
 | [`docs/stfc-knowledge/README.md`](./docs/stfc-knowledge/README.md) & [`docs/stfc-knowledge/community-reference-sheet/`](./docs/stfc-knowledge/community-reference-sheet/README.md) (`README.md`, `01-intro.md`–`11-critical-damage-mitigation.md`) | [PR #429](https://github.com/Jamula/stfc/pull/429) | Strictly link-only six-field `## Lineage` stubs pointing to Google Sheet `19gxHFoje5GGRWSmE9BtSp97j_zOnMY4jBP9gFr1zi90` (previously recorded contributors: JulesVern, Quasel, BlueMandalorian, STFC Officer Tool Discord `#data-collection`). Zero mirrored rows or excerpts. | **Link-only; redistribution permission not established.** Upstream sheet content is not redistributed on `main`. |
 | [`docs/stfc-knowledge/ops-progression/README.md`](./docs/stfc-knowledge/ops-progression/README.md) | Link-only lineage index | Strictly link-only references to the Ops Progression Google Sheet (previously recorded contributors: JulesVern, BlueMandalorian, RevDeuce), `1337wiki.com`, Scopely Helpshift FAQs, and YouTube videos. Zero local data. | **Link-only; redistribution permission not established.** |
 | [`docs/stfc-knowledge/discord-channels/README.md`](./docs/stfc-knowledge/discord-channels/README.md) & [`officer-tool-data-collection/README.md`](./docs/stfc-knowledge/discord-channels/officer-tool-data-collection/README.md) | Link-only lineage stub | Metadata stub for STFC Officer Tool Discord `#data-collection` (guild `639255937869152267`, channel `1115978499400933473`). Zero messages ingested; bot access unverified. | **Link-only; redistribution permission not established.** |
@@ -95,10 +95,11 @@ The following files are original project code or assets authored for
   Original TypeScript JSON import/export format adapter compatible with
   `spocks.club`-style officer arrays; vendors zero `spocks.club` datasets,
   schemas, or source code.
-- **`src/discord/redditFeed.ts`** ([PR #473](https://github.com/Jamula/stfc/pull/473)):
-  Original Atom/RSS XML and Reddit OAuth JSON listing parser; vendors zero
-  Reddit posts or third-party code. Runtime use is subject to Reddit API/feed
-  terms.
+- **`src/discord/redditFeed.ts`** and **`src/discord/redditClient.ts`**
+  ([PR #473](https://github.com/Jamula/stfc/pull/473) and
+  [PR #487](https://github.com/Jamula/stfc/pull/487)): Original Atom/RSS XML and
+  Reddit OAuth JSON listing implementations; vendor zero Reddit posts or
+  third-party code. Runtime use is subject to Reddit API/feed terms.
 - **`src/api/client.ts` & `src/api/endpoints.ts`**:
   Original HTTP client for the STFC Web Store v2 API
   (`cdn-nv3-webstore-api.startrek.digitgaming.com`). Operators use it at their
@@ -117,7 +118,7 @@ are referenced in code/configuration for opt-in local execution:
 
 | Model ID | Referenced in | Default behavior | Operator responsibility |
 | --- | --- | --- | --- |
-| `Xenova/all-MiniLM-L6-v2` | [`src/crew/knowledge.ts`](./src/crew/knowledge.ts) (`DEFAULT_MODEL_ID`) | Disabled by default; committed cache uses deterministic `hashed-bow-v2`. Enabled only when opting in via `STFC_KNOWLEDGE_MODEL=minilm`. | Verify upstream model card and license terms on HuggingFace before downloading or distributing model weights. |
+| `Xenova/all-MiniLM-L6-v2` | [`src/crew/knowledge.ts`](./src/crew/knowledge.ts) (`DEFAULT_MODEL_ID`) | Disabled by default; the committed cache uses deterministic `hashed-bow-v2`. Enabled only when opting in via `STFC_KNOWLEDGE_MODEL=minilm`. | Verify upstream model card and license terms on HuggingFace before downloading or distributing model weights. |
 | `Xenova/nli-deberta-v3-xsmall` | [`config/classifier-model.json`](./config/classifier-model.json), [`src/discord/classifier.ts`](./src/discord/classifier.ts) | Disabled by default via all-zero placeholder `weightSha256`; only tier-1 heuristics run unless an operator supplies a verified SHA-256. | Verify upstream model card and license terms on HuggingFace before enabling tier-2 zero-shot classification. |
 
 ---
@@ -147,10 +148,11 @@ pinned in committed lockfiles rather than vendored into Git:
     `Apache-2.0 AND LGPL-3.0-or-later AND MIT`): `@img/sharp-libvips-*`,
     `@img/sharp-win32-*`, and `@img/sharp-wasm32`, pulled transitively via
     `@huggingface/transformers` → `sharp` (root `package-lock.json`) and
-    `wrangler` → `sharp` (`worker/package-lock.json`, devDependency).
+    `wrangler` → `miniflare` → `sharp` (`worker/package-lock.json`,
+    devDependency).
   - `MPL-2.0`: `lightningcss` and platform packages, pulled as build-time
-    devDependencies via `vite` (`web/package-lock.json`) and the `vitest` →
-    `vite` peer dependency chain (`worker/package-lock.json`), not `wrangler`.
+    devDependencies via `vite` (`web/package-lock.json`) and `vitest` → `vite`
+    → `lightningcss` (`worker/package-lock.json`).
 - **Packages with unspecified `license` metadata in lockfile (devDependencies
   only, not bundled into runtime outputs):**
   - `spawn-command@0.0.2` (transitive via `concurrently` →

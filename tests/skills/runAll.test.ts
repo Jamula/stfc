@@ -226,15 +226,20 @@ describe("runAll", () => {
       },
     });
 
+    const summaryFile = path.join(dir, "summary-not-claimable.md");
+    const summary = createSummaryWriter(summaryFile);
     const { result, exitCode } = await runAll({
       accounts: [{ name: "main", token: makeJwt({ exp: 9999999999 }) }],
       clientFactory: () => fake as unknown as ApiClient,
       promoCodesPath: emptyPromoFile(),
+      summary,
     });
 
     assert.equal(exitCode, 0);
     assert.equal(claims, 0, "false/zero claimability must prevent a claim POST");
     assert.equal(result.accounts[0]!.items[0]!.outcome, Outcomes.NOT_CLAIMABLE);
+    assert.equal(result.accounts[0]!.ok, true, "a non-claimable gift without failure history is benign");
+    assert.doesNotMatch(fs.readFileSync(summaryFile, "utf8"), /DEGRADED/);
   });
 
   it("multi-account: one OK, one TokenExpired → both reported, exitCode 0", async () => {
@@ -475,7 +480,10 @@ describe("runAll", () => {
     assert.equal(alertCreates.length, 1);
     assert.equal(alertCreates[0]!.title, DEGRADED_ALERT_TITLE);
     assert.deepEqual(alertCreates[0]!.labels, DEGRADED_ALERT_LABELS);
-    assert.match(alertCreates[0]!.body, /Localized Loyalty Chest \(bundle 77\) — 3 consecutive runs/);
+    assert.match(
+      alertCreates[0]!.body,
+      /Localized Loyalty Chest \(bundle 77\) — 3 prior transient failures retained/,
+    );
 
     now = new Date(start.getTime() + 24 * 60 * 60 * 1000 - 1);
     fs.writeFileSync(summaryFile, "", "utf8");
@@ -608,7 +616,17 @@ describe("runAll", () => {
       now: () => new Date(now),
     };
 
-    await runAll(options);
+    const summaryFile = path.join(dir, "summary-omitted-retained-failure.md");
+    const omitted = await runAll({ ...options, summary: createSummaryWriter(summaryFile) });
+    assert.equal(omitted.result.accounts[0]!.ok, false, "an omitted prior streak keeps the account degraded");
+    assert.deepEqual(omitted.result.accounts[0]!.retainedFailures, [
+      {
+        gift: "Loyalty Chest",
+        stateKey: "77",
+        streak: 2,
+      },
+    ]);
+    assert.match(fs.readFileSync(summaryFile, "utf8"), /Retained gift failures/);
     assert.equal(claims, 0, "an omitted gift must not trigger a claim");
     assert.equal(
       JSON.parse(fs.readFileSync(stateFile, "utf8")).accounts[accountKey]["77"].streak,
@@ -1056,12 +1074,16 @@ describe("runAll", () => {
     assert.match(fs.readFileSync(summaryFile, "utf8"), /DEGRADED/);
     assert.equal(claims, 0, "explicit non-claimable flags prevent claim POSTs");
     assert.deepEqual(
-      result.accounts[0]!.items.map(({ stateKey, outcome }) => ({ stateKey, outcome })),
+      result.accounts[0]!.items.map(({ stateKey, outcome, retainedFailure }) => ({
+        stateKey,
+        outcome,
+        retainedFailure,
+      })),
       [
-        { stateKey: "594507174", outcome: Outcomes.NOT_CLAIMABLE },
-        { stateKey: "890510351", outcome: Outcomes.NOT_CLAIMABLE },
-        { stateKey: "1292135608", outcome: Outcomes.NOT_CLAIMABLE },
-        { stateKey: "2038800365", outcome: Outcomes.NOT_CLAIMABLE },
+        { stateKey: "594507174", outcome: Outcomes.NOT_CLAIMABLE, retainedFailure: true },
+        { stateKey: "890510351", outcome: Outcomes.NOT_CLAIMABLE, retainedFailure: true },
+        { stateKey: "1292135608", outcome: Outcomes.NOT_CLAIMABLE, retainedFailure: true },
+        { stateKey: "2038800365", outcome: Outcomes.NOT_CLAIMABLE, retainedFailure: true },
       ],
     );
     const persisted = JSON.parse(fs.readFileSync(stateFile, "utf8")) as {

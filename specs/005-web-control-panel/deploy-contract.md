@@ -172,8 +172,9 @@ Until Phase 3 ships and passes acceptance:
 
 These are infrastructure prerequisites; the workflow YAML and this contract are
 complete and can be merged before provisioning.
-Issue #127 retains `status:blocked` until owner provisioning and deployment
-verification are complete.
+Issue #127 is closed and remains the historical auth-contract tracker; that
+closure is not live deployment evidence. Issue #112 remains open until owner
+provisioning and deployment verification are complete.
 
 If `AZURE_STATIC_WEB_APPS_API_TOKEN` is absent, deploy and teardown skip. A
 push to `main` is additionally blocked by a failing `deployment-blocked` job;
@@ -184,7 +185,7 @@ rerun can reuse the old `has-token=false` preflight output and skip deploy.
 
 ---
 
-## 10. Zero-cost deferral disposition (2026-12-08 UTC)
+## 10. Zero-cost deferral disposition (2026-12-11 UTC)
 
 Issue #112's live-deployment gate remains open, but no live deployment or Azure
 configuration change is authorized by repository backlog approval. This is a
@@ -193,36 +194,54 @@ recording disposition, not evidence of a successful SWA deployment.
 The factual snapshot is:
 
 - No repository-scoped `AZURE_STATIC_WEB_APPS_API_TOKEN` name was reported by
-  `gh secret list --repo Jamula/stfc --json name`. Organization-inherited
-  secret availability was not independently verified, so this check is not a
-  repository-wide absence claim.
-- Main run [47722507016](https://github.com/Jamula/stfc/actions/runs/47722507016)
-  was created at `2026-12-07T00:27:25Z`; it completed with overall `success`,
-  while `preflight` and `validate-api-node-22` succeeded and the `deploy` and
-  `teardown` jobs were `skipped`.
+  `gh secret list --repo Jamula/stfc --json name`.
+- Main run [48704686390](https://github.com/Jamula/stfc/actions/runs/48704686390)
+  was created at `2026-12-11T03:17:38Z`; it completed with overall `failure`
+  because `deployment-blocked` failed visibly. `preflight` and
+  `validate-api-node-22` succeeded, while `deploy` and `teardown` were
+  `skipped`.
+- The preceding post-#507 production push, run
+  [48150333073](https://github.com/Jamula/stfc/actions/runs/48150333073), had
+  the same result: the visible block failed and deploy/teardown were skipped.
 - The `deploy` job was `skipped`, so no `Deploy to SWA` step ran and no
   deployment URL was produced.
 - No SWA deployment, Azure configuration change, or live spend was authorized.
-  The workflow itself ran, and run 47722507016 shows only that the preflight
-  deployment-token probe was false. It does not establish whether an Azure SWA
-  resource exists.
+  The workflow itself ran, and run 48704686390 shows only that no non-empty
+  deployment token was available to its preflight job. It does not establish
+  whether an Azure SWA resource exists.
 - Live Azure resource and billing state remains unknown. Absence of a
   repository-scoped secret name does not by itself prove that no Azure resource
-  exists or that organization-inherited secret scopes are absent.
+  exists.
 - The repository evidence is therefore sufficient for a zero-cost deferral:
-  the observed run skipped deployment, and repository evidence does not record
-  any Azure action performed by that workflow run.
+  the current workflow made the missing-token state visible as a failed
+  production run, skipped upload and teardown, and recorded no Azure action by
+  that workflow run.
 
 Reproduce the repository-verifiable evidence with:
 
 ```bash
 gh secret list --repo Jamula/stfc --json name
-gh run view 47722507016 --repo Jamula/stfc --json jobs
+gh run view 48704686390 --repo Jamula/stfc --json conclusion,jobs
 npx tsx --test tests/skills/swaDeploy.test.ts
 npm test
 npm run typecheck
 npm run build:swa
 ```
+
+Local verification completed for this audit:
+
+- `npx tsx --test tests/skills/swaDeploy.test.ts tests/skills/swaProject.test.ts
+  tests/dashboard.test.ts tests/workflows/workflow-consolidation.test.ts`
+  completed with **146 passed, 2 skipped, 0 failed**.
+- `npm test` completed with **1,697 passed, 8 skipped, 0 failed**.
+- `npm run typecheck`, `npm run typecheck --prefix web`,
+  `npm run typecheck --prefix worker`,
+  `npm run typecheck --prefix pwa-browser`, and
+  `npm run typecheck --prefix pwa-token-api` exited successfully.
+- `npm run build:swa` built the Vite web output and the Node 22-compatible
+  Functions API successfully. The workflow's built-module smoke import also
+  exited successfully.
+- `npm test --prefix worker` completed with **25 passed, 0 failed**.
 
 Repository invariants for this disposition:
 
@@ -230,7 +249,8 @@ Repository invariants for this disposition:
   `needs.preflight.outputs.has-token == 'true'`.
 - `AZURE_STATIC_WEB_APPS_API_TOKEN` must remain the only deployment credential
   passed to the pinned `Azure/static-web-apps-deploy` action.
-- A workflow-level success with `deploy: skipped` must never be recorded as
+- A workflow-level success with `deploy: skipped`, or a visible
+  `deployment-blocked` failure with `deploy: skipped`, must never be recorded as
   successful production deployment evidence.
 - The live Azure resource, app settings, OAuth/invitation state, dashboard sign-in,
   and deployment URL require separate owner-authorized evidence.
@@ -244,7 +264,7 @@ following occur:
 4. Inviting a role, authorizing sign-in, or testing the live dashboard.
 
 No owner record in this repository claims that the deferral alone authorizes
-closing #112. Keep #112 open unless a separately recorded owner disposition
-explicitly approves closure. This record does not replace live evidence if a
-future operator elects to deploy, and it must not be cited as proof that an Azure
-SWA upload succeeded or that live sign-in/data/auth acceptance passed.
+closing #112. Keep #112 open until a separately authorized production run
+executes `Deploy to SWA` successfully and the live sign-in/data/auth acceptance
+checks have timestamped evidence. This record does not replace that live
+evidence, and it must not be cited as proof that an Azure SWA upload succeeded.

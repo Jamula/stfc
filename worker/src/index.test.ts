@@ -267,8 +267,10 @@ describe("stfc-discord-bridge worker", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("still returns deferred response when GH dispatch responds with 5xx and logs warning", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 503 }));
+  it("updates the original interaction when GH dispatch responds with 5xx", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.stubGlobal("fetch", fetchMock);
 
@@ -286,8 +288,41 @@ describe("stfc-discord-bridge worker", () => {
     expect(ctx.waitUntil).toHaveBeenCalledOnce();
 
     await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [followupUrl, followupInit] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(followupUrl).toBe(
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-xyz/messages/@original",
+    );
+    expect(followupInit.method).toBe("PATCH");
+    expect(JSON.parse(followupInit.body as string)).toMatchObject({
+      content: expect.stringContaining("GitHub dispatch could not be confirmed"),
+      allowed_mentions: { parse: [] },
+    });
     expect(warnSpy).toHaveBeenCalledWith("gh dispatch failed: 503");
     warnSpy.mockRestore();
+  });
+
+  it("updates the original interaction when GH dispatch throws", async () => {
+    const fetchMock = vi.fn()
+      .mockRejectedValueOnce(new TypeError("network unavailable"))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "interaction-token-network",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    const response = await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+
+    expect(response.status).toBe(200);
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-network/messages/@original",
+    );
   });
 
   it("unknown interaction type returns 400", async () => {
@@ -571,6 +606,29 @@ describe("/game-state command", () => {
         size: 12345,
       },
       note: "Fleet battle",
+    });
+  });
+
+  it("updates the original interaction when /game-state dispatch fails", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest(makeGameStateBody());
+    const ctx = makeMockCtx();
+    const response = await worker.fetch(req, gameStateEnv, ctx as unknown as ExecutionContext);
+
+    expect(await response.json()).toEqual({ type: 5 });
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://discord.com/api/v10/webhooks/app-id-123/gs-token/messages/@original",
+    );
+    expect(JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string)).toMatchObject({
+      content: expect.stringContaining("GitHub dispatch could not be confirmed"),
+      allowed_mentions: { parse: [] },
     });
   });
 

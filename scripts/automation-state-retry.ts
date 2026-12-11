@@ -147,25 +147,38 @@ export async function reconcileAutomationStateAfterPushFailure({
   ref,
   relativePaths,
   remote = "origin",
+  validateRemoteStateImpl,
 }: {
   stateDir: string;
   ref: string;
   relativePaths: string[];
   remote?: string;
+  validateRemoteStateImpl?: (args: {
+    stateDir: string;
+    ref: string;
+    remoteCommit: string;
+  }) => Promise<void>;
 }): Promise<"rebased" | "replayed" | "noop"> {
   const remoteRef = await fetchAutomationState(stateDir, remote, ref, runGit);
+  const remoteCommit = await runGit([
+    "-C",
+    stateDir,
+    "rev-parse",
+    remoteRef,
+  ]);
+  await validateRemoteStateImpl?.({ stateDir, ref, remoteCommit });
 
   const headLine = await runGit(["-C", stateDir, "rev-list", "--parents", "-n", "1", "HEAD"]);
   const isRootCommit = headLine.split(/\s+/).length === 1;
   if (!isRootCommit) {
-    await runGit(["-C", stateDir, "rebase", remoteRef]);
+    await runGit(["-C", stateDir, "rebase", remoteCommit]);
     return "rebased";
   }
 
   const commitMessage = await runGit(["-C", stateDir, "show", "-s", "--format=%B", "HEAD"]);
   const snapshotRoot = path.join(stateDir, ".automation-state-retry-overlay");
   await snapshotPaths(stateDir, snapshotRoot, relativePaths);
-  await runGit(["-C", stateDir, "reset", "--hard", remoteRef]);
+  await runGit(["-C", stateDir, "reset", "--hard", remoteCommit]);
   await restorePaths(snapshotRoot, stateDir, relativePaths);
   await stagePresentPaths(stateDir, relativePaths);
 

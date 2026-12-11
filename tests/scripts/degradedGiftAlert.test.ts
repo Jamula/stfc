@@ -88,7 +88,11 @@ describe("degraded-gift-alert", () => {
     assert.equal(result.status, "already-open");
     assert.equal(result.persistentCount, 1);
     assert.equal(updates.length, 1);
-    assert.match(updates[0]!.body, /30 Day Loyalty Chest \(bundle 771\) — 3 consecutive runs/);
+    assert.match(
+      updates[0]!.body,
+      /30 Day Loyalty Chest \(bundle 771\) — 3 prior transient failures retained/,
+    );
+    assert.match(updates[0]!.body, /does not imply a new claim failure/);
   });
 
   it("does not treat migrated legacy display names as bundle identifiers", () => {
@@ -165,13 +169,13 @@ describe("degraded-gift-alert", () => {
     assert.equal(calls.length, 1);
     assert.equal(calls[0]!.title, DEGRADED_ALERT_TITLE);
     assert.deepEqual(calls[0]!.labels, ["bug", "priority:p2"]);
-    assert.match(calls[0]!.body, /30 Day Loyalty Chest \(bundle 771\) — 3 consecutive runs/);
+    assert.match(calls[0]!.body, /30 Day Loyalty Chest \(bundle 771\) — 3 prior transient failures retained/);
     assert.match(calls[0]!.body, /actions\/runs\/10/);
     assert.equal(alreadyOpen.status, "already-open");
     assert.equal(alreadyOpen.number, 42);
     assert.equal(updates.length, 1);
     assert.equal(updates[0]!.number, 42);
-    assert.match(updates[0]!.body, /Localized Loyalty Chest \(bundle 772\) — 4 consecutive runs/);
+    assert.match(updates[0]!.body, /Localized Loyalty Chest \(bundle 772\) — 4 prior transient failures retained/);
     assert.match(updates[0]!.body, /actions\/runs\/12/);
   });
 
@@ -198,9 +202,15 @@ describe("degraded-gift-alert", () => {
     assert.equal(result.status, "created");
     assert.equal(calls.length, 1);
     assert.ok(
-      calls[0]!.body.includes("- Chest \\\\\\`Special\\\\\\` \\| Tier\\\\1 (bundle 773) — 3 consecutive runs"),
+      calls[0]!.body.includes(
+        "- Chest \\\\\\`Special\\\\\\` \\| Tier\\\\1 (bundle 773) — 3 prior transient failures retained",
+      ),
     );
-    assert.ok(calls[0]!.body.includes("Latest run: https://github.com/Jamula/stfc/actions/runs/15"));
+    assert.ok(
+      calls[0]!.body.includes(
+        "Latest run synchronized this state: https://github.com/Jamula/stfc/actions/runs/15",
+      ),
+    );
   });
 
   it("auto-resolves the alert when no gift remains persistently degraded", () => {
@@ -260,7 +270,34 @@ describe("degraded-gift-alert", () => {
     assert.deepEqual(closeCalls, [
       {
         number: 42,
-        comment: "No gift claim failure has persisted for 3 consecutive runs as of https://github.com/Jamula/stfc/actions/runs/11 — closing automatically.",
+        comment: "No gift claim failure streak meets the 3-failure alert threshold as of https://github.com/Jamula/stfc/actions/runs/11 — closing automatically.",
+      },
+    ]);
+  });
+
+  it("auto-resolves the alert while sub-threshold retained streaks remain degraded", () => {
+    const closeCalls: Array<{ number: number; comment: string }> = [];
+    const result = syncDegradedGiftAlert({
+      state: {
+        version: 3,
+        accounts: {
+          accountHash: {
+            "771": { streak: PERSISTENT_TRANSIENT_RUNS - 1, title: "30 Day Loyalty Chest" },
+          },
+        },
+      },
+      runUrl: "https://github.com/Jamula/stfc/actions/runs/12",
+      listIssues: () => [{ number: 42, title: DEGRADED_ALERT_TITLE, labels: DEGRADED_ALERT_LABELS }],
+      closeIssue: (number, comment) => closeCalls.push({ number, comment }),
+      log: () => {},
+    });
+
+    assert.equal(result.status, "resolved");
+    assert.deepEqual(closeCalls, [
+      {
+        number: 42,
+        comment:
+          "No gift claim failure streak meets the 3-failure alert threshold as of https://github.com/Jamula/stfc/actions/runs/12 — closing automatically.",
       },
     ]);
   });
