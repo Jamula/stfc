@@ -69,7 +69,7 @@ export interface TcoAlertEvaluation {
 }
 
 const AUTH_HEADER_RE =
-  /(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\\r\n])*(?=\r?\n|$)|'(?:\\.|[^'\\\r\n])*(?=\r?\n|$)|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
+  /(authorization["']?\s*[:=]\s*)(?:"(?:\\[^\r\n]|[^"\\\r\n])*(?:"|\\?(?=\r?\n|$))|'(?:''|\\[^\r\n]|[^'\\\r\n])*(?:'|\\?(?=\r?\n|$))|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -118,80 +118,163 @@ const SENSITIVE_FIELD_PATTERNS = [
   "private[_-]?key",
 ] as const;
 const SENSITIVE_FIELD_RE = new RegExp(
-  `(["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?\\s*[:=]\\s*)`,
+  `(["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?[ \\t]*[:=][ \\t]*)`,
   "gi",
 );
+const SENSITIVE_FIELD_AT_START_RE = new RegExp(
+  `["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?[ \\t]*[:=][ \\t]*`,
+  "iy",
+);
+const STRUCTURED_FIELD_RE =
+  /\b(?:STFC_ACCOUNTS|STFC_ACCOUNT_REFRESH(?:_[A-Z0-9]+)?)\b/i;
+const IDENTIFIER_FIELD_RE =
+  /\b(?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance|AZURE_(?:CLIENT|MIGRATION_CLIENT|SUBSCRIPTION|TENANT)_ID|AZURE_TOKEN_(?:BLOB|CONTAINER|STORAGE_ACCOUNT))\b/i;
 const STORAGE_SAS_RE = /(\b(?:SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const REDACTION_MARKERS = ["[REDACTED]", "[REDACTED-PEM]"] as const;
 
-function findSensitiveValueEnd(input: string, start: number): number {
+function lineEnd(input: string, start: number): number {
+  const newline = input.indexOf("\n", start);
+  return newline === -1
+    ? input.length
+    : newline > start && input[newline - 1] === "\r"
+      ? newline - 1
+      : newline;
+}
+
+function findQuotedValueEnd(input: string, start: number): number {
   const first = input[start];
-  if (first === "'" || first === '"') {
-    for (let index = start + 1; index < input.length; index++) {
-      if (input[index] === "\\") {
+  const end = lineEnd(input, start);
+  for (let index = start + 1; index < end; index++) {
+    if (first === "'" && input[index] === "'" && input[index + 1] === "'") {
+      index++;
+    } else if (input[index] === "\\") {
+      if (index + 1 < end) {
         index++;
-      } else if (input[index] === first) {
-        return index + 1;
       }
+    } else if (input[index] === first) {
+      return index + 1;
     }
-    return input.length;
   }
-
-  if (first === "[" || first === "{") {
-    const expectedClosers = [first === "[" ? "]" : "}"];
-    let quote: "'" | '"' | null = null;
-    for (let index = start + 1; index < input.length; index++) {
-      const char = input[index];
-      if (quote) {
-        if (char === "\\") {
-          index++;
-        } else if (char === quote) {
-          quote = null;
-        }
-        continue;
-      }
-      if (char === "'" || char === '"') {
-        quote = char;
-      } else if (char === "[" || char === "{") {
-        expectedClosers.push(char === "[" ? "]" : "}");
-      } else if (char === expectedClosers.at(-1)) {
-        expectedClosers.pop();
-        if (expectedClosers.length === 0) return index + 1;
-      }
-    }
-    return input.length;
-  }
-
-  if (/^[|>][+-]?[1-9]?(?:\r?\n)/.test(input.slice(start))) {
-    const lineStart = input.lastIndexOf("\n", start - 1) + 1;
-    const baseIndent = /^\s*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
-    let nextLine = input.indexOf("\n", start) + 1;
-    while (nextLine > 0 && nextLine < input.length) {
-      const lineEnd = input.indexOf("\n", nextLine);
-      const content = input.slice(nextLine, lineEnd === -1 ? input.length : lineEnd);
-      if (content.trim().length > 0) {
-        const indent = /^\s*/.exec(content)?.[0].length ?? 0;
-        if (indent <= baseIndent) {
-          const separatorLength = input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
-          return nextLine - separatorLength;
-        }
-      }
-      if (lineEnd === -1) return input.length;
-      nextLine = lineEnd + 1;
-    }
-    return input.length;
-  }
-
-  if (input.startsWith("-----BEGIN ", start)) {
-    const endMarker = /-----END [^-\r\n]+-----/g;
-    endMarker.lastIndex = start;
-    const match = endMarker.exec(input);
-    return match ? match.index + match[0].length : input.length;
-  }
-
-  let end = start;
-  while (end < input.length && !/[\s;&,})\]`]/.test(input[end] ?? "")) end++;
   return end;
+}
+
+function findFlowCollectionEnd(input: string, start: number): number {
+  const expectedClosers = [input[start] === "[" ? "]" : "}"];
+  let quote: "'" | '"' | null = null;
+  for (let index = start + 1; index < input.length; index++) {
+    const char = input[index];
+    if (quote) {
+      if (quote === "'" && char === "'" && input[index + 1] === "'") {
+        index++;
+      } else if (char === "\\") {
+        index++;
+      } else if (char === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === "[" || char === "{") {
+      expectedClosers.push(char === "[" ? "]" : "}");
+    } else if (char === expectedClosers.at(-1)) {
+      expectedClosers.pop();
+      if (expectedClosers.length === 0) return index + 1;
+    }
+  }
+  return input.length;
+}
+
+function findIndentedBlockEnd(input: string, start: number): number {
+  const lineStart = input.lastIndexOf("\n", start - 1) + 1;
+  const baseIndent = /^[ \t]*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
+  const headerEnd = input.indexOf("\n", start);
+  let nextLine = headerEnd === -1 ? input.length : headerEnd + 1;
+
+  while (nextLine < input.length) {
+    const nextNewline = input.indexOf("\n", nextLine);
+    const content = input.slice(nextLine, nextNewline === -1 ? input.length : nextNewline);
+    if (content.trim().length > 0) {
+      const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
+      if (indent <= baseIndent) {
+        const separatorLength =
+          input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
+        return nextLine - separatorLength;
+      }
+    }
+    if (nextNewline === -1) return input.length;
+    nextLine = nextNewline + 1;
+  }
+  return input.length;
+}
+
+function findCredentialScalarEnd(input: string, start: number): number {
+  const end = lineEnd(input, start);
+  for (let index = start; index < end; index++) {
+    if (!/[ \t;&]/.test(input[index] ?? "")) continue;
+    let nextField = index;
+    while (nextField < end && /[ \t;&]/.test(input[nextField] ?? "")) nextField++;
+    SENSITIVE_FIELD_AT_START_RE.lastIndex = nextField;
+    if (nextField < end && SENSITIVE_FIELD_AT_START_RE.test(input)) return index;
+  }
+  return end;
+}
+
+function findIdentifierScalarEnd(input: string, start: number): number {
+  let end = start;
+  const limit = lineEnd(input, start);
+  while (end < limit && !/[\s;&,})\]`]/.test(input[end] ?? "")) end++;
+  return end;
+}
+
+function findSensitiveValueEnd(input: string, start: number, field: string): number {
+  for (const marker of REDACTION_MARKERS) {
+    if (input.startsWith(marker, start)) return start + marker.length;
+  }
+
+  const first = input[start];
+  if (first === "'" || first === '"') return findQuotedValueEnd(input, start);
+
+  if (
+    /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?(?=\r?\n|$)/.test(
+      input.slice(start),
+    )
+  ) {
+    return findIndentedBlockEnd(input, start);
+  }
+
+  if (STRUCTURED_FIELD_RE.test(field)) {
+    if (first === "\r" || first === "\n") return findIndentedBlockEnd(input, start);
+    if (first === "[" || first === "{") return findFlowCollectionEnd(input, start);
+  }
+
+  if (IDENTIFIER_FIELD_RE.test(field)) return findIdentifierScalarEnd(input, start);
+  return findCredentialScalarEnd(input, start);
+}
+
+function redactPemBlocks(input: string): string {
+  const matcher = /-----BEGIN ([A-Z0-9][A-Z0-9 ]*)-----/g;
+  let output = "";
+  let cursor = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = matcher.exec(input)) !== null) {
+    const label = match[1] ?? "";
+    const escapedLabel = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const endMatcher = new RegExp(`-----END ${escapedLabel}-----`, "g");
+    endMatcher.lastIndex = match.index + match[0].length;
+    const endMatch = endMatcher.exec(input);
+    const blockEnd = endMatch
+      ? endMatch.index + endMatch[0].length
+      : input.length;
+    output += input.slice(cursor, match.index);
+    output += "[REDACTED-PEM]";
+    cursor = blockEnd;
+    matcher.lastIndex = blockEnd;
+  }
+
+  return output + input.slice(cursor);
 }
 
 function redactSensitiveFields(input: string): string {
@@ -202,7 +285,7 @@ function redactSensitiveFields(input: string): string {
 
   while ((match = matcher.exec(input)) !== null) {
     const valueStart = match.index + match[0].length;
-    const valueEnd = findSensitiveValueEnd(input, valueStart);
+    const valueEnd = findSensitiveValueEnd(input, valueStart, match[0]);
     output += input.slice(cursor, valueStart);
     output += "[REDACTED]";
     cursor = valueEnd;
@@ -213,7 +296,7 @@ function redactSensitiveFields(input: string): string {
 }
 
 export function redactTcoText(input: string): string {
-  return redactSensitiveFields(input
+  return redactSensitiveFields(redactPemBlocks(input)
     .replace(AUTH_HEADER_RE, "$1[REDACTED]")
     .replace(JWT_RE, "[REDACTED-JWT]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED-TOKEN]")
@@ -343,7 +426,8 @@ export function evaluateTcoAlerts(snapshot: TcoTelemetrySnapshot): TcoAlertEvalu
       observed: `$${snapshot.azureActualSpendUsd.toFixed(2)}`,
       threshold: `$${TCO_ALERT_THRESHOLDS.azureActualSpendWarnUsd.toFixed(2)}`,
       severity: "warning",
-      remediation: "Verify Container Apps minReplicas=0, SWA Free SKU, and absence of ACR Basic.",
+      remediation:
+        "Keep token services unprovisioned; if hosted, verify SWA Free SKU, absence of ACR Basic, and a browser-relay policy that preserves the full 10-minute OTP session before scale-to-zero.",
     });
   }
 
@@ -427,7 +511,7 @@ export function formatRedactedTcoSummary(
   if (snapshot.notes && snapshot.notes.length > 0) {
     lines.push("", "### Notes", "");
     for (const note of snapshot.notes) {
-      lines.push(`- ${note}`);
+      lines.push(`- ${redactTcoText(note)}`);
     }
   }
 

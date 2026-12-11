@@ -66,18 +66,36 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         1,
         `docs/TCO-AND-CONSOLIDATION.md must have exactly one workflow row for ${wf.file}`,
       );
-      for (const trigger of wf.triggers) {
-        assert.ok(
-          rows[0]?.includes(trigger),
-          `${wf.file} row must document trigger ${trigger}`,
-        );
-      }
-      for (const cron of wf.crons) {
-        assert.ok(
-          rows[0]?.includes(cron),
-          `${wf.file} row must document cron ${cron}`,
-        );
-      }
+      const triggerCell = rows[0]?.split("|")[2]?.trim() ?? "";
+      const knownTriggers = [
+        "pull_request",
+        "pull_request_target",
+        "push",
+        "repository_dispatch",
+        "schedule",
+        "workflow_dispatch",
+      ];
+      const actualTriggers = knownTriggers
+        .filter((trigger) => {
+          const escaped = trigger.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          return new RegExp(`(^|[^A-Za-z0-9_-])${escaped}(?=$|[^A-Za-z0-9_-])`).test(
+            triggerCell,
+          );
+        })
+        .sort();
+      const actualCrons = [...triggerCell.matchAll(/schedule:\s*([^,`]+)/g)].map(
+        (match) => match[1]?.trim() ?? "",
+      );
+      assert.deepEqual(
+        actualTriggers,
+        [...wf.triggers].sort(),
+        `${wf.file} row must match its trigger set exactly`,
+      );
+      assert.deepEqual(
+        actualCrons,
+        [...wf.crons].sort(),
+        `${wf.file} row must match its cron set exactly`,
+      );
     }
 
     assert.match(archDoc, /TCO-AND-CONSOLIDATION\.md/);
@@ -144,6 +162,11 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         "monthly_class_a_ops",
       ],
     );
+    const azureSpendAlert = evaluation.alerts.find(
+      (alert) => alert.metric === "monthly_actual_spend_usd",
+    );
+    assert.match(azureSpendAlert?.remediation ?? "", /10-minute OTP session/i);
+    assert.doesNotMatch(azureSpendAlert?.remediation ?? "", /verify Container Apps minReplicas=0/i);
   });
 
   it("redacts Azure/GitHub/Cloudflare billing identifiers, credentials, and private STFC game details", () => {
@@ -181,6 +204,9 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     });
     const fakeTruncatedDoubleAuth = ["opaqueTruncated", "DoubleAuth123"].join("");
     const fakeTruncatedSingleAuth = ["opaqueTruncated", "SingleAuth456"].join("");
+    const fakeDanglingDoubleAuth = ["opaqueDangling", "DoubleAuth789"].join("");
+    const fakeDanglingSingleAuth = ["opaqueDangling", "SingleAuth012"].join("");
+    const fakeBrowserSecret = ["browser", "OpaqueSecret", "ConsecutiveNote"].join("");
     const fakeAccounts = JSON.stringify([
       { name: `Private${"Operator"}`, account_id: "owner-stfc-account" },
     ]);
@@ -212,6 +238,20 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `Structured STFC_ACCOUNTS=${fakeAccounts}`,
         `Truncated double {"Authorization":"Bearer ${fakeTruncatedDoubleAuth}`,
         `Truncated single {'Authorization':'Bearer ${fakeTruncatedSingleAuth}`,
+        `Dangling double {"Authorization":"Bearer ${fakeDanglingDoubleAuth}\\`,
+        `Dangling single {'Authorization':'Bearer ${fakeDanglingSingleAuth}\\`,
+        "Empty mapping AZURE_CLIENT_ID:\nAZURE_CLIENT_SECRET: adjacent-azure-secret",
+        "YAML quote STFC_PASSWORD: 'prefix''doubled-private-suffix'",
+        "YAML collection STFC_ACCOUNTS:\n  - name: privateYamlName\n    token: opaque-yaml-token\npost_collection=visible",
+        `YAML whitespace block AUTO_MERGE_APP_PRIVATE_KEY: | \n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_whitespace=visible`,
+        `YAML comment block AUTO_MERGE_APP_PRIVATE_KEY: | # key export\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_comment=visible`,
+        `YAML indicator block AUTO_MERGE_APP_PRIVATE_KEY: |2-\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_indicator=visible`,
+        "Bracket scalar STFC_PASSWORD=prefix]bracket-private-suffix",
+        "Flow-looking scalar STFC_PASSWORD=[prefix]flow-private-suffix",
+        `Bare PEM ${fakePrivateKey}`,
+        "Bare truncated PEM -----BEGIN RSA PRIVATE KEY-----\ntruncated-bare-private-body",
+        'Consecutive first PWA_TOKEN_API_KEY="truncated',
+        `Consecutive second PWA_BROWSER_KEY="${fakeBrowserSecret}"`,
         "Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
       ],
     });
@@ -253,6 +293,16 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       "owner-stfc-account",
       fakeTruncatedDoubleAuth,
       fakeTruncatedSingleAuth,
+      fakeDanglingDoubleAuth,
+      fakeDanglingSingleAuth,
+      "adjacent-azure-secret",
+      "doubled-private-suffix",
+      "privateYamlName",
+      "opaque-yaml-token",
+      "bracket-private-suffix",
+      "flow-private-suffix",
+      "truncated-bare-private-body",
+      fakeBrowserSecret,
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -325,6 +375,36 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.ok(
       summary.includes("Truncated single {'Authorization':[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Dangling double {\"Authorization\":[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Dangling single {'Authorization':[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes(
+        "Empty mapping AZURE_CLIENT_ID:[REDACTED]\nAZURE_CLIENT_SECRET: [REDACTED]",
+      ),
+    );
+    assert.ok(
+      summary.includes("YAML quote STFC_PASSWORD: [REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("YAML collection STFC_ACCOUNTS:[REDACTED]\npost_collection=visible"),
+    );
+    assert.ok(summary.includes("post_whitespace=visible"));
+    assert.ok(summary.includes("post_comment=visible"));
+    assert.ok(summary.includes("post_indicator=visible"));
+    assert.ok(summary.includes("Bracket scalar STFC_PASSWORD=[REDACTED]"));
+    assert.ok(summary.includes("Flow-looking scalar STFC_PASSWORD=[REDACTED]"));
+    assert.ok(summary.includes("Bare PEM [REDACTED-PEM]"));
+    assert.ok(summary.includes("Bare truncated PEM [REDACTED-PEM]"));
+    assert.ok(
+      summary.includes('Consecutive first PWA_TOKEN_API_KEY=[REDACTED]'),
+    );
+    assert.ok(
+      summary.includes(`Consecutive second PWA_BROWSER_KEY=[REDACTED]`),
     );
     assert.ok(
       summaryLines.includes(
