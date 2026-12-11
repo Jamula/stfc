@@ -179,6 +179,8 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     const fakeEscapedSecret = JSON.stringify({
       client_secret: `opaque"quoted"${"suffix123456"}`,
     });
+    const fakeTruncatedDoubleAuth = ["opaqueTruncated", "DoubleAuth123"].join("");
+    const fakeTruncatedSingleAuth = ["opaqueTruncated", "SingleAuth456"].join("");
     const fakeAccounts = JSON.stringify([
       { name: `Private${"Operator"}`, account_id: "owner-stfc-account" },
     ]);
@@ -208,6 +210,8 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         "Refresh STFC_ACCOUNT_REFRESH={\"token\":\"private-refresh-token\"}",
         `Escaped JSON ${fakeEscapedSecret}`,
         `Structured STFC_ACCOUNTS=${fakeAccounts}`,
+        `Truncated double {"Authorization":"Bearer ${fakeTruncatedDoubleAuth}`,
+        `Truncated single {'Authorization':'Bearer ${fakeTruncatedSingleAuth}`,
         "Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
       ],
     });
@@ -247,6 +251,8 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       'opaque\\"quoted\\"suffix123456',
       "PrivateOperator",
       "owner-stfc-account",
+      fakeTruncatedDoubleAuth,
+      fakeTruncatedSingleAuth,
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -313,6 +319,12 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.ok(
       summary.includes("Structured STFC_ACCOUNTS=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes('Truncated double {"Authorization":[REDACTED]'),
+    );
+    assert.ok(
+      summary.includes("Truncated single {'Authorization':[REDACTED]"),
     );
     assert.ok(
       summaryLines.includes(

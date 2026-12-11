@@ -69,7 +69,7 @@ export interface TcoAlertEvaluation {
 }
 
 const AUTH_HEADER_RE =
-  /(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
+  /(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\\r\n])*(?=\r?\n|$)|'(?:\\.|[^'\\\r\n])*(?=\r?\n|$)|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -183,7 +183,7 @@ function findSensitiveValueEnd(input: string, start: number): number {
   }
 
   if (input.startsWith("-----BEGIN ", start)) {
-    const endMarker = /-----END [^-\\r\\n]+-----/g;
+    const endMarker = /-----END [^-\r\n]+-----/g;
     endMarker.lastIndex = start;
     const match = endMarker.exec(input);
     return match ? match.index + match[0].length : input.length;
