@@ -108,6 +108,7 @@ function namedStep(workflow: Workflow, name: string): Step {
 
 const redeem = loadWorkflow(".github/workflows/redeem.yml");
 const monitor = loadWorkflow(".github/workflows/discord-monitor.yml");
+const monitorSource = readFileSync(".github/workflows/discord-monitor.yml", "utf8");
 const handler = loadWorkflow(".github/workflows/discord-command-handler.yml");
 const refreshToken = loadWorkflow(".github/workflows/refresh-token.yml");
 const refreshTokenSource = readFileSync(".github/workflows/refresh-token.yml", "utf8");
@@ -184,6 +185,11 @@ const scheduled = [
 ] as const;
 
 describe("automation-state scheduled workflow contract", () => {
+  it("keeps the Discord monitor manual-only until Azure OIDC is configured", () => {
+    assert.match(monitorSource, /^\s{2}workflow_dispatch:/m);
+    assert.doesNotMatch(monitorSource, /^\s{2}schedule:/m);
+  });
+
   it("accepts supported Azure tenant and blob name forms without normalizing them", () => {
     const result = validateAzureTokenConfig({
       AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",

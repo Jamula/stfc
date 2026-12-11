@@ -160,16 +160,17 @@ For each account it performs:
 - `POST /offers/gifts/claim`  — claim each pending gift.
 - `POST /redeem/claim`        — submit each promo code from `promo-codes.txt`.
 
-The bearer token is sent in the `Authorization` header. Scheduled workflows
-read the account list from private Azure Blob Storage using GitHub OIDC
-(`STFC_ACCOUNTS_FILE`). The owner-only PWA updates that store after validating
-a real STFC login.
+The bearer token is sent in the `Authorization` header. The scheduled redeemer
+can read the account list from private Azure Blob Storage using GitHub OIDC
+(`STFC_ACCOUNTS_FILE`). The owner-only PWA is a future hosted option for
+updating that store after validating a real STFC login; local recovery is the
+current zero-cost path.
 
 ---
 
 ## Discord monitor (optional)
 
-When configured, a scheduled workflow (`discord-monitor.yml`) runs every 4 hours to:
+When Azure OIDC is configured, a manual `discord-monitor.yml` dispatch can:
 
 - Ingest messages from a curated list of STFC Discord channels
 - Extract candidate promo codes using pattern matching

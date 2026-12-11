@@ -121,7 +121,7 @@ them, and broader permissions make the bot harder to approve.
    gh secret list | grep DISCORD_BOT_TOKEN
    ```
 
-The next scheduled `discord-monitor.yml` run will pick up the new token
+The next manual `discord-monitor.yml` dispatch will pick up the new token
 automatically. The startup `getMe()` call will fail fast with a
 single `DiscordAuthError` if the token is invalid, so you'll see the
 problem in the run log immediately rather than as a cascade of 401s.

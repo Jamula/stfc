@@ -116,9 +116,10 @@ function harness(
 }
 
 describe("auto-merge workflow", () => {
-  it("uses trusted PR events and periodic reconciliation without checking out PR code", () => {
+  it("uses trusted PR events and manual reconciliation without checking out PR code", () => {
     assert.ok(workflow.on.pull_request_target);
-    assert.ok(workflow.on.schedule);
+    assert.ok(Object.hasOwn(workflow.on, "workflow_dispatch"));
+    assert.equal(workflow.on.schedule, undefined);
     assert.deepEqual(workflow.permissions, {});
     assert.deepEqual(workflow.jobs["auto-merge"].permissions, {
       contents: "write",
@@ -178,22 +179,22 @@ describe("auto-merge workflow", () => {
       pr(7, { auto_merge: {} }),
       pr(8),
     ]);
-    await h.run("schedule");
+    await h.run("workflow_dispatch");
     assert.deepEqual(h.commands.map((command) => command[3]), ["1", "8"]);
   });
 
-  it("does not automatically enroll Dependabot PRs on events or scheduled sweeps", async () => {
+  it("does not automatically enroll Dependabot PRs on events or manual sweeps", async () => {
     const dependabotPr = pr(1, { user: { login: "dependabot[bot]" } });
     const event = harness([dependabotPr]);
     await event.run("pull_request_target");
     assert.deepEqual(event.commands, []);
 
     const sweep = harness([dependabotPr, pr(2)]);
-    await sweep.run("schedule");
+    await sweep.run("workflow_dispatch");
     assert.deepEqual(sweep.commands.map((command) => command[3]), ["2"]);
   });
 
-  it("does not enroll roster-sync PRs on events or scheduled sweeps", async () => {
+  it("does not enroll roster-sync PRs on events or manual sweeps", async () => {
     const rosterSyncPr = pr(1, {
       head: {
         ref: "roster-sync/main-2026-12-06T20-38-36Z",
@@ -206,13 +207,13 @@ describe("auto-merge workflow", () => {
     assert.deepEqual(event.commands, []);
 
     const sweep = harness([rosterSyncPr, pr(2)]);
-    await sweep.run("schedule");
+    await sweep.run("workflow_dispatch");
     assert.deepEqual(sweep.commands.map((command) => command[3]), ["2"]);
   });
 
   it("fails closed when the pull request author is unavailable", async () => {
     const h = harness([pr(1, { user: null })]);
-    await assert.rejects(h.run("schedule"), /author.*PR #1/i);
+    await assert.rejects(h.run("workflow_dispatch"), /author.*PR #1/i);
     assert.deepEqual(h.commands, []);
   });
 
@@ -225,26 +226,26 @@ describe("auto-merge workflow", () => {
       ],
     ]) {
       const h = harness([pr(1)], checks);
-      await assert.rejects(h.run("schedule"), /must strictly require GitHub Actions checks/);
+      await assert.rejects(h.run("workflow_dispatch"), /must strictly require GitHub Actions checks/);
       assert.deepEqual(h.commands, []);
     }
   });
 
   it("fails closed if the checks are not strict", async () => {
     const h = harness([pr(1)], undefined, false);
-    await assert.rejects(h.run("schedule"), /must strictly require GitHub Actions checks/);
+    await assert.rejects(h.run("workflow_dispatch"), /must strictly require GitHub Actions checks/);
     assert.deepEqual(h.commands, []);
   });
 
   it("fails closed when the GitHub App token can bypass a ruleset", async () => {
     const h = harness([pr(1)], undefined, true, undefined, "always");
-    await assert.rejects(h.run("schedule"), /must not bypass ruleset 42/);
+    await assert.rejects(h.run("workflow_dispatch"), /must not bypass ruleset 42/);
     assert.deepEqual(h.commands, []);
   });
 
   it("reports an enrollment failure while still processing other eligible PRs", async () => {
     const h = harness([pr(1), pr(2)], undefined, true, "1");
-    await h.run("schedule");
+    await h.run("workflow_dispatch");
     assert.deepEqual(h.commands.map((command) => command[3]), ["1", "2"]);
     assert.equal(h.errors.length, 2);
     assert.match(h.errors.join("\n"), /PR #1.*permission denied/);

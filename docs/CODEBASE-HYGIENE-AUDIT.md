@@ -161,9 +161,9 @@ All `19` workflows under `.github/workflows/` were inspected for trigger overlap
 | `artifact-hygiene.yml` | `pull_request` (path-filtered) | `hygiene-scan` | **Keep** — intentional independent security gate with `pull-requests: write` to post redacted remediation comments; explicitly pinned separate from `test-gate.yml` by `tests/workflows/workflow-consolidation.test.ts`. |
 | `protected-paths.yml` | `push` (`main`), `pull_request` (`main`) | `verify` | **Keep** — guards against silent merge-drop of load-bearing files and Windows-illegal filenames. |
 | `swa-deploy.yml` | `push` (`main`), `pull_request` (`main`) | `preflight`, `validate-api-node-22`, `deploy`, `teardown` | **Keep** — validates Node 22 Azure Functions build and manages SWA prod/PR preview deployments. |
-| `auto-merge.yml` | `pull_request_target`, `schedule`, `workflow_dispatch` | `auto-merge` | **Keep** — automated Dependabot PR merge enablement. |
+| `auto-merge.yml` | `pull_request_target`, `workflow_dispatch` | `auto-merge` | **Keep** — event-driven eligible-PR auto-merge enablement plus a manual reconciliation sweep; Dependabot and roster-sync PRs remain excluded. |
 | `redeem.yml` | `schedule`, `workflow_dispatch` | `redeem` | **Keep** — core scheduled redemption loop (`stfc-gift-redeemer` queue-max lock). |
-| `discord-monitor.yml` | `schedule`, `workflow_dispatch` | `monitor` | **Keep** — Discord promo/tip monitor (`stfc-gift-redeemer` queue-max lock). |
+| `discord-monitor.yml` | `workflow_dispatch` | `monitor` | **Keep** — manual Discord promo/tip monitor (`stfc-gift-redeemer` queue-max lock) until Azure OIDC is configured. |
 | `discord-command-handler.yml` | `repository_dispatch` | `handle` | **Keep** — slash command fulfillment (`/game-state`, `/redeem-status`, `/trigger-redeem`). |
 | `discord-ops.yml` | `workflow_dispatch` | `set-metadata` | **Keep** — operator bot avatar/username/description updates. |
 | `discord-register-commands.yml` | `workflow_dispatch` | `register` | **Keep** — slash command registration. |

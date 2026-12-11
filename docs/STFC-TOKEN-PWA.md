@@ -70,12 +70,16 @@ Provision these resources in an owner-controlled Azure subscription:
   only after owner authorization and authenticates with a randomly generated
   shared key.
 
-The relay keeps its single login session in process memory. Configure its
-maximum replica count as **1**; scaling to multiple instances would route the
-start and verification requests to different in-memory session stores. A
-restart cancels the active login, which the operator can safely restart.
-Keeping a replica warm may incur charges. Container Apps, storage, and network
-usage may have costs; no resources are created by this implementation.
+The relay keeps its single login session in process memory for 10 minutes.
+Configure its maximum replica count as **1**; scaling to multiple instances
+would route the start and verification requests to different in-memory session
+stores. A restart or scale-to-zero event cancels the active login, so
+`minReplicas: 0` is not safe until the session state is externalized or a
+validated scaling policy preserves the full 10-minute verification window.
+Until then, use local `npm run recover-auth` for the zero-cost path or obtain
+explicit owner approval for a warm relay and its charges. Container Apps,
+storage, and network usage may have costs; no resources are created by this
+implementation.
 
 Set these Container App settings as secrets (never as public app settings):
 
@@ -125,9 +129,10 @@ tokens, access keys or account contents in Actions variables, logs or evidence.
 Create a federated credential for the read identity with audience
 `api://AzureADTokenExchange` and subject
 `repo:Jamula/stfc:ref:refs/heads/main`. Grant it `Storage Blob Data Reader`
-scoped to the token container. The scheduled workflows download the Blob to a
-runner temporary file, restrict its permissions, use `STFC_ACCOUNTS_FILE`, and
-remove the file after the account list has been loaded.
+scoped to the token container. The scheduled redeemer and manual Discord
+monitor download the Blob to a runner temporary file, restrict its permissions,
+use `STFC_ACCOUNTS_FILE`, and remove the file after the account list has been
+loaded.
 
 For recovery, `redeem.yml` uses the existing `STFC_ACCOUNTS` GitHub secret
 only when all six Azure variables are absent or empty. It validates the whole
