@@ -109,7 +109,10 @@ release or establish MVP acceptance.
 1. **Configure the private account-token store.** Follow
    [docs/STFC-TOKEN-PWA.md](docs/STFC-TOKEN-PWA.md) to provision the owner-only
    PWA services, private Azure Blob container, and GitHub OIDC reader identity.
-   The workflow cannot run until those external resources and settings exist.
+   `Discord monitor` cannot ingest until those external resources and settings
+   exist. `Redeem gifts` may use its bounded legacy recovery fallback only while
+   the six Azure variables are all absent; partial or invalid Azure
+   configuration fails closed.
 2. **Initialize the token store once.** Set the legacy `STFC_ACCOUNTS` secret
    temporarily, then manually dispatch **Migrate token store**. The workflow
    uploads it only if the canonical Blob does not already exist. Remove the
@@ -243,9 +246,12 @@ For system design, deployment, and workflow details, see
 ## Multi-account support
 
 The orchestrator accepts a JSON array from `STFC_ACCOUNTS` for local runs or
-`STFC_ACCOUNTS_FILE` for scheduled workflows. Scheduled workflows load the
-account list from private Azure Blob Storage using GitHub OIDC; the legacy
-`STFC_ACCOUNTS` secret is used only for the one-time migration:
+`STFC_ACCOUNTS_FILE` for hosted runs. The canonical hosted account-token source
+for both scheduled workflows is private Azure Blob Storage through GitHub OIDC.
+`redeem.yml` can use the legacy `STFC_ACCOUNTS` GitHub secret only while all six
+Azure settings are absent or empty; partial or invalid Azure configuration
+never falls back. `discord-monitor.yml` has no secret fallback. The same legacy
+secret can seed the one-time migration, but it is not the canonical store:
 
 ```json
 [
