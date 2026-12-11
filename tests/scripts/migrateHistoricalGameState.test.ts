@@ -533,6 +533,9 @@ describe("historical game-state migration", () => {
       });
       assert.ok(appliedJournal);
       assert.ok(applyingJournal);
+      (applyingJournal as unknown as Record<string, unknown>)["stale_backup_dir"] =
+        "/tmp/stale-backup";
+      applyingJournal.execution_sha256 = hashHistoricalMigrationExecution(applyingJournal);
       let republishedJournal:
         | import("../../scripts/migrate-historical-game-state.ts").HistoricalMigrationExecution
         | undefined;
@@ -552,6 +555,10 @@ describe("historical game-state migration", () => {
       });
       assert.equal(finalized.backupDir, execution.backup_dir);
       assert.equal(republishedJournal?.apply_state, "applied");
+      assert.equal(
+        (republishedJournal as unknown as Record<string, unknown>)["stale_backup_dir"],
+        undefined,
+      );
       const [registryEntry] = await readdir(lifecycleDirFor(fixture));
       assert.ok(registryEntry);
       const registryPath = path.join(lifecycleDirFor(fixture), registryEntry);
@@ -709,7 +716,7 @@ describe("historical game-state migration", () => {
             throw new Error("synthetic applying journal failure");
           },
         }),
-        /synthetic applying journal failure/,
+        /synthetic applying journal failure; retained backup:/,
       );
       assert.equal(execution.apply_state, "applying");
       const [registryEntry] = await readdir(lifecycleDirFor(fixture));
@@ -917,7 +924,7 @@ describe("historical game-state migration", () => {
             recoverableJournal = structuredClone(updated);
           },
         }),
-        /synthetic final journal failure.*restore blob/,
+        /synthetic final journal failure.*restore blob preflight failed/,
       );
       assert.ok(recoverableJournal);
       assert.equal(recoverableJournal.apply_state, "restore-required");
@@ -943,6 +950,9 @@ describe("historical game-state migration", () => {
         "manifest.json",
       );
       const originalManifestSnapshot = await readFile(manifestSnapshot);
+      const appliedManifest = await readFile(
+        path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
+      );
       await writeFile(manifestSnapshot, Buffer.from("tampered"), "utf8");
       await assert.rejects(
         restoreHistoricalMigrationRepository({
@@ -973,13 +983,33 @@ describe("historical game-state migration", () => {
       await writeFile(backupBlob, "historical-png");
       await writeFile(manifestSnapshot, originalManifestSnapshot);
       await writeFile(
-        path.join(fixture.sourceDir, "2026-06-02", "second.png"),
-        "newer-second-local-bytes",
-        "utf8",
-      );
-      await writeFile(
         path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
         JSON.stringify({ version: 1, files: [], newer: true }),
+        "utf8",
+      );
+      await assert.rejects(
+        restoreHistoricalMigrationRepository({
+          sourceDir: fixture.sourceDir,
+          plan,
+          execution: recoverableJournal,
+          authorization,
+          lifecycleDir: lifecycleDirFor(fixture),
+          onExecutionUpdate: capturePublishedJournal,
+        }),
+        /restore metadata destination changed after migration backup/,
+      );
+      const metadataAfterPreflightRejection = JSON.parse(await readFile(
+        path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
+        "utf8",
+      )) as Record<string, unknown>;
+      assert.equal(metadataAfterPreflightRejection["newer"], true);
+      await writeFile(
+        path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
+        appliedManifest,
+      );
+      await writeFile(
+        path.join(fixture.sourceDir, "2026-06-02", "second.png"),
+        "newer-second-local-bytes",
         "utf8",
       );
       await assert.rejects(
@@ -997,11 +1027,11 @@ describe("historical game-state migration", () => {
         await readFile(path.join(fixture.sourceDir, "2026-06-02", "second.png"), "utf8"),
         "newer-second-local-bytes",
       );
-      const manifestAfterPreflightRejection = JSON.parse(await readFile(
+      const manifestAfterBlobPreflightRejection = JSON.parse(await readFile(
         path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
         "utf8",
       )) as Record<string, unknown>;
-      assert.equal(manifestAfterPreflightRejection["newer"], true);
+      assert.equal(manifestAfterBlobPreflightRejection["future"], true);
       await assert.rejects(
         readFile(path.join(fixture.sourceDir, "2026-06-02", "capture.png"), "utf8"),
         /ENOENT/,
@@ -1593,13 +1623,36 @@ describe("historical game-state migration", () => {
           },
           onExecutionUpdate: async (execution) => {
             journal = structuredClone(execution);
+            if (execution.rejected_r2_keys.length > 0) {
+              throw new Error("synthetic rejected-state journal failure");
+            }
           },
         }),
         /rejected existing object/,
       );
       assert.deepEqual(deletedKeys, []);
-      assert.deepEqual(journal?.unresolved_r2_keys, ["2026-06-02/capture.png"]);
+      assert.deepEqual(journal?.unresolved_r2_keys, []);
+      assert.deepEqual(journal?.rejected_r2_keys, ["2026-06-02/capture.png"]);
+      assert.throws(
+        () => reconcileHistoricalMigrationExecution({
+          execution: journal!,
+          key: "2026-06-02/capture.png",
+          outcome: "created",
+        }),
+        /pre-existing non-owned object/,
+      );
       assert.doesNotThrow(() => validateHistoricalMigrationExecution(journal!));
+      const [registryEntry] = await readdir(lifecycleDirFor(fixture));
+      assert.ok(registryEntry);
+      const registry = JSON.parse(await readFile(
+        path.join(lifecycleDirFor(fixture), registryEntry),
+        "utf8",
+      )) as { execution: import("../../scripts/migrate-historical-game-state.ts").HistoricalMigrationExecution };
+      assert.deepEqual(
+        registry.execution.rejected_r2_keys,
+        ["2026-06-02/capture.png"],
+      );
+      assert.deepEqual(registry.execution.unresolved_r2_keys, []);
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

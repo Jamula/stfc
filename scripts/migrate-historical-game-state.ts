@@ -66,6 +66,7 @@ export interface HistoricalMigrationExecution {
   backup_dir: string | undefined;
   attempted_r2_keys: string[];
   unresolved_r2_keys: string[];
+  rejected_r2_keys: string[];
   cleanup_failures: string[];
   plan_sha256: string;
   uploaded_sha256: string;
@@ -363,12 +364,19 @@ async function withVerifiedMigrationRestoreStaging<T>({
       const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
       const stagedPath = path.join(stagingDir, ...file.relative_path.split("/"));
       await mkdir(path.dirname(stagedPath), { recursive: true });
-      await copyFile(backupPath, stagedPath);
-      await verifyRegularMigrationFile({
-        filePath: stagedPath,
-        expectedSha256: file.sha256,
-        expectedSize: file.size_bytes,
-      });
+      try {
+        await copyFile(backupPath, stagedPath);
+        await verifyRegularMigrationFile({
+          filePath: stagedPath,
+          expectedSha256: file.sha256,
+          expectedSize: file.size_bytes,
+        });
+      } catch (error: unknown) {
+        throw new Error(
+          `restore blob preflight failed ${file.relative_path}: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
 
       let destinationMatches = false;
       try {
@@ -988,6 +996,7 @@ export async function executeHistoricalMigrationUpload({
   const attempted_r2_keys: string[] = [];
   const cleanup_failures: string[] = [];
   const unresolved_r2_keys: string[] = [];
+  const rejected_r2_keys: string[] = [];
   const journaledUploadedKeys = new Set<string>();
   let currentUploadKey: string | undefined;
   let journalFailureAfterSuccess = false;
@@ -1003,6 +1012,7 @@ export async function executeHistoricalMigrationUpload({
       backup_dir: undefined,
       attempted_r2_keys: [...attempted_r2_keys],
       unresolved_r2_keys: [...unresolved_r2_keys],
+      rejected_r2_keys: [...rejected_r2_keys],
       cleanup_failures: [...cleanup_failures],
       plan_sha256: planSha256,
       uploaded_sha256: hashHistoricalMigrationUploads(uploaded),
@@ -1129,6 +1139,43 @@ export async function executeHistoricalMigrationUpload({
     const existingObjectRejection =
       error instanceof R2ExistingObjectError ||
       (error instanceof Error && error.message.startsWith("R2 upload rejected existing object"));
+    if (existingObjectRejection && currentUploadKey) {
+      const unresolvedIndex = unresolved_r2_keys.indexOf(currentUploadKey);
+      if (unresolvedIndex >= 0) {
+        unresolved_r2_keys.splice(unresolvedIndex, 1);
+      }
+      if (!rejected_r2_keys.includes(currentUploadKey)) {
+        rejected_r2_keys.push(currentUploadKey);
+      }
+      try {
+        await writeMigrationRejectedKeys(
+          config.accountId,
+          planSha256,
+          lifecycleDir,
+          rejected_r2_keys,
+        );
+      } catch (markerError: unknown) {
+        try {
+          await rm(
+            migrationLifecycleStatePath(
+              config.accountId,
+              planSha256,
+              lifecycleDir,
+            ),
+            { force: true },
+          );
+        } catch (invalidationError: unknown) {
+          throw new Error(
+            `cannot durably classify rejected R2 object ${currentUploadKey}: ${markerError instanceof Error ? markerError.message : String(markerError)}; lifecycle invalidation also failed: ${invalidationError instanceof Error ? invalidationError.message : String(invalidationError)}`,
+            { cause: new AggregateError([markerError, invalidationError]) },
+          );
+        }
+        throw new Error(
+          `cannot durably classify rejected R2 object ${currentUploadKey}: ${markerError instanceof Error ? markerError.message : String(markerError)}; lifecycle registry invalidated`,
+          { cause: markerError },
+        );
+      }
+    }
     if (journalFailureAfterSuccess && currentUploadKey) {
       for (const upload of uploaded) {
         const journalFailure = `${upload.r2_key}: post-upload journal write failed`;
@@ -1205,6 +1252,7 @@ export async function executeHistoricalMigrationUpload({
       }
     }
     cleanup_failures.push(...cleanupFailures);
+    let sanitizedExistingObjectStatePersisted = false;
     try {
       const failedExecution = makeExecution();
       await writeMigrationLifecycleState(
@@ -1219,9 +1267,24 @@ export async function executeHistoricalMigrationUpload({
         lifecycleDir,
         failedExecution,
       );
+      if (existingObjectRejection) {
+        sanitizedExistingObjectStatePersisted = true;
+      }
       await onExecutionUpdate(failedExecution);
     } catch (journalError: unknown) {
       const journalFailure = `execution journal: ${journalError instanceof Error ? journalError.message : String(journalError)}`;
+      if (existingObjectRejection && !sanitizedExistingObjectStatePersisted) {
+        try {
+          await rm(
+            migrationLifecycleStatePath(config.accountId, planSha256, lifecycleDir),
+            { force: true },
+          );
+        } catch (invalidationError: unknown) {
+          cleanupFailures.push(
+            `lifecycle invalidation: ${invalidationError instanceof Error ? invalidationError.message : String(invalidationError)}`,
+          );
+        }
+      }
       cleanup_failures.push(journalFailure);
       cleanupFailures.push(journalFailure);
     }
@@ -1279,6 +1342,9 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
   if (!Array.isArray(execution.unresolved_r2_keys)) {
     throw new Error("migration execution unresolved key list is invalid");
   }
+  if (!Array.isArray(execution.rejected_r2_keys)) {
+    throw new Error("migration execution rejected key list is invalid");
+  }
   if (
     ![
       "idle",
@@ -1332,6 +1398,15 @@ export function validateHistoricalMigrationExecution(execution: HistoricalMigrat
       throw new Error(`uploaded execution record does not match plan: ${upload.r2_key}`);
     }
   }
+  for (const key of execution.rejected_r2_keys) {
+    if (
+      !execution.plan.files.some((file) => file.r2_key === key) ||
+      execution.uploaded.some((upload) => upload.r2_key === key) ||
+      execution.unresolved_r2_keys.includes(key)
+    ) {
+      throw new Error(`rejected execution key is invalid or still reconciliable: ${key}`);
+    }
+  }
 }
 
 export function reconcileHistoricalMigrationExecution({
@@ -1344,6 +1419,9 @@ export function reconcileHistoricalMigrationExecution({
   outcome: "created" | "absent";
 }): void {
   validateHistoricalMigrationExecution(execution);
+  if (execution.rejected_r2_keys.includes(key)) {
+    throw new Error(`R2 key belongs to a pre-existing non-owned object: ${key}`);
+  }
   if (!execution.unresolved_r2_keys.includes(key)) {
     throw new Error(`R2 key is not an unresolved migration outcome: ${key}`);
   }
@@ -1486,6 +1564,13 @@ export async function restoreHistoricalMigrationRepository({
   ) {
     throw new Error("historical migration backup metadata hashes do not match its inventory");
   }
+  await preflightHistoricalMigrationMetadataRestore({
+    backupDir,
+    resolvedSource,
+    plan,
+    backupRecord,
+    metadataPaths,
+  });
   const metadataPayloads: Array<{
     metadataPath: string;
     relativeMetadata: string;
@@ -1656,6 +1741,89 @@ async function readHistoricalMigrationBackupRecord(
     metadata_hashes: metadataHashes as Record<string, string>,
     plan: backupPlan,
   };
+}
+
+async function preflightHistoricalMigrationMetadataRestore({
+  backupDir,
+  resolvedSource,
+  plan,
+  backupRecord,
+  metadataPaths,
+}: {
+  backupDir: string;
+  resolvedSource: string;
+  plan: HistoricalMigrationPlan;
+  backupRecord: HistoricalMigrationBackupRecord;
+  metadataPaths: Set<string>;
+}): Promise<void> {
+  const stagingRoot = await mkdtemp(
+    path.join(backupDir, "metadata-destination-preflight-"),
+  );
+  try {
+    for (const relativeMetadata of backupRecord.existing_metadata) {
+      const snapshotPath = path.join(
+        backupDir,
+        "metadata",
+        ...relativeMetadata.split("/"),
+      );
+      const snapshot = await readRegularMigrationFile(snapshotPath);
+      const expectedHash = backupRecord.metadata_hashes[relativeMetadata];
+      if (!expectedHash || sha256Hex(snapshot) !== expectedHash) {
+        throw new Error(
+          `historical metadata snapshot verification failed: ${relativeMetadata}`,
+        );
+      }
+      const stagedPath = path.join(stagingRoot, ...relativeMetadata.split("/"));
+      await mkdir(path.dirname(stagedPath), { recursive: true });
+      await copyFile(snapshotPath, stagedPath);
+    }
+    await writeHistoricalMigrationManifests({
+      sourceDir: stagingRoot,
+      plan,
+    });
+
+    for (const metadataPath of metadataPaths) {
+      const relativeMetadata = normalizeRelativePath(
+        path.relative(resolvedSource, metadataPath),
+      );
+      let current: Buffer | undefined;
+      try {
+        current = await readRegularMigrationFile(metadataPath);
+      } catch (error: unknown) {
+        if (
+          !(
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "ENOENT"
+          )
+        ) {
+          throw error;
+        }
+      }
+
+      const backupHash = backupRecord.metadata_hashes[relativeMetadata];
+      if (
+        (current === undefined && !backupHash) ||
+        (current && backupHash && sha256Hex(current) === backupHash)
+      ) {
+        continue;
+      }
+
+      const appliedPath = path.join(
+        stagingRoot,
+        ...relativeMetadata.split("/"),
+      );
+      const applied = await readRegularMigrationFile(appliedPath);
+      if (!current || sha256Hex(current) !== sha256Hex(applied)) {
+        throw new Error(
+          `restore metadata destination changed after migration backup: ${relativeMetadata}`,
+        );
+      }
+    }
+  } finally {
+    await rm(stagingRoot, { recursive: true, force: true });
+  }
 }
 
 async function assertPathMissing(filePath: string): Promise<void> {
@@ -2090,18 +2258,25 @@ export async function applyHistoricalMigrationRepository({
   execution.apply_state = "applying";
   execution.backup_dir = backupDir;
   execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-  await onExecutionUpdate(execution);
-  await writeMigrationLifecycleState(
-    execution.account_id,
-    execution.plan_sha256,
-    {
-      apply_state: "applying",
-      repository_applied: false,
-      rolled_back: false,
-    },
-    lifecycleDir,
-    execution,
-  );
+  try {
+    await onExecutionUpdate(execution);
+    await writeMigrationLifecycleState(
+      execution.account_id,
+      execution.plan_sha256,
+      {
+        apply_state: "applying",
+        repository_applied: false,
+        rolled_back: false,
+      },
+      lifecycleDir,
+      execution,
+    );
+  } catch (checkpointError: unknown) {
+    throw new Error(
+      `unable to durably publish applying checkpoint: ${checkpointError instanceof Error ? checkpointError.message : String(checkpointError)}; retained backup: ${backupDir}`,
+      { cause: checkpointError },
+    );
+  }
 
   try {
     await writeHistoricalMigrationManifests({ sourceDir: resolvedSource, plan });
@@ -2154,86 +2329,21 @@ export async function applyHistoricalMigrationRepository({
         { cause: error },
       );
     }
-    const restoreFailures: string[] = [];
-    for (const relativeMetadata of missingMetadata) {
-      try {
-        await rm(path.join(resolvedSource, ...relativeMetadata.split("/")), { force: true });
-      } catch (restoreError: unknown) {
-        restoreFailures.push(
-          `remove metadata ${relativeMetadata}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
-        );
-      }
-    }
-    for (const relativeMetadata of existingMetadata) {
-      const originalPath = path.join(resolvedSource, ...relativeMetadata.split("/"));
-      const snapshotPath = path.join(snapshotRoot, ...relativeMetadata.split("/"));
-      try {
-        const snapshotBuffer = await readFile(snapshotPath);
-        const expectedHash = metadataHashes[relativeMetadata];
-        if (!expectedHash || sha256Hex(snapshotBuffer) !== expectedHash) {
-          throw new Error(`historical metadata snapshot verification failed: ${relativeMetadata}`);
-        }
-        await mkdir(path.dirname(originalPath), { recursive: true });
-        await copyFile(snapshotPath, originalPath);
-      } catch (restoreError: unknown) {
-        restoreFailures.push(
-          `restore metadata ${relativeMetadata}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
-        );
-      }
-    }
-    for (const file of plan.files) {
-      const absolute = resolveContainedMigrationPath(resolvedSource, file.relative_path);
-      const backupPath = path.join(backupDir, "blobs", ...file.relative_path.split("/"));
-      try {
-        await lstat(absolute);
-        const existingBuffer = await readRegularMigrationFile(absolute);
-        if (existingBuffer.length !== file.size_bytes || sha256Hex(existingBuffer) !== file.sha256) {
-          restoreFailures.push(
-            `existing blob changed during recovery ${file.relative_path}; retained backup: ${backupDir}`,
-          );
-        }
-      } catch (restoreError: unknown) {
-        if (restoreError && typeof restoreError === "object" && "code" in restoreError && restoreError.code === "ENOENT") {
-          try {
-            await copyVerifiedMigrationFileAtomic({
-              sourcePath: backupPath,
-              destinationPath: absolute,
-              expectedSha256: file.sha256,
-              expectedSize: file.size_bytes,
-            });
-          } catch (restoreBlobError: unknown) {
-            restoreFailures.push(
-              `restore blob ${file.relative_path}: ${restoreBlobError instanceof Error ? restoreBlobError.message : String(restoreBlobError)}`,
-            );
-          }
-        } else {
-          restoreFailures.push(
-            `inspect blob ${file.relative_path}: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}`,
-          );
-        }
-      }
-    }
-    if (restoreFailures.length > 0) {
+    try {
+      await restoreHistoricalMigrationRepository({
+        sourceDir: resolvedSource,
+        plan,
+        execution,
+        authorization,
+        lifecycleDir,
+        onExecutionUpdate,
+      });
+    } catch (restoreError: unknown) {
       throw new Error(
-        `${error instanceof Error ? error.message : String(error)}; rollback restore failures: ${restoreFailures.join("; ")}; retained backup: ${backupDir}`,
-        { cause: error },
+        `${error instanceof Error ? error.message : String(error)}; automatic repository restore failed: ${restoreError instanceof Error ? restoreError.message : String(restoreError)}; retained backup: ${backupDir}`,
+        { cause: new AggregateError([error, restoreError]) },
       );
     }
-    execution.repository_applied = false;
-    execution.apply_state = "restored";
-    execution.execution_sha256 = hashHistoricalMigrationExecution(execution);
-    await onExecutionUpdate(execution);
-    await writeMigrationLifecycleState(
-      execution.account_id,
-      execution.plan_sha256,
-      {
-        apply_state: "restored",
-        repository_applied: false,
-        rolled_back: false,
-      },
-      lifecycleDir,
-      execution,
-    );
     throw error;
   }
   return { backupDir };
@@ -2341,6 +2451,50 @@ function migrationLifecycleStatePath(
   return path.join(path.resolve(lifecycleDir), filename);
 }
 
+function migrationRejectedKeysPath(
+  accountId: string,
+  planSha: string,
+  lifecycleDir: string,
+): string {
+  const filename = `stfc-migration-rejected-${sha256Hex(`${accountId}:${planSha}`)}.json`;
+  return path.join(path.resolve(lifecycleDir), filename);
+}
+
+async function readMigrationRejectedKeys(
+  accountId: string,
+  planSha: string,
+  lifecycleDir: string,
+): Promise<string[]> {
+  const marker = await readExistingJson(
+    migrationRejectedKeysPath(accountId, planSha, lifecycleDir),
+  );
+  if (!marker) return [];
+  const keys = marker["keys"];
+  if (
+    marker["version"] !== 1 ||
+    !Array.isArray(keys) ||
+    keys.some((key) => typeof key !== "string")
+  ) {
+    throw new Error("migration rejected-key registry is invalid");
+  }
+  return keys as string[];
+}
+
+async function writeMigrationRejectedKeys(
+  accountId: string,
+  planSha: string,
+  lifecycleDir: string,
+  keys: readonly string[],
+): Promise<void> {
+  await writeJsonAtomic(
+    migrationRejectedKeysPath(accountId, planSha, lifecycleDir),
+    {
+      version: 1,
+      keys: [...new Set(keys)].sort(),
+    },
+  );
+}
+
 async function readMigrationLifecycleState(
   accountId: string,
   planSha: string,
@@ -2372,13 +2526,39 @@ async function readMigrationLifecycleState(
     throw new Error("migration lifecycle registry state is invalid");
   }
   const lifecycleState = state as unknown as MigrationLifecycleState;
-  if (
-    lifecycleState.execution !== undefined &&
-    (lifecycleState.execution_sha256 !== lifecycleState.execution.execution_sha256)
-  ) {
-    throw new Error("migration lifecycle registry execution revision is invalid");
-  }
   if (lifecycleState.execution) {
+    const rejectedKeys = await readMigrationRejectedKeys(
+      accountId,
+      planSha,
+      lifecycleDir,
+    );
+    if (rejectedKeys.length > 0) {
+      if (!Array.isArray(lifecycleState.execution.rejected_r2_keys)) {
+        lifecycleState.execution.rejected_r2_keys = [];
+      }
+      for (const key of rejectedKeys) {
+        lifecycleState.execution.unresolved_r2_keys =
+          lifecycleState.execution.unresolved_r2_keys.filter(
+            (candidate) => candidate !== key,
+          );
+        lifecycleState.execution.uploaded =
+          lifecycleState.execution.uploaded.filter(
+            (upload) => upload.r2_key !== key,
+          );
+        if (!lifecycleState.execution.rejected_r2_keys.includes(key)) {
+          lifecycleState.execution.rejected_r2_keys.push(key);
+        }
+      }
+      lifecycleState.execution.uploaded_sha256 =
+        hashHistoricalMigrationUploads(lifecycleState.execution.uploaded);
+      lifecycleState.execution.execution_sha256 =
+        hashHistoricalMigrationExecution(lifecycleState.execution);
+      lifecycleState.execution_sha256 =
+        lifecycleState.execution.execution_sha256;
+    }
+    if (lifecycleState.execution_sha256 !== lifecycleState.execution.execution_sha256) {
+      throw new Error("migration lifecycle registry execution revision is invalid");
+    }
     validateHistoricalMigrationExecution(lifecycleState.execution);
     if (
       lifecycleState.execution.account_id !== accountId ||
@@ -2456,6 +2636,9 @@ async function adoptAuthoritativeMigrationExecution(
   validateHistoricalMigrationExecution(lifecycleState.execution);
   await assertMigrationLifecycleBinding(lifecycleState.execution, lifecycleDir);
   const authoritative = structuredClone(lifecycleState.execution);
+  for (const key of Object.keys(execution)) {
+    delete (execution as unknown as Record<string, unknown>)[key];
+  }
   Object.assign(execution, authoritative);
 }
 
