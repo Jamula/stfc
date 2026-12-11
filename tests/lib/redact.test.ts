@@ -145,6 +145,10 @@ describe("redactValue", () => {
       emailAddress: "operator@example.invalid",
       identityId: "identity-value",
       receiptData: "receipt-value",
+      sig: "signature-value",
+      requestSignature: { algorithm: "hmac", value: "signature-object-value" },
+      privateKey: ["private-key-part-1", "private-key-part-2"],
+      username: "operator-name",
       nested: {
         email: "operator@example.invalid",
         session_id: "nested-session-value",

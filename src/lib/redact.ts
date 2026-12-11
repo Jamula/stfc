@@ -47,7 +47,11 @@ function isSensitiveKey(key: string): boolean {
     normalized === "setcookie" ||
     normalized.includes("email") ||
     normalized.includes("identity") ||
-    normalized.includes("receipt")
+    normalized.includes("receipt") ||
+    normalized === "sig" ||
+    normalized.includes("signature") ||
+    normalized.includes("privatekey") ||
+    normalized.includes("username")
   ) {
     return true;
   }

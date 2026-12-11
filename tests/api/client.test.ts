@@ -405,6 +405,30 @@ describe("ApiClient", () => {
     );
   });
 
+  it("500 response diagnostics structurally redact signatures, private keys, and usernames", async () => {
+    mockFetch(() =>
+      jsonResponse(500, {
+        sig: "signature-value",
+        requestSignature: { algorithm: "hmac", value: "signature-object-value" },
+        privateKey: ["private-key-part-1", "private-key-part-2"],
+        username: "operator-name",
+      }),
+    );
+    const client = new ApiClient({ baseUrl: "https://example.com", token: "tok" });
+    await assert.rejects(
+      () => client.request({ path: "/x", method: "POST", body: { y: 1 }, schema: OkSchema }),
+      (err: unknown) => {
+        assert.ok(err instanceof TransientError);
+        assert.doesNotMatch(
+          err.message,
+          /signature-value|signature-object-value|private-key-part|operator-name/,
+        );
+        assert.match(err.message, /\[REDACTED\]/);
+        return true;
+      },
+    );
+  });
+
   it("500 response diagnostics honor the 500-character body boundary", async () => {
     for (const length of [499, 500, 501]) {
       const wrapperLength = JSON.stringify({ padding: "" }).length;
