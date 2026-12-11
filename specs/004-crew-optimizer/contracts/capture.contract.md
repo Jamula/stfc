@@ -66,7 +66,7 @@ The exact host/prefix contract is implemented and tested in
       "uploader": "<Discord username or user ID>",
       "note": "<sanitized note>",
       "access": "signed-url-required",
-      "retention": "forever"
+      "retention": "owner-decision-pending"
     }
   ]
 }
@@ -75,6 +75,10 @@ The exact host/prefix contract is implemented and tested in
 The manifest supports legacy documents with no `version` as version 1.
 Explicit unsupported versions fail closed. Unknown fields on a supported
 manifest are preserved when a new entry is appended.
+Persisted historical migration entries may omit legacy Discord fields and a
+SHA-256, but newly written capture entries remain strict. The handler
+preserves those sparse entries so later captures can still reconcile the same
+day.
 
 ## Lineage
 

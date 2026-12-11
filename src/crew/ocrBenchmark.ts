@@ -1098,7 +1098,7 @@ export function scoreScreenshotSample(args: {
     lowConfidenceCount,
     rosterDiff: diffRosters(expectedRoster, predictedRoster),
     elapsedMs: args.output.elapsedMs,
-    reviewSeconds: args.output.reviewSeconds ?? args.sample.humanReviewSeconds,
+    reviewSeconds: args.output.reviewSeconds,
     warnings: args.output.warnings ?? [],
   };
 }
@@ -1578,16 +1578,30 @@ export function createCommandExtractorAdapter(
         let forceTimer: NodeJS.Timeout | undefined;
         let cancelledSignal: "SIGINT" | "SIGTERM" | undefined;
         const signalSource = config.signalSource ?? process;
+        const scheduleCancellation = (signal: "SIGINT" | "SIGTERM"): void => {
+          cancelledSignal ??= signal;
+          terminateExtractorProcess(child, signal);
+          if (forceTimer) return;
+          forceTimer = setTimeout(() => {
+            terminateExtractorProcess(child, "SIGKILL");
+            child.stdout.destroy();
+            child.stderr.destroy();
+            settle({
+              stdout: out,
+              stderr: err,
+              exitCode: null,
+              timedOut: false,
+              cancelledSignal,
+            });
+          }, 500);
+        };
         const onSigint = (): void => {
-          cancelledSignal ??= "SIGINT";
-          terminateExtractorProcess(child, "SIGINT");
+          scheduleCancellation("SIGINT");
         };
         const onSigterm = (): void => {
-          cancelledSignal ??= "SIGTERM";
-          terminateExtractorProcess(child, "SIGTERM");
+          scheduleCancellation("SIGTERM");
         };
         const removeSignalHandlers = (): void => {
-          if (process.platform === "win32") return;
           signalSource.off("SIGINT", onSigint);
           signalSource.off("SIGTERM", onSigterm);
         };
@@ -1632,10 +1646,8 @@ export function createCommandExtractorAdapter(
           }, 500);
         }, timeoutMs);
 
-        if (process.platform !== "win32") {
-          signalSource.on("SIGINT", onSigint);
-          signalSource.on("SIGTERM", onSigterm);
-        }
+        signalSource.on("SIGINT", onSigint);
+        signalSource.on("SIGTERM", onSigterm);
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
@@ -1652,6 +1664,9 @@ export function createCommandExtractorAdapter(
           );
         });
         child.on("close", (code) => {
+          if (cancelledSignal) {
+            terminateExtractorProcess(child, "SIGKILL");
+          }
           settle({
             stdout: out,
             stderr: err,

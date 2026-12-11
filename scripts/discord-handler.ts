@@ -9,8 +9,9 @@ import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
 import {
-  GameStateIndexEntrySchema,
+  GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
+  PersistedGameStateIndexEntrySchema,
 } from "../src/discord/schemas.ts";
 import {
   isAutomationStateCommitPublished,
@@ -594,7 +595,7 @@ async function readDailyIndex(
   if (
     existingFiles.some(
       (file: unknown) =>
-        !GameStateIndexEntrySchema.safeParse(file).success,
+        !PersistedGameStateIndexEntrySchema.safeParse(file).success,
     )
   ) {
     throw new Error("daily index is malformed: invalid file entry");
@@ -728,7 +729,7 @@ async function readDailyManifest(
   }
   if (
     files.some((file) => {
-      const result = GameStateManifestEntrySchema.safeParse(file);
+      const result = GameStatePersistedManifestEntrySchema.safeParse(file);
       return !result.success;
     })
   ) {

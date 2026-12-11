@@ -600,6 +600,43 @@ describe("crew R2 image input", () => {
     }
   });
 
+  it("does not discard unlabeled unsupported media from an approved batch", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-unlabeled-media-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/roster.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:45:00.000Z",
+          },
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/roster.heic",
+            content_type: "image/heic",
+            captured_at: "2026-12-06T20:46:00.000Z",
+          },
+        ],
+      }), "utf8");
+
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+          producerSelectionApproved: true,
+        }),
+        /Invalid capture metadata 'manifest\.json files\[1\]'/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects malformed capture JSON and invalid entries with their filenames", async () => {
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-invalid-json-"));
     try {

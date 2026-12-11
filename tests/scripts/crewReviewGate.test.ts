@@ -11,6 +11,7 @@ import {
   formatLocalAcceptanceReport,
   parsePullRequestNumbers,
   inspectLocalV15Acceptance,
+  parsePullRequestReviewGateGraphql,
 } from "../../scripts/crew-review-gate.ts";
 
 function approvedPullRequest(number = 90) {
@@ -29,6 +30,40 @@ function approvedPullRequest(number = 90) {
 }
 
 describe("crew review gate", () => {
+  it("preserves GraphQL edit timestamps and rejects truncated review data", () => {
+    const base = {
+      data: {
+        repository: {
+          pullRequest: {
+            number: 90,
+            title: "v1.5 roster sync",
+            state: "MERGED",
+            isDraft: false,
+            mergedAt: "2026-12-06T12:00:00Z",
+            comments: {
+              pageInfo: { hasNextPage: false },
+              nodes: [{
+                author: { login: "picard" },
+                body: "**APPROVE**",
+                createdAt: "2026-12-06T11:00:00Z",
+                updatedAt: "2026-12-06T11:30:00Z",
+              }],
+            },
+            reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
+          },
+        },
+      },
+    };
+    const parsed = parsePullRequestReviewGateGraphql(JSON.stringify(base), 90);
+    assert.equal(parsed.comments?.[0]?.updatedAt, "2026-12-06T11:30:00Z");
+
+    base.data.repository.pullRequest.reviews.pageInfo.hasNextPage = true;
+    assert.throws(
+      () => parsePullRequestReviewGateGraphql(JSON.stringify(base), 90),
+      /review data is truncated/,
+    );
+  });
+
   it("passes only a merged PR with all required approval headers", () => {
     const verdict = evaluatePullRequestReviewGate(approvedPullRequest());
     assert.equal(verdict.ready, true);

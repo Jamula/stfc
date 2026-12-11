@@ -485,20 +485,98 @@ export function fetchPullRequestReviewGateInput(
   repo: string,
   pullRequestNumber: number,
 ): PullRequestReviewGateInput {
+  const match = /^([^/]+)\/([^/]+)$/u.exec(repo);
+  if (!match) {
+    throw new Error(`invalid repository '${repo}'; expected owner/name`);
+  }
   const raw = execFileSync(
     "gh",
     [
-      "pr",
-      "view",
-      String(pullRequestNumber),
-      "--repo",
-      repo,
-      "--json",
-      "number,title,state,isDraft,mergedAt,comments,reviews",
+      "api",
+      "graphql",
+      "-f",
+      `owner=${match[1]}`,
+      "-f",
+      `repo=${match[2]}`,
+      "-F",
+      `number=${pullRequestNumber}`,
+      "-f",
+      "query=" +
+        "query($owner:String!,$repo:String!,$number:Int!) {" +
+        "repository(owner:$owner,name:$repo) {" +
+        "pullRequest(number:$number) {" +
+        "number title state isDraft mergedAt " +
+        "comments(first:100) {" +
+        "pageInfo { hasNextPage } " +
+        "nodes { body createdAt updatedAt author { login } }" +
+        "} " +
+        "reviews(first:100) {" +
+        "pageInfo { hasNextPage } " +
+        "nodes { body submittedAt updatedAt state author { login } }" +
+        "}" +
+        "}" +
+        "}" +
+        "}",
     ],
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   );
-  return JSON.parse(raw) as PullRequestReviewGateInput;
+  return parsePullRequestReviewGateGraphql(raw, pullRequestNumber);
+}
+
+export function parsePullRequestReviewGateGraphql(
+  raw: string,
+  pullRequestNumber: number,
+): PullRequestReviewGateInput {
+  const parsed = JSON.parse(raw) as {
+    data?: {
+      repository?: {
+        pullRequest?: {
+          number?: number;
+          title?: string;
+          state?: string;
+          isDraft?: boolean;
+          mergedAt?: string | null;
+          comments?: {
+            pageInfo?: { hasNextPage?: boolean };
+            nodes?: ReviewComment[];
+          };
+          reviews?: {
+            pageInfo?: { hasNextPage?: boolean };
+            nodes?: ReviewComment[];
+          };
+        } | null;
+      } | null;
+    };
+    errors?: unknown[];
+  };
+  if (parsed.errors?.length) {
+    throw new Error(`GitHub GraphQL review fetch failed for PR #${pullRequestNumber}`);
+  }
+  const pullRequest = parsed.data?.repository?.pullRequest;
+  if (
+    !pullRequest ||
+    pullRequest.number !== pullRequestNumber ||
+    typeof pullRequest.title !== "string" ||
+    typeof pullRequest.state !== "string" ||
+    typeof pullRequest.isDraft !== "boolean"
+  ) {
+    throw new Error(`GitHub GraphQL returned incomplete metadata for PR #${pullRequestNumber}`);
+  }
+  if (
+    pullRequest.comments?.pageInfo?.hasNextPage === true ||
+    pullRequest.reviews?.pageInfo?.hasNextPage === true
+  ) {
+    throw new Error(`GitHub GraphQL review data is truncated for PR #${pullRequestNumber}`);
+  }
+  return {
+    number: pullRequest.number,
+    title: pullRequest.title,
+    state: pullRequest.state,
+    isDraft: pullRequest.isDraft,
+    mergedAt: pullRequest.mergedAt,
+    comments: pullRequest.comments?.nodes ?? [],
+    reviews: pullRequest.reviews?.nodes ?? [],
+  };
 }
 
 function parseArguments(argv: readonly string[]): {

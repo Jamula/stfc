@@ -525,6 +525,32 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     }
   });
 
+  it("does not reuse manifest review timings across adapters", async () => {
+    const db = await getDb();
+    const manifest = buildSampleBatch(20, "synthetic-dry-run");
+    for (const sample of manifest.samples) {
+      sample.humanReviewSeconds = 1;
+    }
+    const adapter = createJsonPredictionsAdapter(
+      buildPerfectPredictions(manifest, {
+        adapterId: "missing-adapter-review",
+      }),
+    );
+
+    const report = await runOcrBenchmarkSuite({
+      manifest,
+      screenshotDir: tmpdir(),
+      adapters: [adapter],
+      database: db,
+      requireFilesOnDisk: false,
+      now: () => new Date("2026-12-06T12:00:00.000Z"),
+    });
+
+    assert.equal(report.adapters[0]?.reviewTimeSource, "estimated");
+    assert.equal(report.adapters[0]?.criteria.batchReviewTime, false);
+    assert.equal(report.adapters[0]?.verdict, "DRY_RUN_ONLY");
+  });
+
   it("blocks non-gitignored repo paths, tracked screenshots, protected folders, and path traversal", async () => {
     const mockGitUnignored: GitGuardrailRunner = {
       checkIgnored: () => false,
@@ -1193,6 +1219,54 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       }
       assert.equal(descendantAlive, false, "timeout should terminate extractor descendants");
 
+      const cancelledReadyFile = path.join(dir, "cancel-ready.txt");
+      const stubbornScript = path.join(dir, "stubborn-extractor.mjs");
+      await fs.writeFile(
+        stubbornScript,
+        [
+          'import { writeFileSync } from "node:fs";',
+          `process.on("SIGINT", () => {});`,
+          `process.on("SIGTERM", () => {});`,
+          `writeFileSync(${JSON.stringify(cancelledReadyFile)}, String(process.pid));`,
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      const cancellationSource = new EventEmitter();
+      const stubbornCmd = createCommandExtractorAdapter({
+        id: "cmd-stubborn-cancel",
+        label: "Cmd Stubborn Cancel",
+        strategy: "crop-ocr",
+        command: process.execPath,
+        args: [stubbornScript],
+        compressedModelWeightMb: 50,
+        cpuOnly: true,
+        runtimeDescription: "stubborn extractor",
+        signalSource: cancellationSource,
+        timeoutMs: 60_000,
+      });
+      const stubbornExtraction = stubbornCmd.extract({
+        sample: manifest.samples[0]!,
+        screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+        database: db,
+      });
+      await waitForFile(cancelledReadyFile);
+      const cancellationStart = Date.now();
+      cancellationSource.emit("SIGTERM");
+      await assert.rejects(
+        stubbornExtraction,
+        (err: unknown) =>
+          err instanceof OcrBenchmarkCancelledError &&
+          err.signal === "SIGTERM",
+      );
+      assert.ok(
+        Date.now() - cancellationStart < 15_000,
+        "cancellation should escalate without waiting for the OCR timeout",
+      );
+      assert.equal(cancellationSource.listenerCount("SIGINT"), 0);
+      assert.equal(cancellationSource.listenerCount("SIGTERM"), 0);
+
       if (process.platform !== "win32") {
         const signalReadyFile = path.join(dir, "signal-ready.txt");
         const signalScript = path.join(dir, "signal-extractor.mjs");
@@ -1236,6 +1310,63 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         );
         assert.equal(signalSource.listenerCount("SIGINT"), 0);
         assert.equal(signalSource.listenerCount("SIGTERM"), 0);
+
+        const descendantPidFile = path.join(dir, "cancel-descendant.pid");
+        const wrapperScript = path.join(dir, "cancel-wrapper.mjs");
+        const descendantProgram = [
+          'require("node:fs").writeFileSync(' +
+            `${JSON.stringify(descendantPidFile)}, String(process.pid));`,
+          'process.on("SIGTERM", () => {});',
+          "setInterval(() => {}, 1000);",
+        ].join(" ");
+        await fs.writeFile(
+          wrapperScript,
+          [
+            'import { spawn } from "node:child_process";',
+            `const descendantProgram = ${JSON.stringify(descendantProgram)};`,
+            'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
+            "setInterval(() => {}, 1000);",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        const cancellationSource = new EventEmitter();
+        const cancellationCommand = createCommandExtractorAdapter({
+          id: "cmd-cancel-tree",
+          label: "Cmd Cancel Tree",
+          strategy: "crop-ocr",
+          command: process.execPath,
+          args: [wrapperScript],
+          compressedModelWeightMb: 50,
+          cpuOnly: true,
+          runtimeDescription: "cancellable wrapper with descendant",
+          signalSource: cancellationSource,
+          timeoutMs: 60_000,
+        });
+        const cancellation = cancellationCommand.extract({
+          sample: manifest.samples[0]!,
+          screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+          database: db,
+        });
+        await waitForFile(descendantPidFile);
+        cancellationSource.emit("SIGTERM");
+        await assert.rejects(cancellation, OcrBenchmarkCancelledError);
+        const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
+        let descendantAlive = false;
+        try {
+          process.kill(descendantPid, 0);
+          descendantAlive = true;
+        } catch {
+          descendantAlive = false;
+        }
+        if (descendantAlive) {
+          process.kill(descendantPid, "SIGKILL");
+        }
+        assert.equal(
+          descendantAlive,
+          false,
+          "cancellation should terminate extractor descendants",
+        );
       }
 
       // 5) Direct Node 26 invocation of scripts/ocr-benchmark.ts works without tsx.
@@ -1247,6 +1378,15 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.ifError(direct.error);
       assert.equal(direct.status, 0, direct.stderr);
       assert.match(direct.stdout, /DRY_RUN_ONLY/);
+
+      const directFromOutside = spawnSync(
+        process.execPath,
+        [path.join(REPO_ROOT, "scripts", "ocr-benchmark.ts"), "--dry-run"],
+        { cwd: dir, encoding: "utf8" },
+      );
+      assert.ifError(directFromOutside.error);
+      assert.equal(directFromOutside.status, 0, directFromOutside.stderr);
+      assert.match(directFromOutside.stdout, /DRY_RUN_ONLY/);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

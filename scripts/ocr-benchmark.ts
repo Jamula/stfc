@@ -259,7 +259,7 @@ export async function runOcrBenchmarkCli(
     stdout: (text) => process.stdout.write(text),
     stderr: (text) => process.stderr.write(text),
   };
-  const repoRoot = opts.repoRoot ?? process.cwd();
+  const repoRoot = opts.repoRoot ?? path.resolve(import.meta.dirname, "..");
 
   let args: ParsedCliArgs;
   try {

@@ -184,6 +184,118 @@ describe("roster sync PR automation", () => {
     }
   });
 
+  it("rejects typoed boolean flag values instead of enabling them", async () => {
+    const dir = await rosterSyncTestDirectory("invalid-boolean");
+    try {
+      for (const flag of ["--capture-selection-approved", "--restore-history"]) {
+        const result = await rosterSync({
+          argv: [
+            "--account",
+            "main",
+            "--screenshots",
+            path.join(dir, "screenshots"),
+            flag,
+            "flase",
+            "--dry-run",
+          ],
+          rosterDir: path.join(dir, "roster"),
+          officerDatabasePath: "data/crew/officers.json",
+          writer: { log: () => undefined, error: () => undefined },
+        });
+        assert.equal(result.exitCode, 1);
+        assert.match(
+          JSON.stringify(result.result),
+          new RegExp(`Expected ${flag}=true or ${flag}=false`),
+        );
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects unknown flags and unexpected positional arguments", async () => {
+    const dir = await rosterSyncTestDirectory("unknown-flags");
+    try {
+      for (const tail of [
+        ["--dru-run=true"],
+        ["--dry-rnu"],
+        ["unexpected"],
+      ]) {
+        const result = await rosterSync({
+          argv: [
+            "--account",
+            "main",
+            "--screenshots",
+            path.join(dir, "screenshots"),
+            ...tail,
+          ],
+          rosterDir: path.join(dir, "roster"),
+          officerDatabasePath: "data/crew/officers.json",
+          writer: { log: () => undefined, error: () => undefined },
+        });
+        assert.equal(result.exitCode, 1);
+        assert.match(
+          JSON.stringify(result.result),
+          /Unknown roster-sync argument|Unexpected positional argument/,
+        );
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("binds R2 provenance to metadata input and rejects mixed sources", async () => {
+    const dir = await rosterSyncTestDirectory("capture-provenance");
+    try {
+      const mixed = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          path.join(dir, "screenshots"),
+          "--metadata-dir",
+          path.join(dir, "metadata"),
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--dry-run",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+      assert.equal(mixed.exitCode, 2);
+      assert.deepEqual(mixed.result, { error: "ambiguous-screenshot-source" });
+
+      const claimedLocalProvenance = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--screenshots",
+          path.join(dir, "screenshots"),
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--dry-run",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+      assert.equal(claimedLocalProvenance.exitCode, 2);
+      assert.deepEqual(
+        claimedLocalProvenance.result,
+        { error: "invalid-local-capture-provenance" },
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("processes only the selected producer batch for the account", async () => {
     const dir = await rosterSyncTestDirectory("batch-selection");
     try {
@@ -401,6 +513,86 @@ describe("roster sync PR automation", () => {
     }
   });
 
+  it("rejects overwrite when freshness filtering would create a partial snapshot", async () => {
+    const dir = await rosterSyncTestDirectory("partial-overwrite");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await saveRoster({
+        account: "main",
+        last_updated: "2026-12-06T20:00:30.000Z",
+        officers: [{
+          id: "kirk",
+          owned: true,
+          level: 45,
+          rank: 4,
+          promotions: 3,
+        }, {
+          id: "spock",
+          owned: true,
+          level: 40,
+          rank: 4,
+          promotions: 3,
+        }],
+      }, path.join(rosterDir, "main.yaml"));
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-06/spock.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:00:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-06/kirk.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:01:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+        ],
+      }), "utf8");
+
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--mode",
+          "overwrite",
+          "--dry-run",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+        r2Source: {
+          async download() {
+            throw new Error("partial overwrite must fail before download");
+          },
+        },
+      });
+      assert.equal(result.exitCode, 1);
+      assert.match(
+        JSON.stringify(result.result),
+        /freshness filtering would omit 1 capture/,
+      );
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("processes only new captures from an incremental manifest", async () => {
     const dir = await rosterSyncTestDirectory("incremental-r2");
     try {
@@ -455,7 +647,7 @@ describe("roster sync PR automation", () => {
           "--metadata-revision",
           TEST_METADATA_REVISION,
           "--mode",
-          "overwrite",
+          "diff",
           "--dry-run",
         ],
         rosterDir,
@@ -644,12 +836,24 @@ describe("roster sync PR automation", () => {
       assert.equal((result.result as { changed: boolean }).changed, true);
       assert.equal((result.result as { timestampOnly?: boolean }).timestampOnly, true);
       assert.equal(
+        (result.result as { captureBatch?: string }).captureBatch,
+        "2026-12-07",
+      );
+      assert.equal(
+        (result.result as { metadataRevision?: string }).metadataRevision,
+        TEST_METADATA_REVISION,
+      );
+      assert.equal(
         (await loadRoster(rosterPath)).last_updated,
         "2026-12-07T20:00:00.250Z",
       );
       assert.equal(calls.some((call) => call.args[0] === "add"), true);
       assert.equal(calls.some((call) => call.args.includes("commit")), true);
       assert.equal(calls.some((call) => call.command === "gh"), true);
+      const ghCall = calls.find((call) => call.command === "gh");
+      const prBody = ghCall?.args[ghCall.args.indexOf("--body") + 1] ?? "";
+      assert.match(prBody, /Capture batch: `2026-12-07`/);
+      assert.match(prBody, new RegExp(TEST_METADATA_REVISION));
       assertGitHubPullRequestUrl(
         (result.result as { pr?: { url?: string } }).pr?.url,
       );
@@ -1180,6 +1384,8 @@ describe("roster sync PR automation", () => {
         captureId: "capture-001",
         stableRef: "r2:stfc-captures/game-state/2026-12-06/capture-001.png",
       }],
+      captureBatch: "2026-12-06",
+      metadataRevision: TEST_METADATA_REVISION,
       lowConfidenceFields: [{
         captureRef: "capture-001",
         officerName: "Kirk",
@@ -1191,6 +1397,8 @@ describe("roster sync PR automation", () => {
     });
     assert.match(body, /Kirk/);
     assert.match(body, /r2:stfc-captures\/game-state/);
+    assert.match(body, /Capture batch: `2026-12-06`/);
+    assert.match(body, new RegExp(TEST_METADATA_REVISION));
     assert.match(body, /draft-only/);
     const urls = parsedUrls(body);
     assert.equal(

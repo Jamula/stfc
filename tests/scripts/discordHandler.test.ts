@@ -2090,6 +2090,67 @@ describe("scripts/discord-handler.ts", () => {
     });
   });
 
+  it("game-state readers preserve sparse historical migration metadata", async () => {
+    const indexPath = "data/discord/game-state/2026-06-02/_index.json";
+    const index = {
+      files: [{
+        filename: "historical.png",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/historical.png",
+        migration_source: "historical-automation-state-git",
+      }],
+    };
+    let indexOutput = "";
+    const newIndexEntry = {
+      filename: "current.png",
+      captured_at: "2026-06-02T07:00:00Z",
+      uploader: "111111111111111111",
+      note: "current",
+      size_bytes: 3,
+      r2_bucket: "stfc-game-state",
+      r2_key: "2026-06-02/current.png",
+      sha256: "b".repeat(64),
+    };
+    const updatedIndex = await mod.updateDailyIndexAtomic({
+      indexPath,
+      entry: newIndexEntry,
+      readFileImpl: async () => JSON.stringify(index),
+      writeFileImpl: async (_path, data) => { indexOutput = data; },
+      renameImpl: async () => {},
+    });
+    assert.equal(updatedIndex.files.length, 2);
+    assert.equal(JSON.parse(indexOutput).files[0].migration_source, "historical-automation-state-git");
+
+    const manifestPath = "data/discord/game-state/2026-06-02/manifest.json";
+    const manifest = {
+      version: 1,
+      bucket: "stfc-game-state",
+      files: [{
+        filename: "historical.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/historical.png",
+      }],
+    };
+    let manifestOutput = "";
+    const updatedManifest = await mod.updateDailyManifestAtomic({
+      manifestPath,
+      entry: {
+        filename: "current.png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/current.png",
+        sha256: "b".repeat(64),
+        size_bytes: 3,
+      },
+      readFileImpl: async () => JSON.stringify(manifest),
+      writeFileImpl: async (_path, data) => { manifestOutput = data; },
+      renameImpl: async () => {},
+    });
+    assert.equal(updatedManifest.files.length, 2);
+    assert.equal(JSON.parse(manifestOutput).files[0].sha256, undefined);
+  });
+
   it("game-state manifest rejects unsupported versions without rewriting future fields", async () => {
     const manifestPath = "data/discord/game-state/2026-06-02/manifest.json";
     const original = JSON.stringify({

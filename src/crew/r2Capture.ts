@@ -269,6 +269,7 @@ function isUnselectedProducerRecord(
   selection: {
     account: string;
     classification: R2CaptureClassification;
+    producerSelectionApproved: boolean;
   },
 ): boolean {
   const record = value;
@@ -316,17 +317,17 @@ function isUnselectedProducerRecord(
   const classificationSelected =
     classificationValues.length > 0 &&
     classificationValues[0] === (selection.classification === "roster");
-  const classificationMismatch =
-    classificationValues.length > 0 && !classificationSelected;
   const hasSelectedLabel =
     classificationSelected ||
     ("account" in record && !accountMismatch);
+  const classificationMismatch =
+    classificationValues.length > 0 && !classificationSelected;
   if (
     typeof record.content_type === "string" &&
     !R2_IMAGE_MIME_TYPES.has(record.content_type)
   ) {
     if (accountMismatch || classificationMismatch) return true;
-    if (!hasSelectedLabel) return true;
+    if (!selection.producerSelectionApproved && !hasSelectedLabel) return true;
   }
   return false;
 }
@@ -461,6 +462,7 @@ export async function loadR2CaptureManifest(args: {
         isUnselectedProducerRecord(record.rawProducer, {
           account: args.account,
           classification: args.classification,
+          producerSelectionApproved: args.producerSelectionApproved === true,
         }) === false
       );
     if (!recordGroupsSelected) continue;
