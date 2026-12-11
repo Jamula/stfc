@@ -191,6 +191,75 @@ describe("Discord CDN and game-state capture contracts", () => {
       GameStateManifestSchema.safeParse({ ...legacy, version: 2 }).success,
       false,
     );
+    assert.equal(
+      GameStateManifestSchema.safeParse({
+        files: [{
+          filename: "legacy.png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-06-02/legacy.png",
+        }],
+      }).success,
+      true,
+    );
+  });
+
+  it("accepts migration-only index and lineage records", () => {
+    const migrationIndex = {
+      files: [{
+        filename: "historical.png",
+        size_bytes: 5,
+        sha256: "a".repeat(64),
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/historical.png",
+        migration_source: "historical-automation-state-git",
+      }],
+    };
+    assert.equal(GameStateIndexSchema.safeParse(migrationIndex).success, true);
+
+    assert.equal(
+      GameStateLineageSchema.safeParse({
+        filename_original: "historical.png",
+        filename_stored: "historical.png",
+        sha256: "a".repeat(64),
+        size_bytes: 5,
+        content_type: "image/png",
+        r2_bucket: "stfc-game-state",
+        r2_key: "2026-06-02/historical.png",
+        access: "signed-url-required",
+        retention: "forever",
+        migration_source: "historical-automation-state-git",
+      }).success,
+      true,
+    );
+  });
+
+  it("rejects manifest documents with inconsistent R2 buckets", () => {
+    for (const manifest of [
+      {
+        bucket: "stfc-game-state",
+        files: [{
+          filename: "state.png",
+          r2_bucket: "other-bucket",
+          r2_key: "2026-06-02/state.png",
+        }],
+      },
+      {
+        files: [
+          {
+            filename: "one.png",
+            r2_bucket: "bucket-one",
+            r2_key: "2026-06-02/one.png",
+          },
+          {
+            filename: "two.png",
+            r2_bucket: "bucket-two",
+            r2_key: "2026-06-02/two.png",
+          },
+        ],
+      },
+    ]) {
+      assert.equal(GameStateManifestSchema.safeParse(manifest).success, false);
+    }
   });
 
   it("rejects malformed game-state manifest SHA-256 and unsupported lineage IDs", () => {

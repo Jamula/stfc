@@ -44,6 +44,7 @@ export interface RosterSyncOptions {
   metadataRevision?: string;
   captureClassification?: "roster";
   captureSelectionApproved?: boolean;
+  completeSnapshotApproved?: boolean;
   restoreHistory?: boolean;
   screenshotsDir?: string;
   now?: () => Date;
@@ -59,53 +60,74 @@ interface ParsedFlags {
   bools: Record<string, boolean>;
 }
 
+const BOOLEAN_FLAGS = new Set([
+  "dry-run",
+  "open-pr",
+  "capture-selection-approved",
+  "complete-snapshot-approved",
+  "restore-history",
+]);
+const VALUE_FLAGS = new Set([
+  "account",
+  "mode",
+  "screenshots",
+  "metadata-dir",
+  "capture-batch",
+  "metadata-revision",
+  "capture-classification",
+  "out",
+]);
+
 function parseFlags(args: string[]): ParsedFlags {
   const values: Record<string, string> = {};
   const bools: Record<string, boolean> = {};
   for (let i = 0; i < args.length; i++) {
     const arg = args[i] ?? "";
-    if (!arg.startsWith("--")) continue;
+    if (!arg.startsWith("--")) {
+      throw new RosterSyncError(`Unexpected positional argument '${arg}'.`);
+    }
     const key = arg.slice(2);
     if (key.includes("=")) {
       const eq = key.indexOf("=");
       const name = key.slice(0, eq);
       const rawValue = key.slice(eq + 1);
-      if (
-        name === "dry-run" ||
-        name === "open-pr" ||
-        name === "capture-selection-approved" ||
-        name === "restore-history"
-      ) {
+      if (BOOLEAN_FLAGS.has(name)) {
         if (rawValue !== "true" && rawValue !== "false") {
           throw new RosterSyncError(`Expected --${name}=true or --${name}=false.`);
         }
         bools[name] = rawValue === "true";
-      } else {
+      } else if (VALUE_FLAGS.has(name) && rawValue.length > 0) {
         values[name] = rawValue;
+      } else if (VALUE_FLAGS.has(name)) {
+        throw new RosterSyncError(`Expected a non-empty value for --${name}.`);
+      } else {
+        throw new RosterSyncError(`Unknown roster-sync argument '--${name}'.`);
       }
       continue;
     }
-    if (
-      key === "dry-run" ||
-      key === "open-pr" ||
-      key === "capture-selection-approved" ||
-      key === "restore-history"
-    ) {
+    if (!BOOLEAN_FLAGS.has(key) && !VALUE_FLAGS.has(key)) {
+      throw new RosterSyncError(`Unknown roster-sync argument '--${key}'.`);
+    }
+    if (BOOLEAN_FLAGS.has(key)) {
       const next = args[i + 1];
       if (next === "true" || next === "false") {
         bools[key] = next === "true";
         i++;
+      } else if (next && !next.startsWith("--")) {
+        throw new RosterSyncError(
+          `Expected --${key}=true or --${key}=false; received '${next}'.`,
+        );
       } else {
         bools[key] = true;
       }
       continue;
     }
     const next = args[i + 1];
-    if (next && !next.startsWith("--")) {
+    if (next && !next.startsWith("--") && next.length > 0) {
       values[key] = next;
       i++;
     } else {
-      values[key] = "";
+      throw new RosterSyncError(`Expected a non-empty value for --${key}.`);
     }
   }
   return { values, bools };
@@ -271,12 +293,22 @@ export async function rosterSync(
       parsed.bools["capture-selection-approved"] ??
       opts.captureSelectionApproved ??
       false;
+    const completeSnapshotApproved =
+      parsed.bools["complete-snapshot-approved"] ??
+      opts.completeSnapshotApproved ??
+      false;
     const restoreHistory =
       parsed.bools["restore-history"] ??
       opts.restoreHistory ??
       false;
     const exportOutFile = parsed.values.out?.trim();
 
+    if (screenshots && metadataDir) {
+      writer.error(
+        "roster-sync requires exactly one source: --screenshots or --metadata-dir.",
+      );
+      return { result: { error: "ambiguous-screenshot-source" }, exitCode: 2 };
+    }
     if (!screenshots && !metadataDir) {
       writer.error("roster-sync requires --screenshots <path> or --metadata-dir <path>");
       return { result: { error: "missing-screenshot-source" }, exitCode: 2 };
@@ -293,6 +325,30 @@ export async function rosterSync(
       );
       return { result: { error: "missing-or-invalid-capture-contract" }, exitCode: 2 };
     }
+    if (
+      screenshots &&
+      (
+        captureClassification !== undefined ||
+        captureBatch !== undefined ||
+        metadataRevision !== undefined ||
+        captureSelectionApproved ||
+        restoreHistory
+      )
+    ) {
+      writer.error(
+        "R2 capture provenance flags require --metadata-dir and cannot be used with local screenshots.",
+      );
+      return { result: { error: "invalid-local-capture-provenance" }, exitCode: 2 };
+    }
+    if (mode === "overwrite" && !completeSnapshotApproved) {
+      writer.error(
+        "roster-sync overwrite requires --complete-snapshot-approved=true after the input is reviewed as a complete roster snapshot.",
+      );
+      return { result: { error: "missing-complete-snapshot-approval" }, exitCode: 2 };
+    }
+
+    const selectedCaptureBatch = metadataDir ? captureBatch : undefined;
+    const selectedMetadataRevision = metadataDir ? metadataRevision : undefined;
 
     const rosterPath = path.join(rosterDir, `${account}.yaml`);
     if (exportOutFile) {
@@ -355,6 +411,7 @@ export async function rosterSync(
           classification: "roster",
           batch: captureBatch!,
           producerSelectionApproved: captureSelectionApproved,
+          completeSnapshotApproved: mode === "overwrite" && completeSnapshotApproved,
         });
         if (captures.length === 0) {
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);
@@ -370,6 +427,14 @@ export async function rosterSync(
               `R2 capture batch '${captureBatch}' contains no capture at or after roster ` +
               `'${account}' updated at ${existingRoster.last_updated}; use --restore-history ` +
               "to approve the rollback.",
+            );
+          }
+          if (mode === "overwrite" && freshCaptures.length !== captures.length) {
+            throw new RosterSyncError(
+              `Refusing overwrite for R2 capture batch '${captureBatch}': freshness ` +
+              `filtering would omit ${captures.length - freshCaptures.length} capture(s) ` +
+              "from a complete-snapshot replacement; use --restore-history only after " +
+              "the full batch has been explicitly reviewed.",
             );
           }
           captures = freshCaptures;
@@ -480,6 +545,10 @@ export async function rosterSync(
             diff,
             extraction,
             spocksExport,
+            ...(selectedCaptureBatch ? { captureBatch: selectedCaptureBatch } : {}),
+            ...(selectedMetadataRevision
+              ? { metadataRevision: selectedMetadataRevision }
+              : {}),
             ...(exportOutFile
               ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
               : {}),
@@ -522,6 +591,8 @@ export async function rosterSync(
             lowConfidenceFields: extraction.lowConfidenceFields,
             incompleteOfficerCards: extraction.incompleteOfficerCards,
             unmatchedNames: extraction.unmatchedNames,
+            captureBatch: selectedCaptureBatch,
+            metadataRevision: selectedMetadataRevision,
           });
           pr = await openRosterSyncDraftPr({
             account,
@@ -573,6 +644,10 @@ export async function rosterSync(
         diff,
         extraction,
         spocksExport,
+        ...(selectedCaptureBatch ? { captureBatch: selectedCaptureBatch } : {}),
+        ...(selectedMetadataRevision
+          ? { metadataRevision: selectedMetadataRevision }
+          : {}),
         ...(exportOutFile
           ? { exportedCount: spocksExport.officers.length, outFile: exportOutFile }
           : {}),

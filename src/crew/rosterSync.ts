@@ -141,6 +141,8 @@ export function renderRosterSyncPrBody(args: {
     missingFields: Array<"level" | "rank">;
   }>;
   unmatchedNames: string[];
+  captureBatch?: string;
+  metadataRevision?: string;
 }): string {
   const lines: string[] = [
     `# Roster sync review: ${args.account}`,
@@ -206,6 +208,16 @@ export function renderRosterSyncPrBody(args: {
   }
 
   lines.push("", "## Stable capture references", "");
+  if (args.captureBatch || args.metadataRevision) {
+    if (args.captureBatch) lines.push(`- Capture batch: \`${args.captureBatch}\``);
+    if (args.metadataRevision) {
+      lines.push(
+        `- Operator-supplied metadata revision (not verified by roster-sync): ` +
+          `\`${args.metadataRevision}\``,
+      );
+    }
+    lines.push("");
+  }
   if (args.captureRefs.length === 0) {
     lines.push("No capture metadata references were supplied.");
   } else {

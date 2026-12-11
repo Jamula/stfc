@@ -485,20 +485,238 @@ export function fetchPullRequestReviewGateInput(
   repo: string,
   pullRequestNumber: number,
 ): PullRequestReviewGateInput {
-  const raw = execFileSync(
-    "gh",
-    [
-      "pr",
-      "view",
-      String(pullRequestNumber),
-      "--repo",
-      repo,
-      "--json",
-      "number,title,state,isDraft,mergedAt,comments,reviews",
-    ],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+  const match = /^([^/]+)\/([^/]+)$/u.exec(repo);
+  if (!match) {
+    throw new Error(`invalid repository '${repo}'; expected owner/name`);
+  }
+  const owner = match[1];
+  const repository = match[2];
+  const fetchConnection = (
+    connection: "comments" | "reviews",
+    endCursor: string | undefined,
+  ): PullRequestReviewGateGraphqlPage => {
+    const nodeFields =
+      connection === "comments"
+        ? "body createdAt updatedAt author { login }"
+        : "body submittedAt updatedAt state author { login }";
+    const args = [
+      "api",
+      "graphql",
+      "-f",
+      `owner=${owner}`,
+      "-f",
+      `repo=${repository}`,
+      "-F",
+      `number=${pullRequestNumber}`,
+    ];
+    if (endCursor !== undefined) {
+      args.push("-f", `endCursor=${endCursor}`);
+    }
+    args.push(
+      "-f",
+      "query=" +
+        "query($owner:String!,$repo:String!,$number:Int!,$endCursor:String) {" +
+        "repository(owner:$owner,name:$repo) {" +
+        "pullRequest(number:$number) {" +
+        "number title state isDraft mergedAt " +
+        `${connection}(first:100,after:$endCursor) {` +
+        "pageInfo { hasNextPage endCursor } " +
+        `nodes { ${nodeFields} }` +
+        "}" +
+        "}" +
+        "}" +
+        "}",
+    );
+    const raw = execFileSync("gh", args, {
+      encoding: "utf8",
+      env: { ...process.env, GH_PAGER: "" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return parsePullRequestReviewGateGraphqlPage(
+      raw,
+      connection,
+      pullRequestNumber,
+    );
+  };
+
+  const comments = collectPaginatedReviewGateConnection(
+    (endCursor) => fetchConnection("comments", endCursor),
   );
-  return JSON.parse(raw) as PullRequestReviewGateInput;
+  const reviews = collectPaginatedReviewGateConnection(
+    (endCursor) => fetchConnection("reviews", endCursor),
+  );
+  return {
+    number: comments.pullRequest.number,
+    title: comments.pullRequest.title,
+    state: comments.pullRequest.state,
+    isDraft: comments.pullRequest.isDraft,
+    mergedAt: comments.pullRequest.mergedAt,
+    comments: comments.nodes,
+    reviews: reviews.nodes,
+  };
+}
+
+interface PullRequestReviewGateGraphqlPage {
+  pullRequest: PullRequestReviewGateInput;
+  pageInfo: {
+    hasNextPage: boolean;
+    endCursor: string | null;
+  };
+  nodes: readonly ReviewComment[];
+}
+
+function parsePullRequestReviewGateGraphqlPage(
+  raw: string,
+  connection: "comments" | "reviews",
+  pullRequestNumber: number,
+): PullRequestReviewGateGraphqlPage {
+  const parsed = JSON.parse(raw) as {
+    data?: {
+      repository?: {
+        pullRequest?: {
+          number?: number;
+          title?: string;
+          state?: string;
+          isDraft?: boolean;
+          mergedAt?: string | null;
+          comments?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: ReviewComment[];
+          };
+          reviews?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: ReviewComment[];
+          };
+        } | null;
+      } | null;
+    };
+    errors?: unknown[];
+  };
+  if (parsed.errors?.length) {
+    throw new Error(`GitHub GraphQL review fetch failed for PR #${pullRequestNumber}`);
+  }
+  const pullRequest = parsed.data?.repository?.pullRequest;
+  const page = pullRequest?.[connection];
+  if (
+    !pullRequest ||
+    pullRequest.number !== pullRequestNumber ||
+    typeof pullRequest.title !== "string" ||
+    typeof pullRequest.state !== "string" ||
+    typeof pullRequest.isDraft !== "boolean" ||
+    !page ||
+    typeof page.pageInfo?.hasNextPage !== "boolean" ||
+    !Array.isArray(page.nodes)
+  ) {
+    throw new Error(`GitHub GraphQL returned incomplete ${connection} data for PR #${pullRequestNumber}`);
+  }
+  return {
+    pullRequest: {
+      number: pullRequest.number,
+      title: pullRequest.title,
+      state: pullRequest.state,
+      isDraft: pullRequest.isDraft,
+      mergedAt: pullRequest.mergedAt,
+    },
+    pageInfo: {
+      hasNextPage: page.pageInfo.hasNextPage,
+      endCursor: page.pageInfo.endCursor ?? null,
+    },
+    nodes: page.nodes,
+  };
+}
+
+export function collectPaginatedReviewGateConnection(
+  fetchPage: (endCursor: string | undefined) => PullRequestReviewGateGraphqlPage,
+): {
+  pullRequest: PullRequestReviewGateInput;
+  nodes: readonly ReviewComment[];
+} {
+  const nodes: ReviewComment[] = [];
+  let endCursor: string | undefined;
+  let pullRequest: PullRequestReviewGateInput | undefined;
+  const seenCursors = new Set<string>();
+  while (true) {
+    let page: PullRequestReviewGateGraphqlPage;
+    try {
+      page = fetchPage(endCursor);
+    } catch (error: unknown) {
+      if (pullRequest) {
+        throw createReviewGateTruncationError(pullRequest.number);
+      }
+      throw error;
+    }
+    pullRequest ??= page.pullRequest;
+    nodes.push(...page.nodes);
+    if (!page.pageInfo.hasNextPage) {
+      return { pullRequest, nodes };
+    }
+    const nextCursor = page.pageInfo.endCursor;
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      throw createReviewGateTruncationError(pullRequest.number);
+    }
+    seenCursors.add(nextCursor);
+    endCursor = nextCursor;
+  }
+}
+
+function createReviewGateTruncationError(pullRequestNumber: number): Error {
+  return new Error(`GitHub GraphQL review data is truncated for PR #${pullRequestNumber}`);
+}
+
+export function parsePullRequestReviewGateGraphql(
+  raw: string,
+  pullRequestNumber: number,
+): PullRequestReviewGateInput {
+  const parsed = JSON.parse(raw) as {
+    data?: {
+      repository?: {
+        pullRequest?: {
+          number?: number;
+          title?: string;
+          state?: string;
+          isDraft?: boolean;
+          mergedAt?: string | null;
+          comments?: {
+            pageInfo?: { hasNextPage?: boolean };
+            nodes?: ReviewComment[];
+          };
+          reviews?: {
+            pageInfo?: { hasNextPage?: boolean };
+            nodes?: ReviewComment[];
+          };
+        } | null;
+      } | null;
+    };
+    errors?: unknown[];
+  };
+  if (parsed.errors?.length) {
+    throw new Error(`GitHub GraphQL review fetch failed for PR #${pullRequestNumber}`);
+  }
+  const pullRequest = parsed.data?.repository?.pullRequest;
+  if (
+    !pullRequest ||
+    pullRequest.number !== pullRequestNumber ||
+    typeof pullRequest.title !== "string" ||
+    typeof pullRequest.state !== "string" ||
+    typeof pullRequest.isDraft !== "boolean"
+  ) {
+    throw new Error(`GitHub GraphQL returned incomplete metadata for PR #${pullRequestNumber}`);
+  }
+  if (
+    pullRequest.comments?.pageInfo?.hasNextPage === true ||
+    pullRequest.reviews?.pageInfo?.hasNextPage === true
+  ) {
+    throw createReviewGateTruncationError(pullRequestNumber);
+  }
+  return {
+    number: pullRequest.number,
+    title: pullRequest.title,
+    state: pullRequest.state,
+    isDraft: pullRequest.isDraft,
+    mergedAt: pullRequest.mergedAt,
+    comments: pullRequest.comments?.nodes ?? [],
+    reviews: pullRequest.reviews?.nodes ?? [],
+  };
 }
 
 function parseArguments(argv: readonly string[]): {

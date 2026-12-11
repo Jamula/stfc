@@ -73,6 +73,16 @@ const ProducerR2CaptureSchema = z
   .passthrough()
   .refine((value) => value.captured_at !== undefined || value.captured_at_utc !== undefined);
 
+const HistoricalMigrationProducerR2CaptureSchema = z
+  .object({
+    r2_key: z.string().min(1).max(1024),
+    r2_bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/),
+    content_type: z.string().min(1),
+    sha256: z.string().regex(/^[a-f0-9]{64}$/),
+    migration_source: z.literal("historical-automation-state-git"),
+  })
+  .passthrough();
+
 const R2_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
@@ -101,6 +111,7 @@ interface ProducerCaptureRecord {
   hasExplicitClassification: boolean;
   explicitClassification?: boolean;
   allowsSelectionApproval: boolean;
+  isMigrationCompanion?: boolean;
 }
 
 async function readProducerCaptureFile(
@@ -149,19 +160,7 @@ async function readProducerCaptureFile(
   }
 
   const directProducer = ProducerR2CaptureSchema.safeParse(parsed);
-  if (
-    directProducer.success ||
-    isPotentialProducerRecord(parsed)
-  ) {
-    if (!directProducer.success) {
-      return [{
-        rawProducer: parsed as Record<string, unknown>,
-        sourceFile,
-        hasExplicitAccount: false,
-        hasExplicitClassification: false,
-        allowsSelectionApproval: true,
-      }];
-    }
+  if (directProducer.success) {
     return [{
       capture: producerRecord(directProducer.data),
       rawProducer: directProducer.data,
@@ -172,6 +171,26 @@ async function readProducerCaptureFile(
         directProducer.data.roster_class !== undefined ||
         directProducer.data.classes !== undefined,
       ...classificationFromProducer(directProducer.data, sourceFile),
+      allowsSelectionApproval: true,
+    }];
+  }
+  const migrationProducer = HistoricalMigrationProducerR2CaptureSchema.safeParse(parsed);
+  if (migrationProducer.success) {
+    const labels = labelsFromMigrationCompanion(migrationProducer.data, sourceFile);
+    return [{
+      rawProducer: migrationProducer.data,
+      sourceFile,
+      ...labels,
+      allowsSelectionApproval: true,
+      isMigrationCompanion: true,
+    }];
+  }
+  if (isPotentialProducerRecord(parsed)) {
+    return [{
+      rawProducer: parsed as Record<string, unknown>,
+      sourceFile,
+      hasExplicitAccount: false,
+      hasExplicitClassification: false,
       allowsSelectionApproval: true,
     }];
   }
@@ -194,10 +213,44 @@ async function readProducerCaptureFile(
       `Capture metadata file '${sourceFile}' has no valid ${entryKind ?? "files/captures"} array.`,
     );
   }
+  const manifestBucket =
+    typeof (parsed as Record<string, unknown>)["bucket"] === "string"
+      ? (parsed as Record<string, string>)["bucket"]
+      : undefined;
+  if (
+    "bucket" in (parsed as Record<string, unknown>) &&
+    manifestBucket === undefined
+  ) {
+    throw new R2CaptureError(
+      `Capture metadata file '${sourceFile}' has an invalid manifest bucket.`,
+    );
+  }
 
   const records: ProducerCaptureRecord[] = [];
+  let firstEntryBucket: string | undefined;
+  let firstEntryLocation: string | undefined;
   for (const [index, entry] of entries.entries()) {
     const location = `${sourceFile} ${entryKind}[${index}]`;
+    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+      const entryRecord = entry as Record<string, unknown>;
+      const entryBucket = entryRecord["r2_bucket"] ?? entryRecord["bucket"];
+      if (typeof entryBucket === "string") {
+        if (manifestBucket && entryBucket !== manifestBucket) {
+          throw new R2CaptureError(
+            `Capture bucket mismatch in '${location}': manifest bucket ` +
+            `'${manifestBucket}' does not match entry bucket '${entryBucket}'.`,
+          );
+        }
+        if (firstEntryBucket && entryBucket !== firstEntryBucket) {
+          throw new R2CaptureError(
+            `Capture bucket mismatch in '${location}': entry bucket '${entryBucket}' ` +
+            `does not match '${firstEntryBucket}' from '${firstEntryLocation}'.`,
+          );
+        }
+        firstEntryBucket ??= entryBucket;
+        firstEntryLocation ??= location;
+      }
+    }
     const capture = R2CaptureMetadataSchema.safeParse(entry);
     if (capture.success) {
       records.push({
@@ -223,33 +276,47 @@ async function readProducerCaptureFile(
       continue;
     }
     const producer = ProducerR2CaptureSchema.safeParse(entry);
-    if (!producer.success) {
-      if (isPotentialProducerRecord(entry)) {
-        records.push({
-          rawProducer: entry as Record<string, unknown>,
-          sourceFile: location,
-          hasExplicitAccount: false,
-          hasExplicitClassification: false,
-          allowsSelectionApproval: true,
-        });
-        continue;
-      }
-      throw new R2CaptureError(
-        `Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`,
-      );
+    if (producer.success) {
+      records.push({
+        capture: producerRecord(producer.data),
+        rawProducer: producer.data,
+        sourceFile: location,
+        hasExplicitAccount: producer.data.account !== undefined,
+        hasExplicitClassification:
+          producer.data.classification !== undefined ||
+          producer.data.roster_class !== undefined ||
+          producer.data.classes !== undefined,
+        ...classificationFromProducer(producer.data, location),
+        allowsSelectionApproval: true,
+      });
+      continue;
     }
-    records.push({
-      capture: producerRecord(producer.data),
-      rawProducer: producer.data,
-      sourceFile: location,
-      hasExplicitAccount: producer.data.account !== undefined,
-      hasExplicitClassification:
-        producer.data.classification !== undefined ||
-        producer.data.roster_class !== undefined ||
-        producer.data.classes !== undefined,
-      ...classificationFromProducer(producer.data, location),
-      allowsSelectionApproval: true,
-    });
+    const migrationProducer =
+      HistoricalMigrationProducerR2CaptureSchema.safeParse(entry);
+    if (migrationProducer.success) {
+      const labels = labelsFromMigrationCompanion(migrationProducer.data, location);
+      records.push({
+        rawProducer: migrationProducer.data,
+        sourceFile: location,
+        ...labels,
+        allowsSelectionApproval: true,
+        isMigrationCompanion: true,
+      });
+      continue;
+    }
+    if (isPotentialProducerRecord(entry)) {
+      records.push({
+        rawProducer: entry as Record<string, unknown>,
+        sourceFile: location,
+        hasExplicitAccount: false,
+        hasExplicitClassification: false,
+        allowsSelectionApproval: true,
+      });
+      continue;
+    }
+    throw new R2CaptureError(
+      `Invalid capture entry ${entryKind}[${index}] in '${sourceFile}'.`,
+    );
   }
   return records;
 }
@@ -269,6 +336,8 @@ function isUnselectedProducerRecord(
   selection: {
     account: string;
     classification: R2CaptureClassification;
+    producerSelectionApproved: boolean;
+    completeSnapshotApproved: boolean;
   },
 ): boolean {
   const record = value;
@@ -316,17 +385,23 @@ function isUnselectedProducerRecord(
   const classificationSelected =
     classificationValues.length > 0 &&
     classificationValues[0] === (selection.classification === "roster");
-  const classificationMismatch =
-    classificationValues.length > 0 && !classificationSelected;
   const hasSelectedLabel =
     classificationSelected ||
     ("account" in record && !accountMismatch);
+  const classificationMismatch =
+    classificationValues.length > 0 && !classificationSelected;
   if (
     typeof record.content_type === "string" &&
     !R2_IMAGE_MIME_TYPES.has(record.content_type)
   ) {
     if (accountMismatch || classificationMismatch) return true;
-    if (!hasSelectedLabel) return true;
+    if (
+      !selection.producerSelectionApproved &&
+      !hasSelectedLabel &&
+      !selection.completeSnapshotApproved
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -373,6 +448,71 @@ function classificationFromMetadata(
   return agreedClassification(sourceFile, values);
 }
 
+function labelsFromMigrationCompanion(
+  record: Record<string, unknown>,
+  sourceFile: string,
+): {
+  hasExplicitAccount: boolean;
+  hasExplicitClassification: boolean;
+  explicitClassification?: boolean;
+} {
+  let hasExplicitAccount = false;
+  if ("account" in record) {
+    if (
+      typeof record["account"] !== "string" ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(record["account"])
+    ) {
+      throw new R2CaptureError(
+        `Invalid migration account label in capture metadata '${sourceFile}'.`,
+      );
+    }
+    hasExplicitAccount = true;
+  }
+
+  const values: boolean[] = [];
+  if ("classification" in record) {
+    if (
+      record["classification"] !== "roster" &&
+      record["classification"] !== "other"
+    ) {
+      throw new R2CaptureError(
+        `Invalid migration classification in capture metadata '${sourceFile}'.`,
+      );
+    }
+    values.push(record["classification"] === "roster");
+  }
+  if ("roster_class" in record) {
+    if (typeof record["roster_class"] !== "boolean") {
+      throw new R2CaptureError(
+        `Invalid migration roster_class in capture metadata '${sourceFile}'.`,
+      );
+    }
+    values.push(record["roster_class"]);
+  }
+  if ("classes" in record) {
+    if (!Array.isArray(record["classes"])) {
+      throw new R2CaptureError(
+        `Invalid migration classes in capture metadata '${sourceFile}'.`,
+      );
+    }
+    for (const classification of record["classes"]) {
+      if (classification !== "roster" && classification !== "other") {
+        throw new R2CaptureError(
+          `Invalid migration classes in capture metadata '${sourceFile}'.`,
+        );
+      }
+      values.push(classification === "roster");
+    }
+  }
+  const classification = agreedClassification(sourceFile, values);
+  return {
+    hasExplicitAccount,
+    hasExplicitClassification:
+      classification.explicitClassification !== undefined,
+    ...classification,
+  };
+}
+
 function producerRecord(
   producer: z.infer<typeof ProducerR2CaptureSchema>,
 ): R2CaptureMetadata {
@@ -404,6 +544,7 @@ export async function loadR2CaptureManifest(args: {
   classification: R2CaptureClassification;
   batch: string;
   producerSelectionApproved?: boolean;
+  completeSnapshotApproved?: boolean;
 }): Promise<R2CaptureMetadata[]> {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(args.account)) {
     throw new R2CaptureError(
@@ -461,17 +602,31 @@ export async function loadR2CaptureManifest(args: {
         isUnselectedProducerRecord(record.rawProducer, {
           account: args.account,
           classification: args.classification,
+          producerSelectionApproved: args.producerSelectionApproved === true,
+          completeSnapshotApproved: args.completeSnapshotApproved === true,
         }) === false
       );
     if (!recordGroupsSelected) continue;
-    const invalidRecords = objectRecords.filter((record) => record.capture === undefined);
+    const invalidRecords = objectRecords.filter(
+      (record) =>
+        record.capture === undefined &&
+        record.isMigrationCompanion !== true,
+    );
     if (invalidRecords.length > 0) {
       throw new R2CaptureError(
         `Invalid capture metadata '${invalidRecords[0]!.sourceFile}' for selected R2 object.`,
       );
     }
-    const selectedRecords =
-      objectRecords as Array<ProducerCaptureRecord & { capture: R2CaptureMetadata }>;
+    const selectedRecords = objectRecords.filter(
+      (record): record is ProducerCaptureRecord & { capture: R2CaptureMetadata } =>
+        record.capture !== undefined,
+    );
+    if (selectedRecords.length === 0) {
+      throw new R2CaptureError(
+        `Migration capture metadata '${objectRecords[0]!.sourceFile}' has no matching ` +
+        "timestamped manifest entry.",
+      );
+    }
     const newest = selectedRecords.reduce((selected, record) =>
       Date.parse(record.capture.created_at) > Date.parse(selected.capture.created_at)
         ? record
@@ -479,14 +634,15 @@ export async function loadR2CaptureManifest(args: {
     );
     const explicitAccounts = [
       ...new Set(
-        selectedRecords
+        objectRecords
           .filter((record) => record.hasExplicitAccount)
-          .map((record) => record.capture.account!),
+          .map((record) => record.rawProducer["account"])
+          .filter((account): account is string => typeof account === "string"),
       ),
     ];
     const explicitClassifications = [
       ...new Set(
-        selectedRecords
+        objectRecords
           .filter((record) => record.hasExplicitClassification)
           .map((record) => record.explicitClassification!),
       ),
@@ -508,14 +664,27 @@ export async function loadR2CaptureManifest(args: {
     ) {
       continue;
     }
-    const mimeTypes = [
+    const selectedMimeTypes = [
       ...new Set(selectedRecords.map((record) => record.capture.mime_type)),
+    ];
+    const mimeTypes = [
+      ...new Set([
+        ...selectedMimeTypes,
+        ...objectRecords
+          .filter((record) => record.isMigrationCompanion)
+          .map((record) => record.rawProducer["content_type"])
+          .filter((value): value is string => typeof value === "string"),
+      ]),
     ];
     const checksums = [
       ...new Set(
-        selectedRecords
-          .map((record) => record.capture.checksum_sha256)
-          .filter((checksum): checksum is string => checksum !== undefined),
+        [
+          ...selectedRecords.map((record) => record.capture.checksum_sha256),
+          ...objectRecords
+            .filter((record) => record.isMigrationCompanion)
+            .map((record) => record.rawProducer["sha256"]),
+        ]
+          .filter((checksum): checksum is string => typeof checksum === "string"),
       ),
     ];
     if (mimeTypes.length > 1 || checksums.length > 1) {
@@ -526,7 +695,7 @@ export async function loadR2CaptureManifest(args: {
     }
     const capture: R2CaptureMetadata = {
       ...newest.capture,
-      mime_type: mimeTypes[0]!,
+      mime_type: selectedMimeTypes[0]!,
       ...(checksums.length === 1 ? { checksum_sha256: checksums[0] } : {}),
       ...(hasExplicitAccount ? { account: explicitAccounts[0] } : {}),
       ...(hasExplicitClassification

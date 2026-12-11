@@ -295,6 +295,16 @@ upload only the next valid capture; do not resubmit the same oversized object.
 If the daily 20-file or 100 MiB cap is exhausted, wait until the next UTC day
 or obtain an approved cap change before trying again.
 
+Capture approval is intentionally day- and selection-bounded. If an approved
+UTC-day manifest contains an unlabeled video, HEIC, or other unsupported
+object, that object is treated as part of the reviewed input and blocks the
+entire roster-sync batch rather than being silently omitted. The supported
+recovery path is to publish a new `automation-state` revision that explicitly
+marks non-roster objects as `classification: other`, retains only the intended
+PNG/JPEG/WebP objects as roster captures, and then re-review and dispatch the
+new metadata revision. Do not delete, relabel, or bypass metadata ad hoc during
+a roster run.
+
 Do not rename or move a published capture outside the handler unless an
 operator has reconciled the R2 object and automation-state metadata explicitly.
 Raw screenshots must remain outside Git: `.gitignore` excludes
@@ -320,12 +330,14 @@ When the roster-sync implementation is verified, the intended human loop is:
      -f metadata_revision=<40-character-automation-state-commit-SHA> \
      -f capture_selection_approved=true \
      -f restore_history=false \
+     -f complete_snapshot_approved=false \
      -f mode=diff \
      -f open_pr=true
    ```
 
    The workflow fails closed unless POC, R2 authorization, capture-contract,
-   and capture-selection approval variables/inputs are set, and unless the
+   and capture-selection approval variables/inputs are set; overwrite mode
+   additionally requires complete-snapshot approval. It also fails unless the
    `STFC_R2_ENDPOINT`, `STFC_R2_ACCESS_KEY_ID`,
    and `STFC_R2_SECRET_ACCESS_KEY` credentials are available. The bucket
    variable is optional: it defaults to `stfc-game-state` unless

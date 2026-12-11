@@ -94,6 +94,14 @@ export const OcrBenchmarkSampleSchema = z
         message: `unsafe screenshotFile '${sample.screenshotFile}': must be a relative path without '..' or Windows-illegal characters`,
       });
     }
+    if (sample.humanReviewSeconds !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["humanReviewSeconds"],
+        message:
+          "humanReviewSeconds is no longer valid manifest data; move the measurement to the adapter's prediction reviewSeconds or batchReviewSeconds",
+      });
+    }
     for (let i = 0; i < sample.groundTruth.length; i++) {
       const record = sample.groundTruth[i]!;
       if (record.owned === undefined) {
@@ -550,6 +558,26 @@ async function canonicalizePath(targetPath: string): Promise<string> {
   }
 }
 
+async function findContainingGitRoot(targetPath: string): Promise<string | undefined> {
+  let cursor = path.resolve(targetPath);
+  while (true) {
+    try {
+      await fs.stat(path.join(cursor, ".git"));
+      return cursor;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new ScreenshotGuardrailError(
+          `Unable to locate the Git repository containing '${targetPath}': ${(err as Error).message}`,
+        );
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return undefined;
+    cursor = parent;
+  }
+}
+
 async function fingerprintFile(filePath: string): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const digest = createHash("sha256");
@@ -664,8 +692,16 @@ export async function assertScreenshotDirectorySafe(
     samplePaths.push({ file, canonicalPath: canonicalSamplePath });
   }
 
-  const canonicalRepo = opts.repoRoot ? await canonicalizePath(opts.repoRoot) : undefined;
-  if (canonicalRepo) {
+  const canonicalRepos = new Set<string>();
+  if (opts.repoRoot) {
+    canonicalRepos.add(await canonicalizePath(opts.repoRoot));
+  }
+  const containingRepo = await findContainingGitRoot(canonicalDir);
+  if (containingRepo) {
+    canonicalRepos.add(await canonicalizePath(containingRepo));
+  }
+
+  for (const canonicalRepo of canonicalRepos) {
     if (isPathInside(canonicalRepo, canonicalDir)) {
       const relDir = toPosixRelative(canonicalRepo, canonicalDir);
       if (
@@ -1098,7 +1134,7 @@ export function scoreScreenshotSample(args: {
     lowConfidenceCount,
     rosterDiff: diffRosters(expectedRoster, predictedRoster),
     elapsedMs: args.output.elapsedMs,
-    reviewSeconds: args.output.reviewSeconds ?? args.sample.humanReviewSeconds,
+    reviewSeconds: args.output.reviewSeconds,
     warnings: args.output.warnings ?? [],
   };
 }
@@ -1489,6 +1525,7 @@ export interface CommandExtractorConfig {
   coldStartSeconds?: number;
   timeoutMs?: number;
   batchReviewSeconds?: number;
+  env?: NodeJS.ProcessEnv;
   now?: () => number;
   signalSource?: {
     on: (signal: "SIGINT" | "SIGTERM", listener: () => void) => unknown;
@@ -1505,8 +1542,8 @@ function terminateExtractorProcess(
   if (pid === undefined) return;
 
   if (process.platform === "win32") {
-    const args = ["/PID", String(pid), "/T"];
-    if (signal === "SIGKILL") args.push("/F");
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const args = ["/PID", String(pid), "/T", "/F"];
     const result = spawnSync("taskkill", args, {
       encoding: "utf8",
       stdio: "ignore",
@@ -1522,6 +1559,193 @@ function terminateExtractorProcess(
     process.kill(-pid, signal);
   } catch {
     child.kill(signal);
+  }
+}
+
+interface PosixProcessGroupMember {
+  pid: number;
+  parentPid: number;
+  state: string;
+}
+
+async function readPosixProcessGroup(
+  groupId: number,
+): Promise<PosixProcessGroupMember[] | undefined> {
+  if (process.platform === "win32") return undefined;
+  let entries;
+  try {
+    entries = await fs.readdir("/proc", { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+
+  const members: PosixProcessGroupMember[] = [];
+  await Promise.all(entries
+    .filter((entry) => entry.isDirectory() && /^\d+$/u.test(entry.name))
+    .map(async (entry) => {
+      try {
+        const stat = await fs.readFile(path.posix.join("/proc", entry.name, "stat"), "utf8");
+        const closeParenthesis = stat.lastIndexOf(")");
+        if (closeParenthesis < 0) return;
+        const fields = stat.slice(closeParenthesis + 1).trim().split(/\s+/u);
+        const state = fields[0];
+        const parentPid = Number(fields[1]);
+        const processGroupId = Number(fields[2]);
+        if (
+          state &&
+          Number.isSafeInteger(parentPid) &&
+          processGroupId === groupId
+        ) {
+          members.push({
+            pid: Number(entry.name),
+            parentPid,
+            state,
+          });
+        }
+      } catch {
+        // The process exited between listing /proc and reading its stat file.
+      }
+    }));
+  return members;
+}
+
+function sortPosixDescendantsLeavesFirst(
+  members: PosixProcessGroupMember[],
+  rootPid: number,
+): PosixProcessGroupMember[] {
+  const byPid = new Map(members.map((member) => [member.pid, member]));
+  const depth = (member: PosixProcessGroupMember): number => {
+    let current = member;
+    let result = 0;
+    const seen = new Set<number>();
+    while (current.parentPid !== rootPid && byPid.has(current.parentPid)) {
+      if (seen.has(current.pid)) break;
+      seen.add(current.pid);
+      current = byPid.get(current.parentPid)!;
+      result++;
+    }
+    return result;
+  };
+  return members
+    .filter((member) => member.pid !== rootPid)
+    .sort((left, right) =>
+      depth(right) - depth(left) ||
+      right.pid - left.pid
+    );
+}
+
+async function waitForPosixPidsToExit(
+  processIds: readonly number[],
+  timeoutMs: number,
+): Promise<boolean> {
+  if (processIds.length === 0) return true;
+  const deadline = Date.now() + timeoutMs;
+  do {
+    let anyPresent = false;
+    for (const processId of processIds) {
+      try {
+        const stat = await fs.readFile(
+          path.posix.join("/proc", String(processId), "stat"),
+          "utf8",
+        );
+        const closeParenthesis = stat.lastIndexOf(")");
+        const state = closeParenthesis < 0
+          ? undefined
+          : stat.slice(closeParenthesis + 1).trim().split(/\s+/u)[0];
+        if (state === "Z") continue;
+        anyPresent = true;
+        break;
+      } catch {
+        try {
+          process.kill(processId, 0);
+          anyPresent = true;
+          break;
+        } catch {
+          // Reaped or exited, or its process ID is no longer in use.
+        }
+      }
+    }
+    if (!anyPresent) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } while (Date.now() < deadline);
+  return false;
+}
+
+async function signalExtractorProcessTree(
+  child: ChildProcess,
+  signal: "SIGINT" | "SIGTERM",
+): Promise<void> {
+  const rootPid = child.pid;
+  if (rootPid === undefined) return;
+  const members = await readPosixProcessGroup(rootPid);
+  if (members === undefined) {
+    terminateExtractorProcess(child, signal);
+    return;
+  }
+
+  const descendants = sortPosixDescendantsLeavesFirst(members, rootPid);
+  for (const member of descendants) {
+    try {
+      process.kill(member.pid, signal);
+    } catch {
+      // The descendant exited before the signal was delivered.
+    }
+  }
+  if (descendants.length > 0) {
+    await waitForPosixPidsToExit(
+      descendants.map((member) => member.pid),
+      100,
+    );
+  }
+  terminateExtractorProcess(child, signal);
+}
+
+async function forceTerminateExtractorProcessTree(
+  child: ChildProcess,
+): Promise<void> {
+  const rootPid = child.pid;
+  if (rootPid === undefined) return;
+  if (process.platform === "win32") {
+    terminateExtractorProcess(child, "SIGKILL");
+    return;
+  }
+
+  const members = await readPosixProcessGroup(rootPid);
+  if (members === undefined) {
+    terminateExtractorProcess(child, "SIGKILL");
+    await waitForPosixPidsToExit([rootPid], 500);
+    return;
+  }
+
+  const descendants = sortPosixDescendantsLeavesFirst(members, rootPid);
+  const deadline = Date.now() + 2_000;
+  for (const member of descendants) {
+    try {
+      process.kill(member.pid, "SIGKILL");
+    } catch {
+      // The descendant exited before the kill was delivered.
+    }
+    const remaining = Math.max(0, Math.min(250, deadline - Date.now()));
+    await waitForPosixPidsToExit([member.pid], remaining);
+  }
+
+  terminateExtractorProcess(child, "SIGKILL");
+  const remaining = Math.max(0, deadline - Date.now());
+  await waitForPosixPidsToExit(
+    [rootPid, ...descendants.map((member) => member.pid)],
+    remaining,
+  );
+  const survivingGroup = await readPosixProcessGroup(rootPid);
+  if (survivingGroup && survivingGroup.some((member) => member.pid === rootPid)) {
+    terminateExtractorProcess(child, "SIGKILL");
+  } else if (survivingGroup && survivingGroup.length > 0) {
+    for (const member of survivingGroup) {
+      try {
+        process.kill(member.pid, "SIGKILL");
+      } catch {
+        // The process exited before the final group cleanup signal.
+      }
+    }
   }
 }
 
@@ -1565,6 +1789,7 @@ export function createCommandExtractorAdapter(
           detached: process.platform !== "win32",
           env: {
             ...process.env,
+            ...config.env,
             STFC_OCR_SCREENSHOT_PATH: screenshotPath,
             STFC_OCR_SAMPLE_ID: sample.id,
             STFC_OCR_STRATEGY: config.strategy,
@@ -1577,17 +1802,37 @@ export function createCommandExtractorAdapter(
         let settled = false;
         let forceTimer: NodeJS.Timeout | undefined;
         let cancelledSignal: "SIGINT" | "SIGTERM" | undefined;
+        let forceTermination: Promise<void> | undefined;
         const signalSource = config.signalSource ?? process;
+        const ensureForceTermination = (): Promise<void> => {
+          forceTermination ??= forceTerminateExtractorProcessTree(child);
+          return forceTermination;
+        };
+        const scheduleCancellation = (signal: "SIGINT" | "SIGTERM"): void => {
+          cancelledSignal ??= signal;
+          void signalExtractorProcessTree(child, signal);
+          if (forceTimer) return;
+          forceTimer = setTimeout(() => {
+            void ensureForceTermination().then(() => {
+              child.stdout.destroy();
+              child.stderr.destroy();
+              settle({
+                stdout: out,
+                stderr: err,
+                exitCode: null,
+                timedOut: false,
+                cancelledSignal,
+              });
+            });
+          }, 500);
+        };
         const onSigint = (): void => {
-          cancelledSignal ??= "SIGINT";
-          terminateExtractorProcess(child, "SIGINT");
+          scheduleCancellation("SIGINT");
         };
         const onSigterm = (): void => {
-          cancelledSignal ??= "SIGTERM";
-          terminateExtractorProcess(child, "SIGTERM");
+          scheduleCancellation("SIGTERM");
         };
         const removeSignalHandlers = (): void => {
-          if (process.platform === "win32") return;
           signalSource.off("SIGINT", onSigint);
           signalSource.off("SIGTERM", onSigterm);
         };
@@ -1618,8 +1863,7 @@ export function createCommandExtractorAdapter(
         const scheduleTimeout = config.timeoutScheduler ?? setTimeout;
         const timer = scheduleTimeout(() => {
           didTimeout = true;
-          terminateExtractorProcess(child, "SIGKILL");
-          forceTimer = setTimeout(() => {
+          void ensureForceTermination().then(() => {
             child.stdout.destroy();
             child.stderr.destroy();
             settle({
@@ -1629,13 +1873,11 @@ export function createCommandExtractorAdapter(
               timedOut: true,
               cancelledSignal,
             });
-          }, 500);
+          });
         }, timeoutMs);
 
-        if (process.platform !== "win32") {
-          signalSource.on("SIGINT", onSigint);
-          signalSource.on("SIGTERM", onSigterm);
-        }
+        signalSource.on("SIGINT", onSigint);
+        signalSource.on("SIGTERM", onSigterm);
         child.stdout.setEncoding("utf8");
         child.stderr.setEncoding("utf8");
         child.stdout.on("data", (chunk: string) => {
@@ -1652,6 +1894,18 @@ export function createCommandExtractorAdapter(
           );
         });
         child.on("close", (code) => {
+          if (cancelledSignal || didTimeout) {
+            void ensureForceTermination().then(() => {
+              settle({
+                stdout: out,
+                stderr: err,
+                exitCode: code,
+                timedOut: didTimeout,
+                cancelledSignal,
+              });
+            });
+            return;
+          }
           settle({
             stdout: out,
             stderr: err,
@@ -1727,7 +1981,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-01",
         screenshotFile: "dry-run-01.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 18,
         groundTruth: [
           { id: "kirk", owned: true, level: 45, rank: 4, promotions: 3 },
           { id: "spock", owned: true, level: 40, rank: 4, promotions: 3 },
@@ -1738,7 +1991,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-02",
         screenshotFile: "dry-run-02.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 15,
         groundTruth: [
           { id: "pike", owned: true, level: 35, rank: 3, promotions: 2 },
           { id: "moreau", owned: true, level: 30, rank: 3, promotions: 2 },
@@ -1749,7 +2001,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-03",
         screenshotFile: "dry-run-03.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 12,
         groundTruth: [
           { id: "khan", owned: true, level: 20, rank: 4, promotions: 3 },
           { id: "stonn", owned: true, level: 30, rank: 5, promotions: 4 },

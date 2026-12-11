@@ -74,6 +74,18 @@ describe("roster-sync workflow guardrails", () => {
       source,
       /--restore-history "\$\{\{ inputs\.restore_history \}\}"/,
     );
+    assert.match(
+      source,
+      /ROSTER_SYNC_COMPLETE_SNAPSHOT_APPROVED: \$\{\{ inputs\.complete_snapshot_approved \}\}/,
+    );
+    assert.match(
+      source,
+      /--complete-snapshot-approved "\$\{\{ inputs\.complete_snapshot_approved \}\}"/,
+    );
+    assert.match(
+      source,
+      /if \[\[ "\$ROSTER_SYNC_MODE" == "overwrite" &&\s+"\$ROSTER_SYNC_COMPLETE_SNAPSHOT_APPROVED" != "true" \]\]/,
+    );
     assert.match(source, /apt-get install .*tesseract-ocr tesseract-ocr-eng/);
     assert.match(source, /tesseract --list-langs \| grep -Fx eng/);
     const syncStep = workflow.jobs.sync?.steps.find((step) =>
