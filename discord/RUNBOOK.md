@@ -585,8 +585,11 @@ blob removal.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
 - If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
-  Verify each key by an owner-authorized R2 reconciliation and remove or retain
-  it deliberately; do not edit that state solely to make apply eligible.
+  Independently inspect each R2 key and compare its bytes, SHA-256, and size to
+  the planned values with an owner-authorized R2 read. `--reconcile` does not
+  contact R2 or verify content; it only records the independently established
+  `created` or `absent` outcome. Do not edit that state solely to make apply
+  eligible.
 - Apply, upload, reconcile, restore, and rollback use both
   `<execution-file>.lock` and the OS temporary
   `stfc-migration-lifecycle-<identity>.lock` shared lifecycle lock. Remove stale
@@ -601,10 +604,11 @@ blob removal.
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
 - A DELETE failure or crash leaves the key unresolved and journaled before the
-  request. Do not blindly retry it: verify the remote key's exact planned bytes
-  with `--reconcile`; `created` retains it for another DELETE and `absent`
-  removes it from the rollback set. Lifecycle state rejects stale execution
-  files once repository application has completed.
+  request. Do not blindly retry it: independently verify the remote key's exact
+  planned bytes with an authorized R2 read, then record that result with
+  `--reconcile`; `created` retains it for another DELETE and `absent` removes it
+  from the rollback set. Lifecycle state rejects stale execution files once
+  repository application has completed.
 - R2 rollback is rejected after repository application. Restore the repository
   migration and published manifests before retrying R2 rollback. Repository
   rollback is forward-only: inspect and `git revert` the migration commit.
@@ -614,8 +618,10 @@ blob removal.
   Restore preflights the complete retained backup and validates every metadata
   snapshot and blob against the backup manifest's SHA-256 values before making
   any repository write.
-- For a timed-out PUT, reconcile the key with `--reconcile --reconcile-key`
-  and `--reconcile-outcome created|absent` before rollback or apply.
+- For a timed-out PUT, independently inspect the remote key and compare its
+  bytes, SHA-256, and size to the planned values first. Then record the verified
+  outcome with `--reconcile --reconcile-key` and
+  `--reconcile-outcome created|absent` before rollback or apply.
 
 Do not run upload or apply mode for an owner decision that has not been
 explicitly authorized. There is no workflow trigger and no automatic migration
