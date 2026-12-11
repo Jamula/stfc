@@ -58,6 +58,7 @@ interface DiscordInteraction {
 }
 
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
+const DISCORD_API_BASE = "https://discord.com/api/v10";
 let checkedPublicKey: string | undefined;
 let checkedPublicKeyValid = false;
 
@@ -114,7 +115,8 @@ export default {
 
     // APPLICATION_COMMAND (type 2) → defer + dispatch.
     // ctx.waitUntil keeps the Worker alive after we return the Response, so the
-    // GitHub dispatch fetch completes even though Discord got its answer in <3s.
+    // GitHub dispatch fetch completes and dispatch failures can update the
+    // original interaction even though Discord got its answer in <3s.
     if (interaction.type === 2) {
       const commandName = interaction.data?.name;
 
@@ -161,11 +163,9 @@ export default {
         const sanitizedNote = sanitizeNote(rawNote);
 
         ctx.waitUntil(
-          dispatchGameStateToGitHub(env, interaction, attachmentData, sanitizedNote).catch(
-            (error: unknown) => {
-              const errorName = error instanceof Error ? error.name : "UnknownError";
-              console.warn(`gh dispatch threw: ${errorName}`);
-            },
+          dispatchAndReportFailure(
+            dispatchGameStateToGitHub(env, interaction, attachmentData, sanitizedNote),
+            interaction,
           ),
         );
         return Response.json({ type: 5 });
@@ -173,10 +173,7 @@ export default {
 
       // Generic command dispatch (redeem-status, trigger-redeem, etc.)
       ctx.waitUntil(
-        dispatchToGitHub(env, interaction).catch((error: unknown) => {
-          const errorName = error instanceof Error ? error.name : "UnknownError";
-          console.warn(`gh dispatch threw: ${errorName}`);
-        }),
+        dispatchAndReportFailure(dispatchToGitHub(env, interaction), interaction),
       );
       // type 5 = DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE — Discord shows "Bot is thinking..."
       return Response.json({ type: 5 });
@@ -253,7 +250,7 @@ async function dispatchGameStateToGitHub(
     }),
   });
   if (!response.ok) {
-    console.warn(`gh dispatch failed: ${response.status}`);
+    throw new Error(`HTTP ${response.status}`);
   }
 }
 
@@ -280,7 +277,58 @@ async function dispatchToGitHub(env: Env, interaction: DiscordInteraction): Prom
     }),
   });
   if (!response.ok) {
-    console.warn(`gh dispatch failed: ${response.status}`);
+    throw new Error(`HTTP ${response.status}`);
+  }
+}
+
+async function dispatchAndReportFailure(
+  dispatch: Promise<void>,
+  interaction: DiscordInteraction,
+): Promise<void> {
+  try {
+    await dispatch;
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : String(error);
+    const status = message.match(/^HTTP (\d+)$/)?.[1];
+    console.warn(
+      status
+        ? `gh dispatch failed: ${status}`
+        : `gh dispatch threw: ${error instanceof Error ? error.name : "UnknownError"}`,
+    );
+    await patchOriginalInteraction(
+      interaction,
+      "❌ GitHub dispatch could not be confirmed. The handler may not have started; check Actions before retrying.",
+    );
+  }
+}
+
+async function patchOriginalInteraction(
+  interaction: DiscordInteraction,
+  content: string,
+): Promise<void> {
+  const applicationId = encodeURIComponent(interaction.application_id);
+  const interactionToken = encodeURIComponent(interaction.token);
+  try {
+    const response = await fetch(
+      `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}/messages/@original`,
+      {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          content,
+          allowed_mentions: { parse: [] },
+        }),
+      },
+    );
+    if (!response.ok) {
+      console.warn(`discord dispatch-failure follow-up failed: ${response.status}`);
+    }
+  } catch (error: unknown) {
+    console.warn(
+      `discord dispatch-failure follow-up threw: ${error instanceof Error ? error.name : "UnknownError"}`,
+    );
   }
 }
 

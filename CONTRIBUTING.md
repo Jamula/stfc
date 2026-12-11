@@ -14,13 +14,14 @@ wins.
 Product release publication requires a separate, explicit owner approval.
 The release workflow is manually dispatched on `main` with the exact approved
 version and checks the package, lockfile, and dated changelog entry before
-publishing. The release job is actor-gated to `cyrusjamula`, so only the
-repository owner can execute tag and GitHub Release publication steps.
-Prereleases are marked as such and are not promoted to latest.
-It does **not** verify separate owner approval: anyone with dispatch permission
-can provide the version, but only the owner-actor gate permits publication.
-Dispatch only with the owner's authorization; an additional protected-environment
-approval mechanism remains an open decision in [#471](https://github.com/Jamula/stfc/issues/471).
+publishing. The normal `main` workflow rejects non-owner dispatches and
+non-owner re-runs. Owner re-runs reconcile tag and GitHub Release state
+independently, and prereleases are not promoted to latest. These
+repository-local checks do **not** authorize a release and are
+not a complete security boundary: a collaborator with write access can dispatch
+a modified workflow from a branch. Dispatch only after separate owner approval,
+and require the owner to configure repository-level Actions/token protection
+outside this checkout before any release.
 
 ---
 

@@ -16,12 +16,26 @@
 
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
 
-const TITLE = "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
+const TITLE =
+  "STFC token rejected — redemption is stopped until the selected account-token source is refreshed";
+const LEGACY_TITLE =
+  "STFC token rejected — redemption is stopped until STFC_ACCOUNTS is refreshed";
 const REQUIRED = ["bug", "priority:p1"];
 
 const mod = await import("../../scripts/dead-token-alert.ts");
-const { parseIssues, selectAlertIssues, findAlertIssue, resolveDeadTokenAlert } = mod;
+const {
+  describeAccountTokenSource,
+  parseIssues,
+  selectAlertIssues,
+  findAlertIssue,
+  resolveDeadTokenAlert,
+} = mod;
 
 /** Shape returned by `gh issue list --json number,title,labels`. */
 function issue(
@@ -60,6 +74,121 @@ function closeRecorder(): {
   const calls: Array<{ number: number; comment: string }> = [];
   return { calls, closeIssue: (number, comment) => calls.push({ number, comment }) };
 }
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+const ALERT_SCRIPT = path.join(REPO_ROOT, "scripts", "dead-token-alert.ts");
+const GH_STUB_MODULE = `import childProcess from "node:child_process";
+import { appendFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+
+const realExecFileSync = childProcess.execFileSync;
+childProcess.execFileSync = (command, args, options) => {
+  if (command !== "gh") return realExecFileSync(command, args, options);
+
+  const values = Array.from(args ?? [], (value) => String(value));
+  appendFileSync(process.env["GH_STUB_LOG"], JSON.stringify(values) + "\\n");
+  if (values[0] === "issue" && values[1] === "list") {
+    const search = values[values.indexOf("--search") + 1];
+    if (search === process.env["TITLE"] + " in:title") {
+      return process.env["GH_STUB_PRIMARY"] ?? "[]";
+    }
+    if (search === process.env["LEGACY_TITLE"] + " in:title") {
+      return process.env["GH_STUB_LEGACY"] ?? "[]";
+    }
+    throw new Error("unexpected gh issue search: " + search);
+  }
+  if (values[0] === "issue" && values[1] === "close") return "";
+  throw new Error("unexpected gh invocation: " + values.join(" "));
+};
+syncBuiltinESMExports();
+`;
+
+function runAlertCli(
+  command: "find" | "resolve",
+  primaryIssues: unknown[],
+  legacyIssues: unknown[],
+): {
+  status: number | null;
+  stdout: string;
+  stderr: string;
+  calls: string[][];
+} {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-dead-token-alert-"));
+  const stubPath = path.join(tempRoot, "stub-gh.mjs");
+  const logPath = path.join(tempRoot, "gh-calls.jsonl");
+  writeFileSync(stubPath, GH_STUB_MODULE);
+
+  try {
+    const result = spawnSync(
+      process.execPath,
+      ["--import", pathToFileURL(stubPath).href, ALERT_SCRIPT, command],
+      {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        timeout: 10_000,
+        env: {
+          ...process.env,
+          TITLE,
+          LEGACY_TITLE,
+          REQUIRED_LABELS: REQUIRED.join(","),
+          RUN_URL: "https://github.com/Jamula/stfc/actions/runs/test",
+          TOKEN_SOURCE: "azure",
+          GH_STUB_LOG: logPath,
+          GH_STUB_PRIMARY: JSON.stringify(primaryIssues),
+          GH_STUB_LEGACY: JSON.stringify(legacyIssues),
+        },
+      },
+    );
+    const calls = existsSync(logPath)
+      ? readFileSync(logPath, "utf8")
+          .trim()
+          .split("\n")
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as string[])
+      : [];
+
+    return {
+      status: result.status,
+      stdout: result.stdout ?? "",
+      stderr: result.stderr ?? "",
+      calls,
+    };
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+function listSearches(result: ReturnType<typeof runAlertCli>): string[] {
+  return result.calls
+    .filter((call) => call[0] === "issue" && call[1] === "list")
+    .map((call) => call[call.indexOf("--search") + 1]!);
+}
+
+function closedIssueNumbers(result: ReturnType<typeof runAlertCli>): string[] {
+  return result.calls
+    .filter((call) => call[0] === "issue" && call[1] === "close")
+    .map((call) => call[2]!);
+}
+
+describe("dead-token-alert — token-source evidence", () => {
+  it("distinguishes canonical Azure Blob access from legacy secret recovery", () => {
+    assert.match(
+      describeAccountTokenSource("azure"),
+      /canonical private Azure Blob.*GitHub OIDC/i,
+    );
+    assert.match(
+      describeAccountTokenSource("secret"),
+      /legacy `STFC_ACCOUNTS` recovery fallback.*did not verify Azure Blob/i,
+    );
+  });
+
+  it("rejects an unknown token source instead of fabricating evidence", () => {
+    assert.throws(
+      () => describeAccountTokenSource("configured-somehow"),
+      /unknown account-token source/i,
+    );
+  });
+});
 
 describe("dead-token-alert — selection", () => {
   it("returns nothing when no issue matches", () => {
@@ -103,6 +232,17 @@ describe("dead-token-alert — selection", () => {
     const legacy = issue(101, TITLE, ["help wanted", ...REQUIRED]);
     const matches = selectAlertIssues([legacy], { title: TITLE, requiredLabels: REQUIRED });
     assert.deepEqual(matches.map((match) => match.number), [101]);
+  });
+
+  it("matches the legacy title during migration without accepting unrelated issues", () => {
+    const legacy = issue(451, LEGACY_TITLE, ["bug", "priority:p1"]);
+    const unrelated = issue(452, "Redeem tokens need an owner decision", ["bug", "priority:p1"]);
+    const matches = selectAlertIssues([legacy, unrelated], {
+      title: TITLE,
+      legacyTitles: [LEGACY_TITLE],
+      requiredLabels: REQUIRED,
+    });
+    assert.deepEqual(matches.map((match) => match.number), [451]);
   });
 
   it("matches an alert whose priority was escalated from priority:p1 to priority:p0 (#451)", () => {
@@ -217,6 +357,43 @@ describe("dead-token-alert — lookup-shape failures propagate on find, are swal
       assert.match(lines.join("\n"), /::warning::Dead-token alert lookup failed/);
     });
   }
+});
+
+describe("dead-token-alert — CLI legacy-title migration", () => {
+  it("finds and resolves an alert returned only by the legacy search", () => {
+    const legacyOnly = issue(451, LEGACY_TITLE, REQUIRED);
+    const found = runAlertCli("find", [], [legacyOnly]);
+    const resolved = runAlertCli("resolve", [], [legacyOnly]);
+
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(resolved.status, 0, resolved.stderr);
+    assert.equal(found.stdout.trim(), "451");
+    assert.deepEqual(listSearches(found), [
+      `${TITLE} in:title`,
+      `${LEGACY_TITLE} in:title`,
+    ]);
+    assert.deepEqual(listSearches(resolved), [
+      `${TITLE} in:title`,
+      `${LEGACY_TITLE} in:title`,
+    ]);
+    assert.deepEqual(closedIssueNumbers(resolved), ["451"]);
+  });
+
+  it("deduplicates overlapping searches before find and resolve select the oldest alert", () => {
+    const oldest = issue(101, LEGACY_TITLE, REQUIRED);
+    const repeated = issue(140, LEGACY_TITLE, REQUIRED);
+    const found = runAlertCli("find", [repeated], [repeated, oldest]);
+    const resolved = runAlertCli("resolve", [repeated], [repeated, oldest]);
+
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(resolved.status, 0, resolved.stderr);
+    assert.equal(found.stdout.trim(), "101");
+    assert.deepEqual(closedIssueNumbers(resolved), ["101"]);
+    assert.match(found.stderr, /Found 2 matching dead-token alerts; using oldest #101\./);
+    assert.match(resolved.stderr, /Found 2 matching dead-token alerts; using oldest #101\./);
+    assert.doesNotMatch(found.stderr, /Found 3 matching/);
+    assert.doesNotMatch(resolved.stderr, /Found 3 matching/);
+  });
 });
 
 describe("dead-token-alert — find", () => {
@@ -357,6 +534,42 @@ describe("dead-token-alert — find", () => {
 });
 
 describe("dead-token-alert — resolve", () => {
+  for (const {
+    source,
+    expected,
+    hasLegacyCaveat,
+  } of [
+    {
+      source: "azure",
+      expected: /canonical private Azure Blob account-token store through GitHub OIDC/,
+      hasLegacyCaveat: false,
+    },
+    {
+      source: "secret",
+      expected: /legacy `STFC_ACCOUNTS` recovery fallback/,
+      hasLegacyCaveat: true,
+    },
+  ] as const) {
+    it(`records ${source} evidence in the close comment`, () => {
+      const { calls, closeIssue } = closeRecorder();
+      resolveDeadTokenAlert({
+        title: TITLE,
+        requiredLabels: REQUIRED,
+        runUrl: "https://github.com/Jamula/stfc/actions/runs/source",
+        tokenSource: source,
+        listIssues: () => FIXTURE,
+        closeIssue,
+        log: () => {},
+      });
+      assert.equal(calls.length, 1);
+      assert.match(calls[0]!.comment, expected);
+      assert.equal(
+        /does not verify Azure Blob\/OIDC/.test(calls[0]!.comment),
+        hasLegacyCaveat,
+      );
+    });
+  }
+
   it("closes exactly one issue — the oldest exact match — and never a decoy", () => {
     const { calls, closeIssue } = closeRecorder();
     const { log } = recorder();
@@ -365,6 +578,7 @@ describe("dead-token-alert — resolve", () => {
       title: TITLE,
       requiredLabels: REQUIRED,
       runUrl: "https://github.com/Jamula/stfc/actions/runs/1",
+      tokenSource: "secret",
       listIssues: () => FIXTURE,
       closeIssue,
       log,
@@ -376,8 +590,9 @@ describe("dead-token-alert — resolve", () => {
     assert.equal(calls[0]!.number, 101);
     assert.match(
       calls[0]!.comment,
-      /Token accepted again as of https:\/\/github\.com\/Jamula\/stfc\/actions\/runs\/1 — closing automatically\./,
+      /Token accepted again from the legacy `STFC_ACCOUNTS` recovery fallback as of https:\/\/github\.com\/Jamula\/stfc\/actions\/runs\/1 — closing automatically\./,
     );
+    assert.match(calls[0]!.comment, /does not verify Azure Blob\/OIDC production access/);
     // The decoys and the duplicate are all still open.
     assert.deepEqual(
       calls.map((c) => c.number).filter((n) => n !== 101),

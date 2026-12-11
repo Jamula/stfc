@@ -61,6 +61,7 @@ export interface ItemResult {
   outcome: Outcome;
   detail?: string;
   deferred?: true;
+  retainedFailure?: true;
   transientAt?: string;
 }
 
@@ -81,7 +82,15 @@ export interface AccountReport {
   tokenStatus: Outcome;
   items: ItemResult[];
   promoCodes: PromoResult[];
+  retainedFailures?: RetainedGiftFailure[];
   ok: boolean;
+}
+
+export interface RetainedGiftFailure {
+  gift: string;
+  stateKey: string;
+  streak: number;
+  nextAttemptAt?: string;
 }
 
 export interface RunAllReport {
@@ -208,6 +217,7 @@ async function processAccount(
   const expiryHuman = describeAccountExpiry(account.token);
   const items: ItemResult[] = [];
   const codes: PromoResult[] = [];
+  let retainedFailures: RetainedGiftFailure[] = [];
   const client = factory(account);
 
   log.info(`account "${account.name}" — ${expiryHuman}`);
@@ -227,6 +237,7 @@ async function processAccount(
       clock,
     );
     items.push(...giftsResult.items);
+    retainedFailures = giftsResult.retainedFailures;
     // /auth/me can answer 200 with a JWT the store itself rejects. Trust the
     // endpoint that does the real work, so the run reports "rotate the
     // secret" instead of a healthy token that silently claims nothing.
@@ -240,7 +251,8 @@ async function processAccount(
 
   const ok =
     effectiveTokenStatus === Outcomes.TOKEN_VALID &&
-    items.every((i) => isExpectedOutcome(i.outcome)) &&
+    items.every((i) => isExpectedOutcome(i.outcome) && i.retainedFailure !== true) &&
+    retainedFailures.length === 0 &&
     codes.every((c) => isExpectedOutcome(c.outcome));
 
   const claimed = items.filter((i) => i.outcome === Outcomes.CLAIMED).length;
@@ -249,7 +261,15 @@ async function processAccount(
       `${codes.length} promo code(s) — ${ok ? "ok" : "DEGRADED"}`,
   );
 
-  return { name: account.name, expiryHuman, tokenStatus: effectiveTokenStatus, items, promoCodes: codes, ok };
+  return {
+    name: account.name,
+    expiryHuman,
+    tokenStatus: effectiveTokenStatus,
+    items,
+    promoCodes: codes,
+    ...(retainedFailures.length > 0 ? { retainedFailures } : {}),
+    ok,
+  };
 }
 
 function describeAccountExpiry(token: string): string {
@@ -289,7 +309,11 @@ async function processGifts(
   stateReady: boolean,
   runAt: Date,
   clock: () => Date,
-): Promise<{ items: ItemResult[]; schemaMismatch: boolean }> {
+): Promise<{
+  items: ItemResult[];
+  schemaMismatch: boolean;
+  retainedFailures: RetainedGiftFailure[];
+}> {
   let gifts: Gift[];
   try {
     gifts = await listGifts(client);
@@ -301,6 +325,7 @@ async function processGifts(
       return {
         items: [{ id: "(list)", outcome: Outcomes.UNKNOWN_RESULT, detail: "gifts/list schema mismatch" }],
         schemaMismatch: true,
+        retainedFailures: [],
       };
     }
     const outcome = classifyHttpError(err);
@@ -314,17 +339,22 @@ async function processGifts(
     if (outcome !== Outcomes.TOKEN_EXPIRED && outcome !== Outcomes.TRANSIENT) {
       report.errors.push({ account: accountName, message: `gifts/list failed: ${detail}` });
     }
-    return { items: [{ id: "(list)", outcome, detail }], schemaMismatch: false };
+    return { items: [{ id: "(list)", outcome, detail }], schemaMismatch: false, retainedFailures: [] };
   }
 
   log.info(`[${accountName}] gifts/list returned ${gifts.length} gift(s)`);
 
-  if (gifts.length === 0) {
-    return { items: [{ id: "(none)", outcome: Outcomes.NO_GIFTS_AVAILABLE }], schemaMismatch: false };
-  }
-
   const accountKey = createHash("sha256").update(accountName).digest("hex");
   const previous = degradedState?.accounts[accountKey] ?? {};
+  if (gifts.length === 0) {
+    const retainedFailures = describeRetainedFailures(accountName, previous, new Set());
+    return {
+      items: [{ id: "(none)", outcome: Outcomes.NO_GIFTS_AVAILABLE }],
+      schemaMismatch: false,
+      retainedFailures,
+    };
+  }
+
   // Bind once before claims so same-title bundles cannot share a legacy cooldown.
   for (const [legacyKey, prior] of Object.entries(previous)) {
     if (!prior.legacy) continue;
@@ -362,7 +392,38 @@ async function processGifts(
     }
     items.push(result);
   }
-  return { items, schemaMismatch: false };
+  const observedGiftKeys = new Set(
+    items
+      .map((item) => item.stateKey)
+      .filter((stateKey): stateKey is string => stateKey !== undefined),
+  );
+  return {
+    items,
+    schemaMismatch: false,
+    retainedFailures: describeRetainedFailures(accountName, previous, observedGiftKeys),
+  };
+}
+
+function describeRetainedFailures(
+  accountName: string,
+  previous: Record<string, PersistedGiftStreak>,
+  observedGiftKeys: Set<string>,
+): RetainedGiftFailure[] {
+  const failures = Object.entries(previous)
+    .filter(([stateKey]) => !observedGiftKeys.has(stateKey))
+    .map(([stateKey, entry]) => ({
+      gift: entry.title,
+      stateKey,
+      streak: entry.streak,
+      ...(entry.nextAttemptAt === undefined ? {} : { nextAttemptAt: entry.nextAttemptAt }),
+    }));
+  for (const failure of failures) {
+    log.warn(
+      `[${accountName}] retained ${failure.streak} prior transient failure${failure.streak === 1 ? "" : "s"} ` +
+        `for omitted gift "${failure.gift}" (${failure.stateKey})`,
+    );
+  }
+  return failures;
 }
 
 async function processOneGift(
@@ -380,8 +441,21 @@ async function processOneGift(
   const bundleId = gift.bundleId ?? gift.bundle_id ?? gift.id;
   const stateKey = bundleId === undefined ? undefined : String(bundleId);
   const itemIdentity = stateKey === undefined ? { id } : { id, stateKey };
+  const accountKey = createHash("sha256").update(accountName).digest("hex");
+  const previous = degradedState?.accounts[accountKey] ?? {};
+  const prior =
+    (stateKey === undefined ? undefined : previous[stateKey]) ??
+    Object.values(previous).find((entry) => entry.legacy && entry.title === id);
   const skip = classifyGiftSkip(gift);
   if (skip !== null) {
+    if (skip === Outcomes.NOT_CLAIMABLE && prior !== undefined) {
+      return {
+        ...itemIdentity,
+        outcome: skip,
+        retainedFailure: true,
+        detail: `not currently claimable; retaining ${prior.streak} prior transient failure${prior.streak === 1 ? "" : "s"}`,
+      };
+    }
     return { ...itemIdentity, outcome: skip };
   }
 
@@ -397,11 +471,6 @@ async function processOneGift(
     };
   }
 
-  const accountKey = createHash("sha256").update(accountName).digest("hex");
-  const previous = degradedState?.accounts[accountKey] ?? {};
-  const prior =
-    previous[stateKey] ??
-    Object.values(previous).find((entry) => entry.legacy && entry.title === id);
   if (prior?.nextAttemptAt && Date.parse(prior.nextAttemptAt) > runAt.getTime()) {
     return {
       ...itemIdentity,
@@ -625,7 +694,7 @@ function renderSummary(report: RunAllReport, exitCode: number): string {
 
   if (exitCode === 0 && degraded) {
     parts.push(
-      "One or more accounts had an unexpected outcome. The run remains partial success; " +
+      "One or more accounts had an unexpected outcome or unresolved retained gift failure. The run remains partial success; " +
         "inspect the account details below.\n",
     );
   }
@@ -659,6 +728,17 @@ function renderSummary(report: RunAllReport, exitCode: number): string {
       parts.push(heading(3, "Promo codes"));
       const rows = account.promoCodes.map((c) => [c.code, c.outcome, c.detail ? redactForLog(c.detail) : ""]);
       parts.push(table(["Code", "Outcome", "Detail"], rows));
+    }
+
+    if (account.retainedFailures && account.retainedFailures.length > 0) {
+      parts.push(heading(3, "Retained gift failures"));
+      const rows = account.retainedFailures.map((failure) => [
+        failure.gift,
+        failure.stateKey,
+        String(failure.streak),
+        failure.nextAttemptAt ?? "not scheduled",
+      ]);
+      parts.push(table(["Gift", "Bundle", "Prior transient failures", "Next attempt"], rows));
     }
   }
 

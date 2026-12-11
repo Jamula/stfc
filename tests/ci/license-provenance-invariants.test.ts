@@ -94,6 +94,9 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
 
   it("maintains an evidence-based THIRD_PARTY_NOTICES.md covering all live corpus inputs, models, lockfiles, and unresolved #402 items", () => {
     const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
+    const officers = JSON.parse(
+      readRepoFile("data", "crew", "officers.json"),
+    ) as Array<{ source?: string }>;
 
     // Must inventory every real input file embedded into data/crew/knowledge-embeddings.json.
     const cache = JSON.parse(
@@ -111,6 +114,35 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
       notices.includes("data/crew/knowledge-embeddings.json"),
       "THIRD_PARTY_NOTICES.md must document data/crew/knowledge-embeddings.json",
     );
+    assert.ok(
+      notices.includes(`model: ${cache.model}`),
+      `THIRD_PARTY_NOTICES.md must record cache model ${cache.model}`,
+    );
+    assert.ok(
+      notices.includes(`chunkerVersion: ${cache.chunkerVersion}`),
+      `THIRD_PARTY_NOTICES.md must record cache chunker version ${cache.chunkerVersion}`,
+    );
+    assert.ok(
+      notices.includes(`${cache.chunks.length} literal text chunks`),
+      "THIRD_PARTY_NOTICES.md must record the current committed cache chunk count",
+    );
+
+    assert.ok(
+      notices.includes(`${officers.length} structured officer records`),
+      "THIRD_PARTY_NOTICES.md must record the current officer-record count",
+    );
+    const officerProvenance = new Set(officers.map((officer) => officer.source));
+    assert.deepEqual(
+      [...officerProvenance],
+      [
+        "original factual taxonomy curated for Jamula/stfc (non-affiliated; no third-party text copied; see docs/CREW-OPTIMIZER.md#provenance)",
+      ],
+      "Officer records must retain the documented repository-local provenance statement",
+    );
+    assert.ok(
+      notices.includes("docs/CREW-OPTIMIZER.md#provenance"),
+      "THIRD_PARTY_NOTICES.md must point to the officer corpus provenance statement",
+    );
 
     // Must inventory every tracked npm lockfile across root and subpackages.
     const lockfiles = listTrackedFiles("*package-lock.json").sort();
@@ -121,6 +153,43 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
         `THIRD_PARTY_NOTICES.md must document tracked lockfile ${lockfile}`,
       );
     }
+
+    const workerPackages = JSON.parse(
+      readRepoFile("worker", "package-lock.json"),
+    ) as {
+      packages: Record<
+        string,
+        {
+          dependencies?: Record<string, string>;
+          peerDependencies?: Record<string, string>;
+        }
+      >;
+    };
+    assert.ok(
+      workerPackages.packages["node_modules/miniflare"]?.dependencies?.sharp,
+      "worker miniflare must remain the package-lock source of sharp",
+    );
+    assert.ok(
+      workerPackages.packages["node_modules/wrangler"]?.dependencies?.miniflare,
+      "worker wrangler must remain the package-lock source of miniflare",
+    );
+    assert.ok(
+      workerPackages.packages["node_modules/vite"]?.dependencies?.lightningcss,
+      "worker Vite must remain the package-lock source of lightningcss",
+    );
+    assert.ok(
+      workerPackages.packages["node_modules/vitest"]?.peerDependencies?.vite,
+      "worker Vitest must remain the package-lock source of the Vite peer",
+    );
+    assert.ok(
+      notices.includes("`wrangler` → `miniflare` → `sharp`"),
+      "THIRD_PARTY_NOTICES.md must document the worker sharp dependency chain",
+    );
+    assert.ok(
+      notices.includes("`vitest` → `vite`") &&
+        notices.includes("→ `lightningcss` (`worker/package-lock.json`)"),
+      "THIRD_PARTY_NOTICES.md must document the worker lightningcss dependency chain",
+    );
 
     // Must inventory optional external ML models and keep model weight binaries out of Git.
     const classifierConfig = JSON.parse(
@@ -154,10 +223,13 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
       "promo-codes.txt",
       "src/crew/spocksClub.ts",
       "src/discord/redditFeed.ts",
+      "src/discord/redditClient.ts",
       "PR #429",
       "PR #460",
       "PR #474",
       "PR #484",
+      "PR #487",
+      "PR #494",
     ]) {
       assert.ok(
         notices.includes(requiredRef),

@@ -4,6 +4,17 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
+const PUBLIC_AUDIT_REF_PREFIX = "refs/stfc-privacy-audit/origin/";
+const GITHUB_TOKEN_PATTERN =
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
+const JWT_PATTERN =
+  /eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g;
+const AWS_KEY_PATTERN = /AKIA[0-9A-Z]{16}/g;
+const PRIVATE_KEY_PATTERN =
+  /-----BEGIN(?: [A-Z0-9]+)? PRIVATE KEY-----/g;
+
+class AuditIncompleteError extends Error {}
+
 export const AGENT_HISTORY_PATH =
   /(?:^|\/)\.squad\/agents\/[^/]+\/history\.md$/i;
 export const LEGACY_AGENT_HISTORY_PATH =
@@ -41,7 +52,26 @@ function git(cwd: string, args: string[], options: { input?: string; maxBuffer?:
       env: getIsolatedGitEnv(),
       input: options.input,
       maxBuffer: options.maxBuffer ?? 100 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
     });
+  } catch {
+    throw new Error("A Git inspection operation failed.");
+  }
+}
+
+function gitBuffer(
+  cwd: string,
+  args: string[],
+  options: { input?: string; maxBuffer?: number } = {},
+): Buffer {
+  try {
+    return execFileSync("git", args, {
+      cwd,
+      env: getIsolatedGitEnv(),
+      input: options.input,
+      maxBuffer: options.maxBuffer ?? 1024 * 1024 * 1024,
+      stdio: ["pipe", "pipe", "pipe"],
+    }) as Buffer;
   } catch {
     throw new Error("A Git inspection operation failed.");
   }
@@ -97,6 +127,93 @@ export function classifyEmailMatches(content: string): {
   };
 }
 
+export function countCredentialMatches(content: string): {
+  jwtMatches: number;
+  githubTokenMatches: number;
+  awsKeyMatches: number;
+  privateKeyMarkers: number;
+} {
+  return {
+    jwtMatches: (content.match(JWT_PATTERN) ?? []).length,
+    githubTokenMatches: (content.match(GITHUB_TOKEN_PATTERN) ?? []).length,
+    awsKeyMatches: (content.match(AWS_KEY_PATTERN) ?? []).length,
+    privateKeyMarkers: (content.match(PRIVATE_KEY_PATTERN) ?? []).length,
+  };
+}
+
+function getAllRefs(cwd: string): string[] {
+  return git(cwd, ["for-each-ref", "--format=%(refname)"])
+    .split(/\r?\n/)
+    .map((value) => value.trim())
+    .filter(Boolean);
+}
+
+function usesPublicAuditRefs(cwd: string): boolean {
+  return getAllRefs(cwd).some((ref) => ref.startsWith(PUBLIC_AUDIT_REF_PREFIX));
+}
+
+function isAuditRootRef(ref: string): boolean {
+  return ref.startsWith(PUBLIC_AUDIT_REF_PREFIX);
+}
+
+function isPullRef(ref: string): boolean {
+  return (
+    ref.startsWith(`${PUBLIC_AUDIT_REF_PREFIX}pull/`) ||
+    ref.startsWith("refs/remotes/origin/pull/") ||
+    ref.startsWith("refs/pull/")
+  );
+}
+
+function isNotesRef(ref: string): boolean {
+  return (
+    ref.startsWith(`${PUBLIC_AUDIT_REF_PREFIX}notes/`) ||
+    ref.startsWith("refs/notes/")
+  );
+}
+
+function isBranchRef(ref: string): boolean {
+  return (
+    ref.startsWith(`${PUBLIC_AUDIT_REF_PREFIX}heads/`) ||
+    (ref.startsWith("refs/remotes/origin/") &&
+      ref !== "refs/remotes/origin/HEAD" &&
+      !isPullRef(ref)) ||
+    ref.startsWith("refs/heads/")
+  );
+}
+
+function isTagRef(ref: string): boolean {
+  return (
+    ref.startsWith(`${PUBLIC_AUDIT_REF_PREFIX}tags/`) ||
+    ref.startsWith("refs/tags/")
+  );
+}
+
+function isReleaseRef(ref: string): boolean {
+  return (
+    ref === "HEAD" ||
+    ref === "refs/remotes/origin/main" ||
+    ref === `${PUBLIC_AUDIT_REF_PREFIX}heads/main` ||
+    ref === "refs/heads/main" ||
+    isTagRef(ref)
+  );
+}
+
+function getInventoryRefs(cwd: string): string[] {
+  const refs = getAllRefs(cwd);
+  if (usesPublicAuditRefs(cwd)) {
+    return refs.filter((ref) =>
+      isAuditRootRef(ref) &&
+      (isBranchRef(ref) || isTagRef(ref) || isPullRef(ref) || isNotesRef(ref)),
+    );
+  }
+  return refs.filter((ref) =>
+    isBranchRef(ref) ||
+    isTagRef(ref) ||
+    isPullRef(ref) ||
+    isNotesRef(ref),
+  );
+}
+
 function getIdentityCounts(cwd: string, format: "%ae" | "%ce"): {
   records: number;
   distinctNonNoreply: number;
@@ -118,96 +235,78 @@ function getIdentityCounts(cwd: string, format: "%ae" | "%ce"): {
   };
 }
 
-function getResolvedTreeRefs(cwd: string): string[] {
-  const refs = git(cwd, [
-    "for-each-ref",
-    "--format=%(refname)",
-  ])
+function getResolvableRefs(
+  cwd: string,
+  refs: string[],
+  peel: "tree" | "commit",
+): string[] {
+  const candidates = [...new Set([...refs, "HEAD"])];
+  const resolved = git(
+    cwd,
+    ["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+    { input: `${candidates.map((ref) => `${ref}^{${peel}}`).join("\n")}\n` },
+  )
     .split(/\r?\n/)
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .filter((ref) =>
-      ref.startsWith("refs/remotes/origin/") ||
-      ref.startsWith("refs/tags/") ||
-      ref.startsWith("refs/pull/") ||
-      ref.startsWith("refs/remotes/origin/pull/"),
-    );
-  try {
-    git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]);
-    refs.push("HEAD");
-  } catch {
-    // A detached or unborn checkout has no tree to inspect.
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (resolved.length !== candidates.length) {
+    throw new AuditIncompleteError("A Git ref inspection was incomplete.");
   }
+  if (resolved.some((line) => !line.endsWith(` ${peel}`))) {
+    throw new AuditIncompleteError("A Git ref could not be inspected.");
+  }
+  return candidates;
+}
 
-  return refs.filter((ref) => {
-    try {
-      git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{tree}`]);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+function getResolvedTreeRefs(cwd: string): string[] {
+  return getResolvableRefs(cwd, getInventoryRefs(cwd), "tree");
 }
 
 function getResolvedCommitRefs(cwd: string): string[] {
-  const refs = git(cwd, [
-    "for-each-ref",
-    "--format=%(refname)",
-  ])
-    .split(/\r?\n/)
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .filter((ref) =>
-      ref.startsWith("refs/remotes/origin/") ||
-      ref.startsWith("refs/tags/") ||
-      ref.startsWith("refs/pull/") ||
-      ref.startsWith("refs/remotes/origin/pull/"),
-    );
-  try {
-    git(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-    refs.push("HEAD");
-  } catch {
-    // A detached or unborn checkout has no commit to inspect.
-  }
-
-  return refs.filter((ref) => {
-    try {
-      git(cwd, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
-      return true;
-    } catch {
-      return false;
-    }
-  });
+  return getResolvableRefs(cwd, getInventoryRefs(cwd), "commit");
 }
 
-function getAgentHistoryRefs(cwd: string): string[] {
-  return getResolvedTreeRefs(cwd).filter((ref) => {
-    try {
+function getAgentHistoryRefs(
+  cwd: string,
+  options: { includePull?: boolean } = {},
+): string[] {
+  return getResolvedTreeRefs(cwd)
+    .filter((ref) => options.includePull === true || !isPullRef(ref))
+    .filter((ref) => {
       const tipPaths = git(cwd, ["ls-tree", "-r", "--name-only", "-z", ref])
         .split("\0")
         .filter(Boolean);
       return tipPaths.some(isAgentHistoryPath);
-    } catch {
-      return false;
-    }
-  });
+    });
 }
 
 export function getReachableAgentHistoryRefs(cwd: string): string[] {
   return getResolvedTreeRefs(cwd).filter((ref) => {
-    try {
-      const tipPaths = git(cwd, ["ls-tree", "-r", "--name-only", "-z", ref])
-        .split("\0")
-        .filter(Boolean);
-      if (tipPaths.some(isAgentHistoryPath)) return true;
-      const commitPaths = git(cwd, ["log", "--format=", "--name-only", "-z", ref])
-        .split("\0")
-        .filter(Boolean);
-      return commitPaths.some(isAgentHistoryPath);
-    } catch {
-      return false;
-    }
+    const tipPaths = git(cwd, ["ls-tree", "-r", "--name-only", "-z", ref])
+      .split("\0")
+      .filter(Boolean);
+    if (tipPaths.some(isAgentHistoryPath)) return true;
+    const commitPaths = git(
+      cwd,
+      ["log", "--full-history", "-m", "--format=", "--name-only", "-z", ref],
+    )
+      .split("\0")
+      .filter(Boolean);
+    return commitPaths.some(isAgentHistoryPath);
   });
+}
+
+function hasReachableAgentHistory(cwd: string): boolean {
+  const refs = getResolvedCommitRefs(cwd);
+  if (refs.length === 0) return false;
+  const paths = git(
+    cwd,
+    ["log", "--full-history", "-m", "--format=", "--name-only", "-z", ...refs],
+    { maxBuffer: 512 * 1024 * 1024 },
+  )
+    .split("\0")
+    .filter(Boolean);
+  return paths.some(isAgentHistoryPath);
 }
 
 function getTrackedAgentHistoryPaths(cwd: string): string[] {
@@ -234,9 +333,21 @@ function getBlobHashes(cwd: string): string[] {
     maxBuffer: 100 * 1024 * 1024,
   });
 
-  return typeOutput
+  const typeLines = typeOutput
     .split(/\r?\n/)
     .map((line) => line.trim())
+    .filter(Boolean);
+  if (typeLines.length !== unique.length) {
+    throw new AuditIncompleteError("A reachable object inventory was incomplete.");
+  }
+  for (const line of typeLines) {
+    const objectType = line.split(" ", 2)[1];
+    if (!objectType || !["blob", "commit", "tree", "tag"].includes(objectType)) {
+      throw new AuditIncompleteError("A reachable object could not be inspected.");
+    }
+  }
+
+  return typeLines
     .filter((line) => line.endsWith(" blob"))
     .map((line) => line.slice(0, line.indexOf(" ")))
     .filter(Boolean);
@@ -270,17 +381,10 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
     };
   }
 
-  let batch: Buffer;
-  try {
-    batch = execFileSync("git", ["cat-file", "--batch"], {
-      cwd,
-      env: getIsolatedGitEnv(),
-      input: `${hashes.join("\n")}\n`,
-      maxBuffer: 1024 * 1024 * 1024,
-    }) as Buffer;
-  } catch {
-    throw new Error("Reachable blob inspection failed safely.");
-  }
+  const batch = gitBuffer(cwd, ["cat-file", "--batch"], {
+    input: `${hashes.join("\n")}\n`,
+    maxBuffer: 1024 * 1024 * 1024,
+  });
 
   const distinctEmails = new Set<string>();
   let emailMatches = 0;
@@ -291,6 +395,7 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
   let awsKeyMatches = 0;
   let privateKeyMarkers = 0;
   let position = 0;
+  let blobBodies = 0;
 
   while (position < batch.length) {
     const headerEnd = batch.indexOf(10, position);
@@ -301,21 +406,22 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
     position = headerEnd + 1;
     const parts = header.split(" ");
     if (parts.length === 2 && parts[1] === "missing") {
-      throw new Error("A reachable blob was missing or could not be inspected.");
+      throw new AuditIncompleteError("A reachable blob was missing or could not be inspected.");
     }
     if (parts.length < 3 || parts[1] !== "blob") {
-      throw new Error("A reachable object header was invalid.");
+      throw new AuditIncompleteError("A reachable object header was invalid.");
     }
     const size = Number(parts[2]);
     if (!Number.isFinite(size) || size < 0) {
-      throw new Error("A reachable blob size was invalid.");
+      throw new AuditIncompleteError("A reachable blob size was invalid.");
     }
     if (position + size > batch.length) {
-      throw new Error("A reachable blob body was truncated.");
+      throw new AuditIncompleteError("A reachable blob body was truncated.");
     }
     const content = batch.subarray(position, position + size);
     position += size;
     if (batch[position] === 10) position++;
+    blobBodies++;
 
     const text = content.toString("utf8");
     const emailSummary = classifyEmailMatches(text);
@@ -331,10 +437,14 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
       if (!RESERVED_EMAIL_DOMAINS.has(domain)) distinctEmails.add(value);
     }
 
-    jwtMatches += (text.match(/eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g) ?? []).length;
-    githubTokenMatches += (text.match(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g) ?? []).length;
-    awsKeyMatches += (text.match(/AKIA[0-9A-Z]{16}/g) ?? []).length;
-    privateKeyMarkers += (text.match(/-----BEGIN(?: [A-Z0-9]+)? PRIVATE KEY-----/g) ?? []).length;
+    const credentials = countCredentialMatches(text);
+    jwtMatches += credentials.jwtMatches;
+    githubTokenMatches += credentials.githubTokenMatches;
+    awsKeyMatches += credentials.awsKeyMatches;
+    privateKeyMarkers += credentials.privateKeyMarkers;
+  }
+  if (blobBodies !== hashes.length) {
+    throw new AuditIncompleteError("A reachable blob batch was incomplete.");
   }
 
   return {
@@ -351,7 +461,7 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
   };
 }
 
-function getAutomationStateSummary(cwd: string): {
+function getAutomationStateSummary(cwd: string, usePublicAuditRefs: boolean): {
   present: boolean;
   historyRows: number;
   stablePseudonyms: number;
@@ -360,10 +470,13 @@ function getAutomationStateSummary(cwd: string): {
 } {
   let refs = "";
   let resolvedRef = "";
-  for (const candidate of [
-    "refs/remotes/origin/automation-state",
-    "refs/heads/automation-state",
-  ]) {
+  const candidates = usePublicAuditRefs
+    ? [`${PUBLIC_AUDIT_REF_PREFIX}heads/automation-state`]
+    : [
+        "refs/remotes/origin/automation-state",
+        "refs/heads/automation-state",
+      ];
+  for (const candidate of candidates) {
     try {
       refs = git(cwd, ["show-ref", "--verify", "--hash", candidate]).trim();
       if (refs) {
@@ -415,11 +528,20 @@ function getAutomationStateSummary(cwd: string): {
 export function scanReachablePayloadSummary(cwd: string): {
   commitPayloadEmailMatches: number;
   commitPayloadGitHubTokenMatches: number;
+  commitPayloadJwtMatches: number;
+  commitPayloadAwsKeyMatches: number;
+  commitPayloadPrivateKeyMarkers: number;
   tagPayloadEmailMatches: number;
   tagPayloadGitHubTokenMatches: number;
+  tagPayloadJwtMatches: number;
+  tagPayloadAwsKeyMatches: number;
+  tagPayloadPrivateKeyMarkers: number;
 } {
   let commitPayloadEmailMatches = 0;
   let commitPayloadGitHubTokenMatches = 0;
+  let commitPayloadJwtMatches = 0;
+  let commitPayloadAwsKeyMatches = 0;
+  let commitPayloadPrivateKeyMarkers = 0;
 
   const commitRefs = getResolvedCommitRefs(cwd);
   if (commitRefs.length > 0) {
@@ -427,50 +549,94 @@ export function scanReachablePayloadSummary(cwd: string): {
       maxBuffer: 256 * 1024 * 1024,
     });
     commitPayloadEmailMatches += (commitPayload.match(EMAIL_PATTERN) ?? []).length;
-    commitPayloadGitHubTokenMatches += (
-      commitPayload.match(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g) ?? []
-    ).length;
+    const credentials = countCredentialMatches(commitPayload);
+    commitPayloadGitHubTokenMatches += credentials.githubTokenMatches;
+    commitPayloadJwtMatches += credentials.jwtMatches;
+    commitPayloadAwsKeyMatches += credentials.awsKeyMatches;
+    commitPayloadPrivateKeyMarkers += credentials.privateKeyMarkers;
   }
 
   let tagPayloadEmailMatches = 0;
   let tagPayloadGitHubTokenMatches = 0;
-  const tagRefs = git(cwd, [
-    "for-each-ref",
-    "--format=%(refname)%09%(objecttype)",
-    "refs/tags",
-  ])
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  for (const tagLine of tagRefs) {
-    const [tagRef, objectType] = tagLine.split("\t");
-    if (!tagRef || objectType !== "tag") continue;
-    try {
-      const tagPayload = git(cwd, ["cat-file", "-p", tagRef], {
-        maxBuffer: 10 * 1024 * 1024,
-      });
-      tagPayloadEmailMatches += (tagPayload.match(EMAIL_PATTERN) ?? []).length;
-      tagPayloadGitHubTokenMatches += (
-        tagPayload.match(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g) ?? []
-      ).length;
-    } catch {
-      throw new Error("A Git tag payload could not be inspected safely.");
+  let tagPayloadJwtMatches = 0;
+  let tagPayloadAwsKeyMatches = 0;
+  let tagPayloadPrivateKeyMarkers = 0;
+  const seenTagObjects = new Set<string>();
+  for (const ref of getInventoryRefs(cwd).filter(isTagRef)) {
+    for (const tagObject of getTagObjectChain(cwd, ref)) {
+      if (seenTagObjects.has(tagObject)) continue;
+      seenTagObjects.add(tagObject);
+      try {
+        const tagPayload = git(cwd, ["cat-file", "-p", tagObject], {
+          maxBuffer: 10 * 1024 * 1024,
+        });
+        tagPayloadEmailMatches += (tagPayload.match(EMAIL_PATTERN) ?? []).length;
+        const credentials = countCredentialMatches(tagPayload);
+        tagPayloadGitHubTokenMatches += credentials.githubTokenMatches;
+        tagPayloadJwtMatches += credentials.jwtMatches;
+        tagPayloadAwsKeyMatches += credentials.awsKeyMatches;
+        tagPayloadPrivateKeyMarkers += credentials.privateKeyMarkers;
+      } catch {
+        throw new AuditIncompleteError("A Git tag payload could not be inspected safely.");
+      }
     }
   }
 
   return {
     commitPayloadEmailMatches,
     commitPayloadGitHubTokenMatches,
+    commitPayloadJwtMatches,
+    commitPayloadAwsKeyMatches,
+    commitPayloadPrivateKeyMarkers,
     tagPayloadEmailMatches,
     tagPayloadGitHubTokenMatches,
+    tagPayloadJwtMatches,
+    tagPayloadAwsKeyMatches,
+    tagPayloadPrivateKeyMarkers,
   };
+}
+
+function getTagObjectChain(cwd: string, ref: string): string[] {
+  const chain: string[] = [];
+  const seen = new Set<string>();
+  let object = git(cwd, ["rev-parse", "--verify", ref]).trim();
+  for (;;) {
+    const objectType = git(cwd, ["cat-file", "-t", object]).trim();
+    if (objectType === "commit") return chain;
+    if (objectType !== "tag" || seen.has(object)) {
+      throw new AuditIncompleteError("A Git tag does not peel to a commit.");
+    }
+    seen.add(object);
+    chain.push(object);
+    const target = git(cwd, ["cat-file", "-p", object], {
+      maxBuffer: 10 * 1024 * 1024,
+    })
+      .split(/\r?\n/, 1)[0]
+      ?.match(/^object ([0-9a-f]{40,64})$/)?.[1];
+    if (!target) {
+      throw new AuditIncompleteError("A Git tag object was incomplete.");
+    }
+    object = target;
+  }
+}
+
+function validateTagTargets(cwd: string): boolean {
+  try {
+    for (const ref of getInventoryRefs(cwd).filter(isTagRef)) {
+      getTagObjectChain(cwd, ref);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function main(): number {
   const cwd = process.cwd();
   const args = process.argv.slice(2);
-  const failOnAgentHistory = args.includes("--fail-on-agent-history");
+  const failOnAllAgentHistory = args.includes("--fail-on-agent-history");
+  const failOnReleaseRefs = args.includes("--fail-on-release-refs");
+  const refSummaryOnly = args.includes("--ref-summary-only");
   const workingTreeOnly = args.includes("--working-tree-only");
   const refreshPublicRefs = args.includes("--refresh-public-refs");
 
@@ -489,39 +655,75 @@ function main(): number {
   try {
     if (refreshPublicRefs) {
       git(cwd, [
+        "-c",
+        "fetch.pruneTags=false",
+        "-c",
+        "remote.origin.pruneTags=false",
         "fetch",
         "--prune",
-        "--tags",
+        "--no-prune-tags",
+        "--no-tags",
+        "--refmap=",
         "--force",
         "origin",
-        "+refs/heads/*:refs/remotes/origin/*",
-        "+refs/tags/*:refs/tags/*",
-        "+refs/pull/*/head:refs/remotes/origin/pull/*/head",
-        "+refs/pull/*/merge:refs/remotes/origin/pull/*/merge",
+        `+refs/heads/*:${PUBLIC_AUDIT_REF_PREFIX}heads/*`,
+        `+refs/tags/*:${PUBLIC_AUDIT_REF_PREFIX}tags/*`,
+        `+refs/notes/*:${PUBLIC_AUDIT_REF_PREFIX}notes/*`,
+        `+refs/pull/*/head:${PUBLIC_AUDIT_REF_PREFIX}pull/*/head`,
+        `+refs/pull/*/merge:${PUBLIC_AUDIT_REF_PREFIX}pull/*/merge`,
       ], { maxBuffer: 100 * 1024 * 1024 });
+    } else if (usesPublicAuditRefs(cwd)) {
+      process.stderr.write(
+        "Personal-data audit incomplete: a prior audit namespace exists; rerun with --refresh-public-refs to verify current remote refs.\n",
+      );
+      return 2;
     }
 
-    const agentHistoryRefs = getAgentHistoryRefs(cwd);
-    const reachableAgentHistoryRefs = getReachableAgentHistoryRefs(cwd);
-    const pullAgentHistoryRefs = agentHistoryRefs.filter((ref) =>
-      ref.startsWith("refs/remotes/origin/pull/") ||
-      ref.startsWith("refs/pull/"),
-    );
-    const mainAndTagAgentHistoryRefs = agentHistoryRefs.filter((ref) =>
-      ref === "HEAD" ||
-      ref === "refs/remotes/origin/main" ||
-      ref.startsWith("refs/tags/"),
-    );
-    const failingAgentHistoryRefs = mainAndTagAgentHistoryRefs;
-    const inventoryOnlyAgentHistoryRefs = agentHistoryRefs.filter((ref) =>
-      !mainAndTagAgentHistoryRefs.includes(ref) &&
-      !pullAgentHistoryRefs.includes(ref),
-    );
-    if (failOnAgentHistory && failingAgentHistoryRefs.length > 0) {
+    const inventoryRefs = getInventoryRefs(cwd);
+    const branchRefs = inventoryRefs.filter(isBranchRef).length;
+    const tagCount = inventoryRefs.filter(isTagRef).length;
+    const pullRefCount = inventoryRefs.filter(isPullRef).length;
+    const notesRefCount = inventoryRefs.filter(isNotesRef).length;
+    if (!validateTagTargets(cwd)) {
       process.stderr.write(
-        `Personal-data guard failed: ${failingAgentHistoryRefs.length} branch/tag/HEAD ref(s) still carry agent-history paths: ${failingAgentHistoryRefs.join(", ")}\n`,
+        "Personal-data audit incomplete: a tag does not peel to a commit and cannot be audited by the commit scan.\n",
+      );
+      return 2;
+    }
+
+    const agentHistoryRefs = getAgentHistoryRefs(cwd, { includePull: true });
+    const pullAgentHistoryRefs = agentHistoryRefs.filter(isPullRef);
+    const publicBranchAndTagAgentHistoryRefs = agentHistoryRefs.filter(
+      (ref) => !isPullRef(ref) && !isNotesRef(ref),
+    );
+    const releaseAgentHistoryRefs = agentHistoryRefs.filter(isReleaseRef);
+    const failingAgentHistoryRefs = failOnAllAgentHistory
+      ? publicBranchAndTagAgentHistoryRefs
+      : failOnReleaseRefs
+        ? releaseAgentHistoryRefs
+        : [];
+    if (failingAgentHistoryRefs.length > 0) {
+      process.stderr.write(
+        `Personal-data guard failed: ${failingAgentHistoryRefs.length} branch/tag/HEAD ref(s) still carry agent-history paths.\n`,
       );
       return 1;
+    }
+
+    if (refSummaryOnly) {
+      process.stdout.write(
+        [
+          "Personal-data ref audit (values redacted)",
+          `Remote branch heads: ${branchRefs}`,
+          `Tags: ${tagCount}`,
+          `Pull refs: ${pullRefCount}`,
+          `Notes refs: ${notesRefCount}`,
+          `Refs with tracked agent-history paths: ${agentHistoryRefs.length}`,
+          `Inventory-only pull refs with tracked agent-history paths: ${pullAgentHistoryRefs.length}`,
+          `Release branch/tag/HEAD refs with tracked agent-history paths: ${releaseAgentHistoryRefs.length}`,
+          `Strict public branch/tag/HEAD refs with tracked agent-history paths: ${publicBranchAndTagAgentHistoryRefs.length}`,
+        ].join("\n") + "\n",
+      );
+      return 0;
     }
 
     const shallow = git(cwd, ["rev-parse", "--is-shallow-repository"]).trim();
@@ -532,45 +734,7 @@ function main(): number {
       return 2;
     }
 
-    const unsupportedTagCount = git(cwd, [
-      "for-each-ref",
-      "--format=%(objecttype)",
-      "refs/tags",
-    ])
-      .split(/\r?\n/)
-      .map((value) => value.trim())
-      .filter((value) => value === "blob" || value === "tree")
-      .length;
-    if (unsupportedTagCount > 0) {
-      process.stderr.write(
-        "Personal-data audit incomplete: a tag points to a non-commit object type that cannot be audited by the commit/tag payload scan.\n",
-      );
-      return 2;
-    }
-
-    const branchRefs = git(cwd, [
-      "for-each-ref",
-      "--format=%(refname)",
-      "refs/remotes/origin",
-    ])
-      .split(/\r?\n/)
-      .filter((ref) => ref && ref !== "refs/remotes/origin/HEAD")
-      .filter((ref) => !ref.includes("refs/remotes/origin/automation-state"))
-      .length;
-    const tagCount = git(cwd, [
-      "for-each-ref",
-      "--format=%(refname)",
-      "refs/tags",
-    ])
-      .split(/\r?\n/)
-      .filter(Boolean).length;
-    const pullRefCount = git(cwd, [
-      "for-each-ref",
-      "--format=%(refname)",
-      "refs/remotes/origin/pull",
-    ])
-      .split(/\r?\n/)
-      .filter(Boolean).length;
+    const reachableAgentHistory = hasReachableAgentHistory(cwd);
     const resolvedCommitRefs = getResolvedCommitRefs(cwd);
     const commitCount = resolvedCommitRefs.length === 0
       ? 0
@@ -584,7 +748,7 @@ function main(): number {
     const committer = getIdentityCounts(cwd, "%ce");
     const blobs = scanBlobEmailAndCredentialSummary(cwd);
     const payloads = scanReachablePayloadSummary(cwd);
-    const automation = getAutomationStateSummary(cwd);
+    const automation = getAutomationStateSummary(cwd, usesPublicAuditRefs(cwd));
 
     process.stdout.write(
       [
@@ -592,25 +756,32 @@ function main(): number {
         `Remote branch heads: ${branchRefs}`,
         `Tags: ${tagCount}`,
         `Pull refs: ${pullRefCount}`,
+        `Notes refs: ${notesRefCount}`,
         `Reachable commits: ${commitCount}`,
         `Reachable objects: ${reachableObjectCount}`,
         `Refs with tracked agent-history paths: ${agentHistoryRefs.length}`,
-        `Failing branch/tag/HEAD refs: ${failingAgentHistoryRefs.length}`,
-        `Inventory-only pull refs: ${pullAgentHistoryRefs.length}`,
-        `Inventory-only historical branch refs: ${inventoryOnlyAgentHistoryRefs.length}`,
-        `Reachable-history agent-history refs: ${reachableAgentHistoryRefs.length}`,
+        `Inventory-only pull refs with tracked agent-history paths: ${pullAgentHistoryRefs.length}`,
+        `Release branch/tag/HEAD refs with tracked agent-history paths: ${releaseAgentHistoryRefs.length}`,
+        `Strict public branch/tag/HEAD refs with tracked agent-history paths: ${publicBranchAndTagAgentHistoryRefs.length}`,
+        `Reachable agent-history paths: ${reachableAgentHistory ? "present" : "absent"}`,
         `Non-noreply author records: ${author.records}; distinct identities: ${author.distinctNonNoreply}`,
         `Non-noreply committer records: ${committer.records}; distinct identities: ${committer.distinctNonNoreply}`,
         `Blob versions scanned: ${blobs.blobVersions}`,
         `Email matches: ${blobs.emailMatches}; reserved: ${blobs.reservedEmailMatches}; non-reserved candidate matches: ${blobs.nonReservedEmailMatches}; distinct non-reserved candidates: ${blobs.distinctEmailCandidates}`,
         `JWT-shaped matches: ${blobs.jwtMatches}; GitHub-token-shaped matches: ${blobs.githubTokenMatches}; AWS-key-shaped matches: ${blobs.awsKeyMatches}; private-key markers: ${blobs.privateKeyMarkers}`,
-        `Commit-message email matches: ${payloads.commitPayloadEmailMatches}; fine/classic GitHub-token matches: ${payloads.commitPayloadGitHubTokenMatches}`,
-        `Tag-message email matches: ${payloads.tagPayloadEmailMatches}; fine/classic GitHub-token matches: ${payloads.tagPayloadGitHubTokenMatches}`,
+        `Commit-message email matches: ${payloads.commitPayloadEmailMatches}; JWT-shaped matches: ${payloads.commitPayloadJwtMatches}; GitHub-token-shaped matches: ${payloads.commitPayloadGitHubTokenMatches}; AWS-key-shaped matches: ${payloads.commitPayloadAwsKeyMatches}; private-key markers: ${payloads.commitPayloadPrivateKeyMarkers}`,
+        `Tag-message email matches: ${payloads.tagPayloadEmailMatches}; JWT-shaped matches: ${payloads.tagPayloadJwtMatches}; GitHub-token-shaped matches: ${payloads.tagPayloadGitHubTokenMatches}; AWS-key-shaped matches: ${payloads.tagPayloadAwsKeyMatches}; private-key markers: ${payloads.tagPayloadPrivateKeyMarkers}`,
         `Automation-state branch: ${automation.present ? "present" : "absent"}; history rows: ${automation.historyRows}; stable SHA-256 pseudonyms: ${automation.stablePseudonyms}`,
       ].join("\n") + "\n",
     );
     return 0;
-  } catch {
+  } catch (error) {
+    if (error instanceof AuditIncompleteError) {
+      process.stderr.write(
+        "Personal-data audit incomplete: a requested Git ref or reachable object could not be inspected; no audit values were printed.\n",
+      );
+      return 2;
+    }
     process.stderr.write(
       "Personal-data audit incomplete: a Git inspection operation failed; no audit values were printed.\n",
     );

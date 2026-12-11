@@ -95,6 +95,39 @@ describe("redactString", () => {
       '{"id_token":"[REDACTED]","player_token":"[REDACTED]","session_token":"[REDACTED]"}',
     );
   });
+
+  it("redacts identifiers embedded in free-form text", () => {
+    const input =
+      "request failed for account_id=12345678, playerId=player-secret, " +
+      "identityId=identity-secret, and email=operator@example.invalid";
+    const out = redactString(input);
+
+    assert.doesNotMatch(out, /12345678|player-secret|identity-secret|operator@example\.invalid/);
+    assert.match(out, /account_id=\[REDACTED-ID\]/);
+    assert.match(out, /playerId=\[REDACTED-ID\]/);
+    assert.match(out, /identityId=\[REDACTED-ID\]/);
+    assert.match(out, /email=\[REDACTED\]/);
+  });
+
+  it("redacts compound sensitive assignments and quoted or escaped identifiers", () => {
+    const compounds =
+      "sessionId=session-secret authHeader=header-secret " +
+      "emailAddress=operator@example.invalid cookie=session-cookie " +
+      "receiptData=receipt-secret requestSignature=signature-secret";
+    const compoundOut = redactString(compounds);
+    assert.doesNotMatch(
+      compoundOut,
+      /session-secret|header-secret|operator@example\.invalid|session-cookie|receipt-secret|signature-secret/,
+    );
+
+    const quoted = String.raw`'account_id':12345678 "player_id"=987654321 account_id=\"11112222\" password=\"password-suffix\"`;
+    const quotedOut = redactString(quoted);
+    assert.doesNotMatch(quotedOut, /12345678|987654321|11112222|password-suffix/);
+    assert.match(quotedOut, /'account_id':\[REDACTED-ID\]/);
+    assert.match(quotedOut, /"player_id"=\[REDACTED-ID\]/);
+    assert.match(quotedOut, /account_id=\\"\[REDACTED-ID\]\\"/);
+    assert.match(quotedOut, /password=\\"\[REDACTED\]\\"/);
+  });
 });
 
 describe("redactValue", () => {
@@ -114,6 +147,46 @@ describe("redactValue", () => {
     assert.equal(out.nested.refreshToken, "[REDACTED]");
     assert.equal(out.nested.harmless, 1);
     assert.equal(out.keep, "ok");
+  });
+
+  it("redacts compound credential and account identity keys", () => {
+    const out = redactValue({
+      access_token: "access-secret",
+      refreshToken: "refresh-secret",
+      apiKey: "api-secret",
+      client_secret: "client-secret",
+      sessionId: "session-value",
+      session_cookie: "cookie-value",
+      authorizationHeader: "authorization-header-value",
+      authHeader: "auth-header-value",
+      accountId: "account-value",
+      player_id: "player-value",
+      allianceId: "alliance-value",
+      emailAddress: "operator@example.invalid",
+      identityId: "identity-value",
+      receiptData: "receipt-value",
+      sig: "signature-value",
+      requestSignature: { algorithm: "hmac", value: "signature-object-value" },
+      privateKey: ["private-key-part-1", "private-key-part-2"],
+      username: "operator-name",
+      user: { id: "user-id-value", name: "private-name" },
+      nested: {
+        email: "operator@example.invalid",
+        session_id: "nested-session-value",
+        harmless: "ok",
+      },
+      author: "release-bot",
+    }) as Record<string, unknown>;
+
+    for (const [key, value] of Object.entries(out)) {
+      if (key !== "nested" && key !== "author") assert.equal(value, "[REDACTED]");
+    }
+    assert.deepEqual(out.nested, {
+      email: "[REDACTED]",
+      session_id: "[REDACTED]",
+      harmless: "ok",
+    });
+    assert.equal(out.author, "release-bot");
   });
 
   it("returns the same string when no JWT pattern present", () => {

@@ -70,12 +70,16 @@ Provision these resources in an owner-controlled Azure subscription:
   only after owner authorization and authenticates with a randomly generated
   shared key.
 
-The relay keeps its single login session in process memory. Configure its
-maximum replica count as **1**; scaling to multiple instances would route the
-start and verification requests to different in-memory session stores. A
-restart cancels the active login, which the operator can safely restart.
-Keeping a replica warm may incur charges. Container Apps, storage, and network
-usage may have costs; no resources are created by this implementation.
+The relay keeps its single login session in process memory for 10 minutes.
+Configure its maximum replica count as **1**; scaling to multiple instances
+would route the start and verification requests to different in-memory session
+stores. A restart or scale-to-zero event cancels the active login, so
+`minReplicas: 0` is not safe until the session state is externalized or a
+validated scaling policy preserves the full 10-minute verification window.
+Until then, use local `npm run recover-auth` for the zero-cost path or obtain
+explicit owner approval for a warm relay and its charges. Container Apps,
+storage, and network usage may have costs; no resources are created by this
+implementation.
 
 Set these Container App settings as secrets (never as public app settings):
 
@@ -125,9 +129,10 @@ tokens, access keys or account contents in Actions variables, logs or evidence.
 Create a federated credential for the read identity with audience
 `api://AzureADTokenExchange` and subject
 `repo:Jamula/stfc:ref:refs/heads/main`. Grant it `Storage Blob Data Reader`
-scoped to the token container. The scheduled workflows download the Blob to a
-runner temporary file, restrict its permissions, use `STFC_ACCOUNTS_FILE`, and
-remove the file after the account list has been loaded.
+scoped to the token container. The scheduled redeemer and manual Discord
+monitor download the Blob to a runner temporary file, restrict its permissions,
+use `STFC_ACCOUNTS_FILE`, and remove the file after the account list has been
+loaded.
 
 For recovery, `redeem.yml` uses the existing `STFC_ACCOUNTS` GitHub secret
 only when all six Azure variables are absent or empty. It validates the whole
@@ -139,8 +144,44 @@ values. This preflight cannot verify that the identity, federation, container
 privacy or Blob permissions actually work; those require authorized live checks.
 `discord-monitor.yml` still requires Azure configuration.
 
+| Scheduled consumer | Canonical hosted source | Fallback boundary |
+|---|---|---|
+| `redeem.yml` | Private Azure Blob through GitHub OIDC | `STFC_ACCOUNTS` only when all six Azure variables are absent or empty; fail closed for partial or invalid configuration |
+| `discord-monitor.yml` | Private Azure Blob through GitHub OIDC | None; missing, invalid, unauthenticated or unauthorized access stops the run |
+
+### Scheduled failure, alert and recovery behavior
+
+- `discord-monitor.yml` fails its preflight when any Azure variable is missing
+  or malformed. `redeem.yml` fails on partial or invalid Azure configuration,
+  but selects its bounded legacy fallback only when all six Azure variables are
+  absent or empty. Both workflows write failure annotations and summaries that
+  name only variable names, skip unauthorized token use and never log variable
+  or token-file values.
+- A configured but rejected OIDC credential or Blob permission fails
+  `azure/login` or the download step respectively. GitHub Actions then exposes
+  the failed run and skips the token consumer; this is a source-access failure,
+  not a successful empty Discord scan. Token-file cleanup still runs.
+- A completed monitor run with no new messages is not proof that Azure source
+  access works unless that run visibly completed Azure login, token download
+  and Discord ingestion. Discord and state-write failures have distinct exit
+  and summary signals documented in `docs/DISCORD-BOT-SETUP.md`.
+- Recovery requires an approved configuration or identity fix followed by a
+  scheduled run or separately authorized manual rerun. Never add, replace or
+  broaden a fallback in response to a partial configuration failure.
+- Production acceptance still requires a redacted successful run URL showing
+  Azure login, the private Blob read and bounded ingestion for the approved
+  channel scope, plus a matching non-empty `automation-state` commit containing
+  the expected digest, cursor and candidate/tip state. Record interaction or
+  channel identifiers only as authorized; never publish private messages,
+  credentials, account tokens or Blob contents. A green run with skipped
+  steps, or an empty scan, does not satisfy this evidence requirement.
+
 This fallback does not refresh expired tokens. Without a current complete
 account backup, do not replace `STFC_ACCOUNTS` with a single refreshed account.
+Dead-token creation and automatic-resolution comments record whether the run
+selected Azure Blob through OIDC or the legacy secret fallback. A successful
+legacy-fallback run is not evidence that Azure identity, federation, Blob
+authorization, or the canonical store's contents work.
 The local capture helper requires that backup and independently verified
 account identity; enter login credentials and OTP only in the official browser.
 
@@ -214,7 +255,8 @@ identity is separate from both GitHub identities.
 
 ## Build and verification
 
-From the repository root, build both images with Node version 24:
+From the repository root, build both images with the Node 26 version from the
+root `.nvmrc`:
 
 ```bash
 docker build --build-arg NODE_VERSION=26 -f pwa-token-api/Dockerfile -t stfc-token-api .

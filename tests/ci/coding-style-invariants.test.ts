@@ -379,7 +379,7 @@ describe("coding style & repository manifest invariants", () => {
 
     const trackedPaths = lsFiles.stdout.split("\0").filter(Boolean);
     const agentHistoryPaths = trackedPaths.filter((file) =>
-      /^\.squad\/agents\/[^/]+\/history\.md$/i.test(file.replace(/\\/g, "/")),
+      /^(?:\.squad\/agents|agents)\/[^/]+\/history\.md$/i.test(file.replace(/\\/g, "/")),
     );
     assert.deepEqual(
       agentHistoryPaths,
@@ -387,17 +387,22 @@ describe("coding style & repository manifest invariants", () => {
       "Tracked .squad/agents/*/history.md files are private state and must not be published",
     );
 
-    const checkIgnore = spawnSync(
-      "git",
-      ["check-ignore", "--no-index", "-q", "--", ".squad/agents/example/history.md"],
-      { cwd: REPO_ROOT },
-    );
-    assert.ifError(checkIgnore.error);
-    assert.equal(
-      checkIgnore.status,
-      0,
-      ".squad/agents/*/history.md must remain gitignored",
-    );
+    for (const ignoredPath of [
+      ".squad/agents/example/history.md",
+      "agents/example/history.md",
+    ]) {
+      const checkIgnore = spawnSync(
+        "git",
+        ["check-ignore", "--no-index", "-q", "--", ignoredPath],
+        { cwd: REPO_ROOT },
+      );
+      assert.ifError(checkIgnore.error);
+      assert.equal(
+        checkIgnore.status,
+        0,
+        `${ignoredPath} must remain gitignored`,
+      );
+    }
   });
 
   it("keeps local OCR POC screenshots gitignored and prevents screenshot/video binaries under data/crew and tests", () => {
