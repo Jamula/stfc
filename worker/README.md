@@ -1,6 +1,11 @@
 # stfc-discord-bridge — Cloudflare Worker
 
-A stateless Cloudflare Worker (~100 LoC) that bridges Discord slash-command interactions to GitHub Actions via `repository_dispatch`. It contains **no business logic** — it only verifies the Ed25519 signature, defers the response, and fires the dispatch. All command handling runs in GitHub Actions.
+A stateless Cloudflare Worker that bridges Discord slash-command interactions
+to GitHub Actions via `repository_dispatch`. It contains no capture or command
+business logic: it verifies the Ed25519 signature, validates the interaction
+envelope, defers the response, and fires the dispatch. Command handling runs in
+GitHub Actions; dispatch failures update the original Discord interaction with
+a retry/check-Actions message.
 
 ## How it works
 
@@ -13,6 +18,8 @@ Discord API  ──POST──►  Cloudflare Worker (this)
                     1. Verify Ed25519 signature
                     2. Respond {type:5} in <3s   ──►  Discord: "Bot is thinking..."
                     3. ctx.waitUntil(GH dispatch)
+                                │
+                    failure → PATCH original interaction
                                 │
                                 ▼
                     GitHub Actions (repository_dispatch: discord-command)
@@ -150,7 +157,7 @@ gh secret set CLOUDFLARE_ACCOUNT_ID --repo Jamula/stfc
 
 ```bash
 cd worker
-npm test          # runs all 8 tests via vitest
+npm test          # runs the Worker Vitest suite
 npm run typecheck # tsc --noEmit
 ```
 
@@ -160,6 +167,8 @@ Tests cover:
 - Stale timestamp (>5 min skew) → 401
 - Corrupted Ed25519 signature → 401
 - APPLICATION_COMMAND (type 2) → deferred type 5 + correct GH dispatch payload
+- GH dispatch failures and exceptions → original interaction updated
+- `/game-state` allowlist, CDN attachment, note, and payload validation
 - Unknown interaction type → 400
 
 ## Environment

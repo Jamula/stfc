@@ -691,6 +691,13 @@ a linked `automation-state` worktree as its working repository:
 `/redeem-status` reads current history and `/game-state` reads/writes current
 game-state. `storage-size-monitor.yml` checks out that live ref directly.
 
+The Cloudflare Worker replies to Discord with a deferred interaction first, then
+dispatches the command through `repository_dispatch`. If GitHub dispatch fails
+or throws, the Worker best-effort patches the original interaction to say that
+dispatch could not be confirmed and that Actions must be checked before a retry.
+This closes the repository-owned gap where a failed dispatch otherwise left the
+initial "Bot is thinking" response indefinitely without a handler run.
+
 **Writer serialization.**
 `redeem.yml`, `discord-monitor.yml` and the one-time `refresh-token.yml` share one
 `stfc-gift-redeemer` concurrency group (`cancel-in-progress: false`) so their

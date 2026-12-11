@@ -402,11 +402,10 @@ therefore does not prove R2 publication succeeded.
 The R2 object is private, but the dated metadata, lineage, manifest, commit
 message, uploader identity, guild/channel identifiers, note, source URL, and
 R2 key are committed to the public repository's `automation-state` branch.
-The current handler sends `member_handle`, while the lineage reader currently
-uses `uploader_handle` and falls back to the numeric Discord user ID, so
-operators should not assume the Discord username is present. Keep screenshots
-and real account information out of Git, and use only public-safe, minimized
-metadata unless public disclosure is explicitly intended.
+The current Worker sends `uploader_handle`; the handler accepts legacy
+`member_handle` payloads and falls back to the numeric Discord user ID. Keep
+screenshots and real account information out of Git, and use only public-safe,
+minimized metadata unless public disclosure is explicitly intended.
 
 Real screenshots must not be added to Git, issue comments, PR descriptions,
 or public chat. The repository `.gitignore` excludes the operator POC folders

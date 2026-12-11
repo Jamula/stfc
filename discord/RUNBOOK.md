@@ -317,7 +317,7 @@ enabled in this server.” before GitHub receives a dispatch.
 ### Cloudflare R2 Game-State Keys (`CLOUDFLARE_R2_ACCESS_KEY_ID`, `CLOUDFLARE_R2_SECRET_ACCESS_KEY`)
 - **Bucket:** `stfc-game-state` (private, automatic region placement)
 - **Rotation schedule:** Annually, or when team membership changes
-- **Retention:** Forever for this slice. A 90-day archive tier is not implemented; keep issue #164 open until its lifecycle policy is provisioned.
+- **Retention:** `owner-decision-pending` for this slice. A 90-day archive tier is not implemented; keep issue #164 open until its lifecycle policy is provisioned.
 - **Procedure:**
   1. Generate an R2 API token/key pair scoped to write the `stfc-game-state` bucket
   2. Update GitHub repo secrets:
@@ -424,9 +424,14 @@ wrangler tail
 ```
 
 This streams live logs from the Worker. When you invoke a slash command in Discord, you should see:
-- `Received interaction type: 2` (APPLICATION_COMMAND)
-- `Dispatching to GitHub...`
-- `GitHub dispatch succeeded` or error details
+- No routine success log is required; the Worker returns the deferred response and
+  dispatches silently after verification.
+- `gh dispatch failed: <status>` or `gh dispatch threw: <error-name>` if the
+  GitHub dispatch fails. The Worker then best-effort edits the original
+  interaction with a retry/check-Actions message.
+- `discord dispatch-failure follow-up failed: <status>` or
+  `discord dispatch-failure follow-up threw: <error-name>` if that recovery
+  message could not be delivered.
 
 ### GitHub Workflow Logs
 
@@ -453,7 +458,14 @@ Use Discord's slash-command picker to attach one file and optionally add a capti
 
 The `file` option is required; `note` is optional and is truncated to 200 characters by the Worker. The handler sanitizes and truncates the persisted note to 120 characters. The command is registered with `default_member_permissions: "8"` (Administrator) as Discord's default command permission. Server administrators can override that permission for other users or roles; the Worker checks the guild allowlist, not the invoking user's permissions. Both the Worker and the handler fail closed unless the server's guild ID is in `ALLOWED_GUILD_IDS`. The attachment URL must use `cdn.discordapp.com` or `media.discordapp.net`; the handler downloads it without a Bot authorization header. Although the command description advertises images and videos, the current Worker and handler do not enforce a MIME-type allowlist.
 
-The Worker acknowledges the interaction, then dispatches it to GitHub Actions. For new captures, the handler uploads the binary to private Cloudflare R2 and commits only metadata on the `automation-state` branch (not `main`). The reply links to the daily manifest at the saved commit and includes the object's R2 key:
+The Worker acknowledges the interaction, then dispatches it to GitHub Actions.
+If that dispatch returns an error or throws, the Worker edits the original
+Discord interaction with a best-effort message asking the operator to check
+Actions before retrying; no handler success or upload should be inferred from
+the initial deferred acknowledgement. For new captures, the handler uploads the
+binary to private Cloudflare R2 and commits only metadata on the
+`automation-state` branch (not `main`). The successful reply links to the daily
+manifest at the saved commit and includes the object's R2 key:
 
 ```text
 R2 key: YYYY-MM-DD/HHMMSSmmm-<sanitized-filename>
@@ -486,7 +498,7 @@ Each companion `.lineage.json` currently has this shape:
 }
 ```
 
-`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. The Worker sends the canonical `uploader_handle` field and a legacy-compatible `member_handle`; the handler prefers `uploader_handle`, then `member_handle`, then the numeric member ID. Reserved Discord-bot-token and GitHub-token-shaped handles fall back to the numeric uploader ID. The Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`. The handler names the filename fields `filename_original` and `filename_stored`.
+`_index.json` contains a `files` array with one entry per capture: `filename`, `captured_at`, `uploader`, `note`, and `size_bytes`. It is updated through a temporary file and rename. The Worker sends the canonical `uploader_handle` field; the handler also accepts a legacy `member_handle` before falling back to the numeric member ID. Reserved Discord-bot-token and GitHub-token-shaped handles fall back to the numeric uploader ID. The Worker does not send a Discord message ID, so `discord_message_id` is `null` and `source_url` ends in `/...`. The handler names the filename fields `filename_original` and `filename_stored`.
 
 `manifest.json` declares the effective `bucket` and a `files` array with R2 bucket/key, SHA-256, size, content type, capture metadata, `access: "signed-url-required"`, `retention: "owner-decision-pending"`, and a retrieval verification marker. Access requires signed URLs; the manifest URL does not expose a public binary URL. The default bucket is `stfc-game-state`; set the non-secret repository variable `STFC_GAME_STATE_R2_BUCKET` to override it (an unset/empty value uses the default). All entries in a daily manifest must use that bucket. A same-day bucket change or mixed-bucket manifest fails before download/upload or metadata writes; keep the day's existing bucket or explicitly migrate its objects and metadata.
 

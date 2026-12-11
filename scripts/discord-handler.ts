@@ -932,7 +932,30 @@ async function signedR2Request({
           },
         );
       }
-      const bytes = Buffer.from(await response.arrayBuffer());
+      if (typeof response.arrayBuffer !== "function") {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: retrieved object has no byte body; object location: ${config.bucket}/${key}; cleanup: not attempted`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${config.bucket}/${key}`,
+            cleanupOutcome: "not attempted",
+          },
+        );
+      }
+      let bytes: Buffer;
+      try {
+        bytes = Buffer.from(await response.arrayBuffer());
+      } catch (error: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 verification failed: retrieved object body could not be read; object location: ${config.bucket}/${key}; cleanup: not attempted`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${config.bucket}/${key}`,
+            cleanupOutcome: "not attempted",
+            cause: error,
+          },
+        );
+      }
       return {
         bucket: config.bucket,
         key,
@@ -994,39 +1017,6 @@ async function signedR2Request({
         );
       }
       throw new Error(failure);
-    }
-
-    if ((r2Method as string) === "GET") {
-      if (typeof response.arrayBuffer !== "function") {
-        throw new R2VerificationFailureError(
-          `R2 verification failed: retrieved object has no byte body; object location: ${config.bucket}/${key}; cleanup: not attempted`,
-          {
-            preserveObject: true,
-            recoveryLocation: `${config.bucket}/${key}`,
-            cleanupOutcome: "not attempted",
-          },
-        );
-      }
-      let retrievedBuffer: Buffer;
-      try {
-        retrievedBuffer = Buffer.from(await response.arrayBuffer());
-      } catch (error: unknown) {
-        throw new R2VerificationFailureError(
-          `R2 verification failed: retrieved object body could not be read; object location: ${config.bucket}/${key}; cleanup: not attempted`,
-          {
-            preserveObject: true,
-            recoveryLocation: `${config.bucket}/${key}`,
-            cleanupOutcome: "not attempted",
-            cause: error,
-          },
-        );
-      }
-      return {
-        bucket: config.bucket,
-        key,
-        sha256: sha256Hex(retrievedBuffer),
-        size: retrievedBuffer.byteLength,
-      };
     }
 
     return { bucket: config.bucket, key, sha256: payloadHash, size: buffer.byteLength };
@@ -1734,26 +1724,6 @@ async function handleGameStateCommand({
           cause: error,
         },
       );
-    }
-    if (
-      error instanceof Error &&
-      /body stream lost/.test(error.message)
-    ) {
-      throw new R2VerificationFailureError(
-        `R2 verification failed: retrieved object body could not be read; object location: ${r2Config.bucket}/${r2Key}; cleanup: not attempted`,
-        {
-          preserveObject: true,
-          recoveryLocation: `${r2Config.bucket}/${r2Key}`,
-          cleanupOutcome: "not attempted",
-          cause: error,
-        },
-      );
-    }
-    if (
-      error instanceof R2VerificationFailureError ||
-      (error instanceof Error && /R2 verification failed/.test(error.message))
-    ) {
-      throw error;
     }
     try {
       await deleteR2Object({
