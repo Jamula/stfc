@@ -2499,11 +2499,27 @@ async function retireStaleMigrationGuard(guardPath: string): Promise<boolean> {
         return false;
       }
     }
-    const current = await lstat(guardPath);
-    if (current.dev !== info.dev || current.ino !== info.ino) {
+    const retiredPath = `${guardPath}.stale-${process.pid}-${randomUUID()}`;
+    await rename(guardPath, retiredPath);
+    const retiredInfo = await lstat(retiredPath);
+    if (retiredInfo.dev !== info.dev || retiredInfo.ino !== info.ino) {
+      try {
+        await rename(retiredPath, guardPath);
+      } catch (error: unknown) {
+        if (
+          !(
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "EEXIST"
+          )
+        ) {
+          throw error;
+        }
+      }
       return false;
     }
-    await rm(guardPath, { force: true });
+    await rm(retiredPath, { force: true });
     return true;
   } catch (error: unknown) {
     if (
@@ -2605,11 +2621,28 @@ async function retireStaleMigrationLock(lockPath: string): Promise<boolean> {
       stableJson({ version: 1, pid: process.pid }),
     );
     await guardHandle.sync();
-    const current = await lstat(lockPath);
-    if (current.dev !== ownerInode.dev || current.ino !== ownerInode.ino) {
+    await rename(lockPath, stalePath);
+    const retiredInfo = await lstat(stalePath);
+    if (
+      retiredInfo.dev !== ownerInode.dev ||
+      retiredInfo.ino !== ownerInode.ino
+    ) {
+      try {
+        await rename(stalePath, lockPath);
+      } catch (error: unknown) {
+        if (
+          !(
+            error &&
+            typeof error === "object" &&
+            "code" in error &&
+            error.code === "EEXIST"
+          )
+        ) {
+          throw error;
+        }
+      }
       return false;
     }
-    await rename(lockPath, stalePath);
     await rm(stalePath, { force: true });
     return true;
   } catch (error: unknown) {
@@ -2732,7 +2765,7 @@ async function withExecutionFileLock<T>(
     }
   }
   const sharedLockPath = path.join(
-    tmpdir(),
+    path.dirname(executionPath),
     `stfc-migration-lifecycle-${sha256Hex(identity)}.lock`,
   );
   const sharedLock = await acquireMigrationLock(sharedLockPath, identity);
