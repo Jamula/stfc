@@ -510,9 +510,10 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.deepEqual(gitCalls, []);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
   });
 
   it("game-state rejects R2 size mismatches and cleans up the uploaded object", async () => {
@@ -559,8 +560,9 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object size mismatch/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
   });
 
   it("game-state handles GET 404 and cleanup of a missing R2 object", async () => {
@@ -602,8 +604,9 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: status 404/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
   });
 
   it("game-state preserves an R2 object and records a reservation after GET timeout", async () => {
@@ -711,7 +714,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.match(discordPatch, /R2 verification failed: network unavailable/);
   });
 
-  it("game-state preserves an R2 object and reservation after a verification mismatch", async () => {
+  it("game-state deletes an R2 object after a verification mismatch", async () => {
     const mem = createMemFs();
     let discordPatch = "";
     const r2Methods: string[] = [];
@@ -747,7 +750,7 @@ describe("scripts/discord-handler.ts", () => {
               text: async () => "",
             };
           }
-          return { ok: true, status: 200, text: async () => "" };
+          return { ok: true, status: init.method === "DELETE" ? 204 : 200, text: async () => "" };
         }
         discordPatch = String(init.body ?? "");
         return { ok: true, status: 200, text: async () => "{}" };
@@ -757,10 +760,11 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
-    assert.match(discordPatch, /object location: stfc-game-state\/2026-06-02\/064800000-state\.png/);
-    assert.match(discordPatch, /cleanup: pending/);
+    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.equal(mem.files.size, 0);
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
@@ -927,7 +931,7 @@ describe("scripts/discord-handler.ts", () => {
               ok: true,
               status: 200,
               arrayBuffer: async () => {
-                throw new Error("body stream lost");
+                throw new Error("socket closed before the response body completed");
               },
               text: async () => "",
             };
@@ -942,8 +946,53 @@ describe("scripts/discord-handler.ts", () => {
     });
 
     assert.equal(code, 1);
-     assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object body could not be read/);
+    assert.match(discordPatch, /cleanup: not attempted/);
+  });
+
+  it("game-state preserves an R2 object when the verification response has no byte reader", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async () => "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return { ok: true, status: 200, text: async () => "" };
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.match(discordPatch, /retrieved object has no byte body/);
+    assert.match(discordPatch, /cleanup: not attempted/);
   });
 
   it("game-state same-second same-name uploads get unique filenames — no collision", async () => {
