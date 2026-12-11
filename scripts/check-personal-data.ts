@@ -461,7 +461,7 @@ export function scanBlobEmailAndCredentialSummary(cwd: string): {
   };
 }
 
-function getAutomationStateSummary(cwd: string): {
+function getAutomationStateSummary(cwd: string, usePublicAuditRefs: boolean): {
   present: boolean;
   historyRows: number;
   stablePseudonyms: number;
@@ -470,11 +470,13 @@ function getAutomationStateSummary(cwd: string): {
 } {
   let refs = "";
   let resolvedRef = "";
-  for (const candidate of [
-    `${PUBLIC_AUDIT_REF_PREFIX}heads/automation-state`,
-    "refs/remotes/origin/automation-state",
-    "refs/heads/automation-state",
-  ]) {
+  const candidates = usePublicAuditRefs
+    ? [`${PUBLIC_AUDIT_REF_PREFIX}heads/automation-state`]
+    : [
+        "refs/remotes/origin/automation-state",
+        "refs/heads/automation-state",
+      ];
+  for (const candidate of candidates) {
     try {
       refs = git(cwd, ["show-ref", "--verify", "--hash", candidate]).trim();
       if (refs) {
@@ -653,9 +655,15 @@ function main(): number {
   try {
     if (refreshPublicRefs) {
       git(cwd, [
+        "-c",
+        "fetch.pruneTags=false",
+        "-c",
+        "remote.origin.pruneTags=false",
         "fetch",
         "--prune",
+        "--no-prune-tags",
         "--no-tags",
+        "--refmap=",
         "--force",
         "origin",
         `+refs/heads/*:${PUBLIC_AUDIT_REF_PREFIX}heads/*`,
@@ -664,6 +672,11 @@ function main(): number {
         `+refs/pull/*/head:${PUBLIC_AUDIT_REF_PREFIX}pull/*/head`,
         `+refs/pull/*/merge:${PUBLIC_AUDIT_REF_PREFIX}pull/*/merge`,
       ], { maxBuffer: 100 * 1024 * 1024 });
+    } else if (usesPublicAuditRefs(cwd)) {
+      process.stderr.write(
+        "Personal-data audit incomplete: a prior audit namespace exists; rerun with --refresh-public-refs to verify current remote refs.\n",
+      );
+      return 2;
     }
 
     const inventoryRefs = getInventoryRefs(cwd);
@@ -678,7 +691,8 @@ function main(): number {
       return 2;
     }
 
-    const agentHistoryRefs = getAgentHistoryRefs(cwd, { includePull: false });
+    const agentHistoryRefs = getAgentHistoryRefs(cwd, { includePull: true });
+    const pullAgentHistoryRefs = agentHistoryRefs.filter(isPullRef);
     const publicBranchAndTagAgentHistoryRefs = agentHistoryRefs.filter(
       (ref) => !isPullRef(ref) && !isNotesRef(ref),
     );
@@ -695,7 +709,7 @@ function main(): number {
       return 1;
     }
 
-    if (refSummaryOnly || failOnAllAgentHistory || failOnReleaseRefs) {
+    if (refSummaryOnly) {
       process.stdout.write(
         [
           "Personal-data ref audit (values redacted)",
@@ -704,6 +718,7 @@ function main(): number {
           `Pull refs: ${pullRefCount}`,
           `Notes refs: ${notesRefCount}`,
           `Refs with tracked agent-history paths: ${agentHistoryRefs.length}`,
+          `Inventory-only pull refs with tracked agent-history paths: ${pullAgentHistoryRefs.length}`,
           `Release branch/tag/HEAD refs with tracked agent-history paths: ${releaseAgentHistoryRefs.length}`,
           `Strict public branch/tag/HEAD refs with tracked agent-history paths: ${publicBranchAndTagAgentHistoryRefs.length}`,
         ].join("\n") + "\n",
@@ -733,7 +748,7 @@ function main(): number {
     const committer = getIdentityCounts(cwd, "%ce");
     const blobs = scanBlobEmailAndCredentialSummary(cwd);
     const payloads = scanReachablePayloadSummary(cwd);
-    const automation = getAutomationStateSummary(cwd);
+    const automation = getAutomationStateSummary(cwd, usesPublicAuditRefs(cwd));
 
     process.stdout.write(
       [
@@ -745,6 +760,7 @@ function main(): number {
         `Reachable commits: ${commitCount}`,
         `Reachable objects: ${reachableObjectCount}`,
         `Refs with tracked agent-history paths: ${agentHistoryRefs.length}`,
+        `Inventory-only pull refs with tracked agent-history paths: ${pullAgentHistoryRefs.length}`,
         `Release branch/tag/HEAD refs with tracked agent-history paths: ${releaseAgentHistoryRefs.length}`,
         `Strict public branch/tag/HEAD refs with tracked agent-history paths: ${publicBranchAndTagAgentHistoryRefs.length}`,
         `Reachable agent-history paths: ${reachableAgentHistory ? "present" : "absent"}`,

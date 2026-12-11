@@ -253,7 +253,10 @@ test("strict public-ref audit fails for a non-main branch without printing its r
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-public-branch-audit-"));
   const env = isolatedGitEnv();
   try {
-    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["init", "--quiet", "--initial-branch=fixture"], {
+      cwd: tempRoot,
+      env,
+    });
     execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
     execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
       cwd: tempRoot,
@@ -334,11 +337,35 @@ test("public-ref refresh preserves developer-local refs", () => {
       cwd: localRoot,
       env,
     });
+    execFileSync(
+      "git",
+      ["config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*"],
+      { cwd: localRoot, env },
+    );
+    execFileSync(
+      "git",
+      ["config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/heads/*"],
+      { cwd: localRoot, env },
+    );
+    execFileSync("git", ["config", "fetch.pruneTags", "true"], {
+      cwd: localRoot,
+      env,
+    });
+    execFileSync("git", ["config", "remote.origin.pruneTags", "true"], {
+      cwd: localRoot,
+      env,
+    });
     execFileSync("git", ["push", "--quiet", "origin", "HEAD:refs/heads/main"], {
       cwd: localRoot,
       env,
     });
     execFileSync("git", ["tag", "developer-local"], { cwd: localRoot, env });
+    execFileSync("git", ["branch", "developer-local"], { cwd: localRoot, env });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/remotes/origin/automation-state", "HEAD"],
+      { cwd: localRoot, env },
+    );
 
     const run = spawnSync(
       process.execPath,
@@ -358,6 +385,132 @@ test("public-ref refresh preserves developer-local refs", () => {
         ["rev-parse", "--verify", "refs/tags/developer-local"],
         { cwd: localRoot, env },
       ));
+    assert.doesNotThrow(() =>
+      execFileSync(
+        "git",
+        ["rev-parse", "--verify", "refs/heads/developer-local"],
+        { cwd: localRoot, env },
+      ));
+
+    const full = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--refresh-public-refs",
+      ],
+      { cwd: localRoot, encoding: "utf8", env },
+    );
+    assert.ifError(full.error);
+    assert.equal(full.status, 0, full.stderr);
+    assert.match(full.stdout, /Automation-state branch: absent/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit rejects reuse of a stale audit namespace without refresh", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-stale-audit-namespace-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/stfc-privacy-audit/origin/heads/main", "HEAD"],
+      { cwd: tempRoot, env },
+    );
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--fail-on-release-refs",
+        "--ref-summary-only",
+      ],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 2);
+    assert.match(run.stderr, /--refresh-public-refs/);
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test("public-ref audit includes retained pull refs in findings", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-pull-ref-audit-"));
+  const env = isolatedGitEnv();
+  try {
+    execFileSync("git", ["init", "--quiet"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.name", "Privacy Test"], { cwd: tempRoot, env });
+    execFileSync("git", ["config", "user.email", "privacy-test@example.invalid"], {
+      cwd: tempRoot,
+      env,
+    });
+    writeFileSync(path.join(tempRoot, "clean.txt"), "clean\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "clean state"], {
+      cwd: tempRoot,
+      env,
+    });
+    const clean = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: tempRoot,
+      encoding: "utf8",
+      env,
+    }).trim();
+    execFileSync("git", ["update-ref", "refs/remotes/origin/main", clean], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync("git", ["checkout", "--quiet", "--detach", clean], {
+      cwd: tempRoot,
+      env,
+    });
+    const historyDir = path.join(tempRoot, "agents", "example");
+    mkdirSync(historyDir, { recursive: true });
+    writeFileSync(path.join(historyDir, "history.md"), "retained pull history\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
+    execFileSync("git", ["commit", "--quiet", "-m", "private pull ref"], {
+      cwd: tempRoot,
+      env,
+    });
+    execFileSync(
+      "git",
+      ["update-ref", "refs/remotes/origin/pull/1/head", "HEAD"],
+      { cwd: tempRoot, env },
+    );
+    execFileSync("git", ["checkout", "--quiet", "--detach", clean], {
+      cwd: tempRoot,
+      env,
+    });
+
+    const run = spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--ref-summary-only",
+      ],
+      { cwd: tempRoot, encoding: "utf8", env },
+    );
+    assert.ifError(run.error);
+    assert.equal(run.status, 0, run.stderr);
+    assert.match(run.stdout, /Refs with tracked agent-history paths: 1/);
+    assert.match(
+      run.stdout,
+      /Inventory-only pull refs with tracked agent-history paths: 1/,
+    );
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -583,7 +736,7 @@ test("standalone audit scans nested annotated-tag payloads once", () => {
   }
 });
 
-test("standalone audit rejects shallow history", () => {
+test("enforcement audit rejects shallow history instead of returning after tip checks", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-shallow-audit-"));
   const env = isolatedGitEnv();
@@ -606,7 +759,10 @@ test("standalone audit rejects shallow history", () => {
 
     const run = spawnSync(
       process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts")],
+      [
+        path.join(repoRoot, "scripts", "check-personal-data.ts"),
+        "--fail-on-release-refs",
+      ],
       { cwd: tempRoot, encoding: "utf8", env },
     );
     assert.ifError(run.error);

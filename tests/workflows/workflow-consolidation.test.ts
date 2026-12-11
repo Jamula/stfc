@@ -1131,14 +1131,11 @@ describe("workflow consolidation", () => {
     const release = workflows.find(({ file }) => file === "release.yml");
     assert.ok(release, "release.yml must exist");
     const releaseCondition = String(release.workflow.jobs?.release?.if ?? "");
-    for (const required of [
-      "github.event_name == 'workflow_dispatch'",
-      "github.ref == 'refs/heads/main'",
-      "github.actor == 'cyrusjamula'",
-      "github.triggering_actor == 'cyrusjamula'",
-    ]) {
-      assert.match(releaseCondition, new RegExp(required.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    }
+    assert.equal(
+      releaseCondition.replace(/\s+/g, " ").trim(),
+      "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && github.actor == 'cyrusjamula' && github.triggering_actor == 'cyrusjamula'",
+      "release publication must require the exact owner-only dispatch condition",
+    );
     assert.doesNotMatch(releaseCondition, /run_attempt/, "owner reruns must be recoverable");
     const triggers = (release.workflow.on ?? {}) as Record<string, unknown>;
     assert.deepEqual(Object.keys(triggers), ["workflow_dispatch"]);
@@ -1197,6 +1194,9 @@ describe("workflow consolidation", () => {
     assert.match(releaseState.run, /tag_exists=/);
     assert.match(releaseState.run, /release_exists=/);
     assert.match(releaseState.run, /gh release view/);
+    assert.match(releaseState.run, /--json isDraft --jq \.isDraft/);
+    assert.match(releaseState.run, /release not found/);
+    assert.match(releaseState.run, /case "\$IS_DRAFT" in[\s\S]*true\)/);
     assert.equal(
       steps.find((step) => step.name === "Create git tag")?.if,
       "steps.release_state.outputs.tag_exists == 'false'",
@@ -1255,6 +1255,95 @@ describe("workflow consolidation", () => {
       "CHANGELOG.md": "## [0.2.0-rc.1] - not-a-date\n",
     }), 0);
   });
+
+  it(
+    "rejects draft and unclassifiable release states while accepting strict not-found",
+    (t) => {
+      const bash = spawnSync("bash", ["--version"], { encoding: "utf8" });
+      if (process.platform === "win32" && bash.status !== 0) {
+        t.skip("Bash is required to exercise the Ubuntu release workflow");
+        return;
+      }
+      assert.equal(bash.status, 0, "Bash must be available to test the release workflow");
+
+      const release = workflows.find(({ file }) => file === "release.yml");
+      const step = release?.workflow.jobs?.release?.steps?.find(
+        (candidate) => candidate.name === "Inspect tag and release state",
+      );
+      assert.ok(step?.run, "release state inspection script must exist");
+
+      const tempRoot = mkdtempSync(path.join(process.cwd(), ".release-state-test-"));
+      const bin = path.join(tempRoot, "bin");
+      const output = path.join(tempRoot, "github-output");
+      mkdirSync(bin, { recursive: true });
+      try {
+        const git = path.join(bin, "git");
+        writeFileSync(
+          git,
+          [
+            "#!/bin/sh",
+            "if [ \"$1\" = \"rev-parse\" ]; then exit 1; fi",
+            "exit 99",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        const gh = path.join(bin, "gh");
+        writeFileSync(
+          gh,
+          [
+            "#!/bin/sh",
+            'case "$FAKE_RELEASE_STATE" in',
+            "  published) printf 'false\\n' ;;",
+            "  draft) printf 'true\\n' ;;",
+            "  missing) printf 'release not found\\n' >&2; exit 1 ;;",
+            "  *) printf 'HTTP 403: Forbidden\\n' >&2; exit 1 ;;",
+            "esac",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        chmodSync(git, 0o755);
+        chmodSync(gh, 0o755);
+
+        const run = (state: string) =>
+          spawnSync("bash", ["-c", step.run!], {
+            encoding: "utf8",
+            env: {
+              ...process.env,
+              PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+              GITHUB_OUTPUT: output,
+              RELEASE_TAG: "v0.2.0",
+              EXPECTED_SHA: "0123456789abcdef0123456789abcdef01234567",
+              FAKE_RELEASE_STATE: state,
+            },
+          });
+
+        writeFileSync(output, "", "utf8");
+        const published = run("published");
+        assert.equal(published.status, 0, published.stderr);
+        assert.match(readFileSync(output, "utf8"), /release_exists=true/);
+
+        writeFileSync(output, "", "utf8");
+        const missing = run("missing");
+        assert.equal(missing.status, 0, missing.stderr);
+        assert.match(readFileSync(output, "utf8"), /release_exists=false/);
+
+        writeFileSync(output, "", "utf8");
+        const draft = run("draft");
+        assert.notEqual(draft.status, 0);
+        assert.match(draft.stderr, /exists as a draft/);
+
+        writeFileSync(output, "", "utf8");
+        const failure = run("failure");
+        assert.notEqual(failure.status, 0);
+        assert.match(failure.stderr, /Could not inspect/);
+        assert.match(failure.stderr, /HTTP 403/);
+      } finally {
+        rmSync(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("publishes prereleases without promoting them to latest", (t) => {
     const bash = spawnSync("bash", ["--version"], { encoding: "utf8" });

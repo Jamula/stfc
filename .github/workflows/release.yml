@@ -100,7 +100,7 @@ jobs:
             echo "tag_exists=true" >> "$GITHUB_OUTPUT"
             ACTUAL_SHA=$(git rev-list -n 1 "refs/tags/$RELEASE_TAG")
             if [ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]; then
-              echo "::error::Existing tag does not point at the checked-out release commit."
+              echo "::error::Existing tag does not point at the checked-out release commit." >&2
               exit 1
             fi
             echo "Tag $RELEASE_TAG points at the checked-out release commit."
@@ -108,11 +108,29 @@ jobs:
             echo "tag_exists=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            echo "release_exists=true" >> "$GITHUB_OUTPUT"
-            echo "GitHub Release $RELEASE_TAG already exists."
-          else
+          RELEASE_ERROR=$(mktemp)
+          trap 'rm -f "$RELEASE_ERROR"' EXIT
+          if IS_DRAFT=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2>"$RELEASE_ERROR"); then
+            case "$IS_DRAFT" in
+              false)
+                echo "release_exists=true" >> "$GITHUB_OUTPUT"
+                echo "Published GitHub Release $RELEASE_TAG already exists."
+                ;;
+              true)
+                echo "::error::GitHub Release $RELEASE_TAG exists as a draft. Publish or delete the draft before dispatching this release." >&2
+                exit 1
+                ;;
+              *)
+                echo "::error::GitHub Release $RELEASE_TAG returned an invalid draft-state response." >&2
+                exit 1
+                ;;
+            esac
+          elif grep -Eq '^(release not found|HTTP 404: Not Found([[:space:]].*)?)$' "$RELEASE_ERROR"; then
             echo "release_exists=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Could not inspect the existing GitHub Release state." >&2
+            cat "$RELEASE_ERROR" >&2
+            exit 1
           fi
 
       - name: Create git tag
