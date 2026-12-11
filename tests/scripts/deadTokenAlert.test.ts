@@ -21,7 +21,13 @@ const TITLE = "STFC token rejected — redemption is stopped until STFC_ACCOUNTS
 const REQUIRED = ["bug", "priority:p1"];
 
 const mod = await import("../../scripts/dead-token-alert.ts");
-const { parseIssues, selectAlertIssues, findAlertIssue, resolveDeadTokenAlert } = mod;
+const {
+  describeAccountTokenSource,
+  parseIssues,
+  selectAlertIssues,
+  findAlertIssue,
+  resolveDeadTokenAlert,
+} = mod;
 
 /** Shape returned by `gh issue list --json number,title,labels`. */
 function issue(
@@ -60,6 +66,26 @@ function closeRecorder(): {
   const calls: Array<{ number: number; comment: string }> = [];
   return { calls, closeIssue: (number, comment) => calls.push({ number, comment }) };
 }
+
+describe("dead-token-alert — token-source evidence", () => {
+  it("distinguishes canonical Azure Blob access from legacy secret recovery", () => {
+    assert.match(
+      describeAccountTokenSource("azure"),
+      /canonical private Azure Blob.*GitHub OIDC/i,
+    );
+    assert.match(
+      describeAccountTokenSource("secret"),
+      /legacy `STFC_ACCOUNTS` recovery fallback.*did not verify Azure Blob/i,
+    );
+  });
+
+  it("rejects an unknown token source instead of fabricating evidence", () => {
+    assert.throws(
+      () => describeAccountTokenSource("configured-somehow"),
+      /unknown account-token source/i,
+    );
+  });
+});
 
 describe("dead-token-alert — selection", () => {
   it("returns nothing when no issue matches", () => {
@@ -365,6 +391,7 @@ describe("dead-token-alert — resolve", () => {
       title: TITLE,
       requiredLabels: REQUIRED,
       runUrl: "https://github.com/Jamula/stfc/actions/runs/1",
+      tokenSource: "secret",
       listIssues: () => FIXTURE,
       closeIssue,
       log,
@@ -376,8 +403,9 @@ describe("dead-token-alert — resolve", () => {
     assert.equal(calls[0]!.number, 101);
     assert.match(
       calls[0]!.comment,
-      /Token accepted again as of https:\/\/github\.com\/Jamula\/stfc\/actions\/runs\/1 — closing automatically\./,
+      /Token accepted again from the legacy `STFC_ACCOUNTS` recovery fallback as of https:\/\/github\.com\/Jamula\/stfc\/actions\/runs\/1 — closing automatically\./,
     );
+    assert.match(calls[0]!.comment, /does not verify Azure Blob\/OIDC production access/);
     // The decoys and the duplicate are all still open.
     assert.deepEqual(
       calls.map((c) => c.number).filter((n) => n !== 101),

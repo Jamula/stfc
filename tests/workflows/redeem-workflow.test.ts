@@ -470,6 +470,30 @@ describe(".github/workflows/redeem.yml", () => {
   );
 
   it(
+    "records the selected account-token source in dead-token alerts and resolution",
+    { skip: yaml === undefined },
+    () => {
+      const createStep = getNamedStep(yaml!, "Alert on dead token");
+      const resolveStep = getNamedStep(yaml!, "Auto-resolve dead-token alert");
+
+      assert.match(
+        createStep,
+        /TOKEN_SOURCE: \$\{\{ steps\.token_source\.outputs\.source \}\}/,
+      );
+      assert.match(
+        createStep,
+        /source_evidence=\$\(node scripts\/dead-token-alert\.ts describe-source\)/,
+      );
+      assert.match(createStep, /gh issue comment "\$existing" --body-file -/);
+      assert.match(createStep, /"\\$source_evidence"/);
+      assert.match(
+        resolveStep,
+        /TOKEN_SOURCE: \$\{\{ steps\.token_source\.outputs\.source \}\}/,
+      );
+    },
+  );
+
+  it(
     "keeps no inline issue-selection or close logic in the workflow",
     { skip: yaml === undefined },
     () => {
