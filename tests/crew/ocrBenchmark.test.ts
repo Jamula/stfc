@@ -124,6 +124,18 @@ async function waitForFile(filePath: string, timeoutMs = 10_000): Promise<void> 
 async function waitForProcessExit(processId: number, timeoutMs = 5_000): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() <= deadline) {
+    if (process.platform !== "win32") {
+      try {
+        const stat = await fs.readFile(`/proc/${processId}/stat`, "utf8");
+        const closeParenthesis = stat.lastIndexOf(")");
+        const state = closeParenthesis < 0
+          ? undefined
+          : stat.slice(closeParenthesis + 1).trim().split(/\s+/u)[0];
+        if (state === "Z") return true;
+      } catch {
+        return true;
+      }
+    }
     try {
       process.kill(processId, 0);
     } catch {
@@ -542,9 +554,6 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
   it("does not reuse manifest review timings across adapters", async () => {
     const db = await getDb();
     const manifest = buildSampleBatch(20, "synthetic-dry-run");
-    for (const sample of manifest.samples) {
-      sample.humanReviewSeconds = 1;
-    }
     const adapter = createJsonPredictionsAdapter(
       buildPerfectPredictions(manifest, {
         adapterId: "missing-adapter-review",
@@ -563,6 +572,20 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.equal(report.adapters[0]?.reviewTimeSource, "estimated");
     assert.equal(report.adapters[0]?.criteria.batchReviewTime, false);
     assert.equal(report.adapters[0]?.verdict, "DRY_RUN_ONLY");
+
+    const obsoleteManifest = {
+      ...manifest,
+      samples: manifest.samples.map((sample) => ({ ...sample })),
+    };
+    obsoleteManifest.samples[0]!.humanReviewSeconds = 1;
+    const obsoleteResult = OcrBenchmarkManifestSchema.safeParse(obsoleteManifest);
+    assert.equal(obsoleteResult.success, false);
+    if (!obsoleteResult.success) {
+      assert.match(
+        obsoleteResult.error.message,
+        /move the measurement to the adapter's prediction reviewSeconds or batchReviewSeconds/,
+      );
+    }
   });
 
   it("blocks non-gitignored repo paths, tracked screenshots, protected folders, and path traversal", async () => {
@@ -992,6 +1015,43 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
 
     const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-cli-"));
     try {
+      const guardrailChecks: Array<{ repoRoot: string; relativePath: string }> = [];
+      const childArgDryRun = captureWriter();
+      const childArgDryRunResult = await runOcrBenchmarkCli(
+        [
+          "--dry-run",
+          "--crop-arg",
+          "--dir",
+          "--vision-arg",
+          "--officers",
+        ],
+        {
+          repoRoot: REPO_ROOT,
+          cwd: dir,
+          writer: childArgDryRun.writer,
+          git: {
+            checkIgnored(repoRoot, relativePath) {
+              guardrailChecks.push({ repoRoot, relativePath });
+              return true;
+            },
+            listTrackedFiles() {
+              return [];
+            },
+          },
+        },
+      );
+      assert.equal(
+        childArgDryRunResult.exitCode,
+        0,
+        childArgDryRun.err.join(""),
+      );
+      assert.ok(
+        guardrailChecks.some((check) =>
+          check.repoRoot === REPO_ROOT &&
+          check.relativePath.startsWith("data/crew/poc-screenshots"),
+        ),
+      );
+
       const okInit = captureWriter();
       const initRes = await runOcrBenchmarkCli(["--init-template", dir], {
         repoRoot: REPO_ROOT,
@@ -1002,6 +1062,22 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       const parsedTemplate = OcrBenchmarkManifestSchema.parse(JSON.parse(templateRaw));
       assert.equal(parsedTemplate.datasetKind, "real-screenshots");
       assert.equal(parsedTemplate.samples.length, 20);
+
+      const relativeInit = captureWriter();
+      const relativeInitRes = await runOcrBenchmarkCli(
+        ["--init-template", "relative-shots"],
+        {
+          repoRoot: REPO_ROOT,
+          cwd: dir,
+          writer: relativeInit.writer,
+        },
+      );
+      assert.equal(relativeInitRes.exitCode, 0, relativeInit.err.join(""));
+      assert.equal(
+        await fs.access(path.join(dir, "relative-shots", "manifest.json"))
+          .then(() => true),
+        true,
+      );
 
       // Re-running --init-template without --force fails instead of clobbering labels.
       const dupInit = await runOcrBenchmarkCli(["--init-template", dir], {
@@ -1052,6 +1128,36 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.match(writtenReport, /POC VERDICT: PASS/);
       assert.match(writtenReport, /crop-v1/);
       assert.match(writtenReport, /vision-v1/);
+
+      const callerRelativeIo = captureWriter();
+      const callerRelativeRes = await runOcrBenchmarkCli(
+        [
+          "--dir",
+          ".",
+          "--manifest",
+          "manifest.json",
+          "--crop-predictions",
+          "crop.json",
+          "--vision-predictions",
+          "vision.json",
+          "--out",
+          "caller-report.md",
+        ],
+        {
+          repoRoot: REPO_ROOT,
+          cwd: dir,
+          writer: callerRelativeIo.writer,
+        },
+      );
+      assert.equal(
+        callerRelativeRes.exitCode,
+        0,
+        callerRelativeIo.err.join(""),
+      );
+      assert.match(
+        await fs.readFile(path.join(dir, "caller-report.md"), "utf8"),
+        /POC VERDICT: PASS/,
+      );
 
       const overwrite = captureWriter();
       const overwriteRes = await runOcrBenchmarkCli(
@@ -1381,6 +1487,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         assert.equal(signalSource.listenerCount("SIGTERM"), 0);
 
         const descendantPidFile = path.join(dir, "cancel-descendant.pid");
+        const rootSignalFile = path.join(dir, "cancel-root-signal.txt");
         const wrapperScript = path.join(dir, "cancel-wrapper.mjs");
         const descendantProgram = [
           'require("node:fs").writeFileSync(' +
@@ -1392,8 +1499,10 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           wrapperScript,
           [
             'import { spawn } from "node:child_process";',
+            'import { writeFileSync } from "node:fs";',
             `const descendantProgram = ${JSON.stringify(descendantProgram)};`,
             'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
+            `process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(rootSignalFile)}, "SIGTERM"); process.exit(0); });`,
             "setInterval(() => {}, 1000);",
             "",
           ].join("\n"),
@@ -1431,6 +1540,8 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           true,
           "cancellation should terminate extractor descendants",
         );
+        await waitForFile(rootSignalFile);
+        assert.equal(await fs.readFile(rootSignalFile, "utf8"), "SIGTERM");
       }
 
       // 5) Direct Node 26 invocation of scripts/ocr-benchmark.ts works without tsx.

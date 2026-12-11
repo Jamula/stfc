@@ -320,12 +320,14 @@ When the roster-sync implementation is verified, the intended human loop is:
      -f metadata_revision=<40-character-automation-state-commit-SHA> \
      -f capture_selection_approved=true \
      -f restore_history=false \
+     -f complete_snapshot_approved=false \
      -f mode=diff \
      -f open_pr=true
    ```
 
    The workflow fails closed unless POC, R2 authorization, capture-contract,
-   and capture-selection approval variables/inputs are set, and unless the
+   and capture-selection approval variables/inputs are set; overwrite mode
+   additionally requires complete-snapshot approval. It also fails unless the
    `STFC_R2_ENDPOINT`, `STFC_R2_ACCESS_KEY_ID`,
    and `STFC_R2_SECRET_ACCESS_KEY` credentials are available. The bucket
    variable is optional: it defaults to `stfc-game-state` unless

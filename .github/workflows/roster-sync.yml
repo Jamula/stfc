@@ -25,6 +25,11 @@ on:
         required: true
         type: boolean
         default: false
+      complete_snapshot_approved:
+        description: "Confirm the selected screenshots contain the complete roster before overwrite"
+        required: true
+        type: boolean
+        default: false
       mode:
         description: "Observed-field merge mode"
         required: true
@@ -73,6 +78,8 @@ jobs:
           ROSTER_SYNC_R2_AUTHORIZED: ${{ vars.ROSTER_SYNC_R2_AUTHORIZED }}
           ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED: ${{ vars.ROSTER_SYNC_CAPTURE_CONTRACT_APPROVED }}
           ROSTER_SYNC_CAPTURE_SELECTION_APPROVED: ${{ inputs.capture_selection_approved }}
+          ROSTER_SYNC_COMPLETE_SNAPSHOT_APPROVED: ${{ inputs.complete_snapshot_approved }}
+          ROSTER_SYNC_MODE: ${{ inputs.mode }}
         run: |
           set -euo pipefail
           if [[ "$ROSTER_SYNC_POC_APPROVED" != "true" ||
@@ -81,6 +88,11 @@ jobs:
                 "$ROSTER_SYNC_CAPTURE_SELECTION_APPROVED" != "true" ||
                 ! "$ROSTER_SYNC_METADATA_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error::Roster sync is fail-closed: POC, R2 authorization, and an approved full metadata revision must all be approved."
+            exit 1
+          fi
+          if [[ "$ROSTER_SYNC_MODE" == "overwrite" &&
+                "$ROSTER_SYNC_COMPLETE_SNAPSHOT_APPROVED" != "true" ]]; then
+            echo "::error::Roster overwrite requires explicit complete-snapshot approval."
             exit 1
           fi
 
@@ -141,6 +153,7 @@ jobs:
             --capture-batch "$ROSTER_SYNC_CAPTURE_BATCH" \
             --metadata-revision "$ROSTER_SYNC_METADATA_REVISION" \
             --capture-selection-approved "${{ inputs.capture_selection_approved }}" \
+            --complete-snapshot-approved "${{ inputs.complete_snapshot_approved }}" \
             --restore-history "${{ inputs.restore_history }}" \
             --mode "${{ inputs.mode }}" \
             --metadata-dir "$METADATA_DIR" \

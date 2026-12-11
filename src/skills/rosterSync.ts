@@ -44,6 +44,7 @@ export interface RosterSyncOptions {
   metadataRevision?: string;
   captureClassification?: "roster";
   captureSelectionApproved?: boolean;
+  completeSnapshotApproved?: boolean;
   restoreHistory?: boolean;
   screenshotsDir?: string;
   now?: () => Date;
@@ -63,6 +64,7 @@ const BOOLEAN_FLAGS = new Set([
   "dry-run",
   "open-pr",
   "capture-selection-approved",
+  "complete-snapshot-approved",
   "restore-history",
 ]);
 const VALUE_FLAGS = new Set([
@@ -291,6 +293,10 @@ export async function rosterSync(
       parsed.bools["capture-selection-approved"] ??
       opts.captureSelectionApproved ??
       false;
+    const completeSnapshotApproved =
+      parsed.bools["complete-snapshot-approved"] ??
+      opts.completeSnapshotApproved ??
+      false;
     const restoreHistory =
       parsed.bools["restore-history"] ??
       opts.restoreHistory ??
@@ -333,6 +339,12 @@ export async function rosterSync(
         "R2 capture provenance flags require --metadata-dir and cannot be used with local screenshots.",
       );
       return { result: { error: "invalid-local-capture-provenance" }, exitCode: 2 };
+    }
+    if (mode === "overwrite" && !completeSnapshotApproved) {
+      writer.error(
+        "roster-sync overwrite requires --complete-snapshot-approved=true after the input is reviewed as a complete roster snapshot.",
+      );
+      return { result: { error: "missing-complete-snapshot-approval" }, exitCode: 2 };
     }
 
     const selectedCaptureBatch = metadataDir ? captureBatch : undefined;

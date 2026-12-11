@@ -12,6 +12,7 @@ import {
   parsePullRequestNumbers,
   inspectLocalV15Acceptance,
   parsePullRequestReviewGateGraphql,
+  collectPaginatedReviewGateConnection,
 } from "../../scripts/crew-review-gate.ts";
 
 function approvedPullRequest(number = 90) {
@@ -30,6 +31,48 @@ function approvedPullRequest(number = 90) {
 }
 
 describe("crew review gate", () => {
+  it("collects every GraphQL review connection page before evaluating", () => {
+    const pullRequest = {
+      number: 90,
+      title: "v1.5 roster sync",
+      state: "MERGED",
+      isDraft: false,
+      mergedAt: "2026-12-06T12:00:00Z",
+    };
+    const firstNodes = Array.from({ length: 100 }, (_, index) => ({
+      body: `comment-${index}`,
+    }));
+    const lastNodes = Array.from({ length: 5 }, (_, index) => ({
+      body: `comment-${index + 100}`,
+    }));
+    const cursors: Array<string | undefined> = [];
+    const result = collectPaginatedReviewGateConnection((cursor) => {
+      cursors.push(cursor);
+      return cursor === undefined
+        ? {
+            pullRequest,
+            pageInfo: { hasNextPage: true, endCursor: "page-2" },
+            nodes: firstNodes,
+          }
+        : {
+            pullRequest,
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: lastNodes,
+          };
+    });
+    assert.deepEqual(cursors, [undefined, "page-2"]);
+    assert.equal(result.nodes.length, 105);
+
+    assert.throws(
+      () => collectPaginatedReviewGateConnection(() => ({
+        pullRequest,
+        pageInfo: { hasNextPage: true, endCursor: null },
+        nodes: [],
+      })),
+      /refusing to evaluate truncated data/,
+    );
+  });
+
   it("preserves GraphQL edit timestamps and rejects truncated review data", () => {
     const base = {
       data: {

@@ -187,7 +187,11 @@ describe("roster sync PR automation", () => {
   it("rejects typoed boolean flag values instead of enabling them", async () => {
     const dir = await rosterSyncTestDirectory("invalid-boolean");
     try {
-      for (const flag of ["--capture-selection-approved", "--restore-history"]) {
+      for (const flag of [
+        "--capture-selection-approved",
+        "--complete-snapshot-approved",
+        "--restore-history",
+      ]) {
         const result = await rosterSync({
           argv: [
             "--account",
@@ -206,6 +210,72 @@ describe("roster sync PR automation", () => {
         assert.match(
           JSON.stringify(result.result),
           new RegExp(`Expected ${flag}=true or ${flag}=false`),
+        );
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("requires complete-snapshot approval for every overwrite source", async () => {
+    const dir = await rosterSyncTestDirectory("complete-snapshot-approval");
+    try {
+      const common = [
+        "--account",
+        "main",
+        "--mode",
+        "overwrite",
+        "--dry-run",
+      ];
+      const local = await rosterSync({
+        argv: [
+          ...common,
+          "--screenshots",
+          path.join(dir, "screenshots"),
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+      const r2 = await rosterSync({
+        argv: [
+          ...common,
+          "--metadata-dir",
+          path.join(dir, "metadata"),
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+      const restored = await rosterSync({
+        argv: [
+          ...common,
+          "--metadata-dir",
+          path.join(dir, "metadata"),
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--restore-history",
+        ],
+        rosterDir: path.join(dir, "roster"),
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+      });
+
+      for (const result of [local, r2, restored]) {
+        assert.equal(result.exitCode, 2);
+        assert.deepEqual(
+          result.result,
+          { error: "missing-complete-snapshot-approval" },
         );
       }
     } finally {
@@ -338,6 +408,7 @@ describe("roster sync PR automation", () => {
           "--capture-selection-approved",
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
           "--dry-run",
         ],
         rosterDir,
@@ -458,6 +529,7 @@ describe("roster sync PR automation", () => {
         TEST_METADATA_REVISION,
         "--mode",
         "overwrite",
+        "--complete-snapshot-approved",
       ];
       const r2Source: R2CaptureSource = {
         async download(_capture, outputPath) {
@@ -572,6 +644,7 @@ describe("roster sync PR automation", () => {
           TEST_METADATA_REVISION,
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
           "--dry-run",
         ],
         rosterDir,
@@ -734,6 +807,7 @@ describe("roster sync PR automation", () => {
           TEST_METADATA_REVISION,
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
         ],
         rosterDir,
         officerDatabasePath: "data/crew/officers.json",
@@ -808,6 +882,7 @@ describe("roster sync PR automation", () => {
           TEST_METADATA_REVISION,
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
           "--open-pr",
         ],
         rosterDir,
@@ -1463,6 +1538,7 @@ describe("roster sync PR automation", () => {
           fixture,
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
         ],
         rosterDir,
         officerDatabasePath: "data/crew/officers.json",
@@ -1593,6 +1669,7 @@ describe("roster sync PR automation", () => {
           fixture,
           "--mode",
           "overwrite",
+          "--complete-snapshot-approved",
         ],
         rosterDir,
         officerDatabasePath: "data/crew/officers.json",

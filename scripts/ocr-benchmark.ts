@@ -42,6 +42,7 @@ export interface BenchmarkCliWriter {
 
 export interface BenchmarkCliOptions {
   repoRoot?: string;
+  cwd?: string;
   now?: () => Date;
   writer?: BenchmarkCliWriter;
   git?: GitGuardrailRunner;
@@ -61,8 +62,10 @@ interface ParsedCliArgs {
   force: boolean;
   initTemplateDir?: string;
   screenshotDir: string;
+  screenshotDirExplicit: boolean;
   manifestPath?: string;
   officersPath: string;
+  officersPathExplicit: boolean;
   outPath?: string;
   confidenceThreshold?: number;
   cropPredictionsPath?: string;
@@ -152,7 +155,9 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
     json: false,
     force: false,
     screenshotDir: DEFAULT_SCREENSHOT_DIR,
+    screenshotDirExplicit: false,
     officersPath: DEFAULT_OFFICER_DATABASE_PATH,
+    officersPathExplicit: false,
     cropArgs: [],
     visionArgs: [],
     cropCpuOnly: false,
@@ -183,12 +188,14 @@ function parseArgs(argv: readonly string[]): ParsedCliArgs {
         break;
       case "--dir":
         parsed.screenshotDir = requireFlagValue(token, argv[++i]);
+        parsed.screenshotDirExplicit = true;
         break;
       case "--manifest":
         parsed.manifestPath = requireFlagValue(token, argv[++i]);
         break;
       case "--officers":
         parsed.officersPath = requireFlagValue(token, argv[++i]);
+        parsed.officersPathExplicit = true;
         break;
       case "--out":
         parsed.outPath = requireFlagValue(token, argv[++i]);
@@ -260,6 +267,9 @@ export async function runOcrBenchmarkCli(
     stderr: (text) => process.stderr.write(text),
   };
   const repoRoot = opts.repoRoot ?? path.resolve(import.meta.dirname, "..");
+  const callerRoot = opts.cwd ?? process.cwd();
+  const resolveExplicitPath = (rawPath: string): string =>
+    path.resolve(callerRoot, rawPath);
 
   let args: ParsedCliArgs;
   try {
@@ -269,6 +279,10 @@ export async function runOcrBenchmarkCli(
     writer.stderr(`ERROR: ${detail}\n\n${formatUsage()}\n`);
     return { exitCode: 2 };
   }
+  const screenshotDir = path.resolve(
+    args.screenshotDirExplicit ? callerRoot : repoRoot,
+    args.screenshotDir,
+  );
 
   if (args.help) {
     writer.stdout(`${formatUsage()}\n`);
@@ -277,7 +291,7 @@ export async function runOcrBenchmarkCli(
 
   try {
     if (args.initTemplateDir) {
-      const targetDir = path.resolve(repoRoot, args.initTemplateDir);
+      const targetDir = resolveExplicitPath(args.initTemplateDir);
       await assertScreenshotDirectorySafe({
         screenshotDir: targetDir,
         repoRoot,
@@ -308,14 +322,18 @@ export async function runOcrBenchmarkCli(
       return { exitCode: 0 };
     }
 
-    const database = await loadOfficerDatabase(path.resolve(repoRoot, args.officersPath));
+    const database = await loadOfficerDatabase(
+      args.officersPathExplicit
+        ? resolveExplicitPath(args.officersPath)
+        : path.resolve(repoRoot, args.officersPath),
+    );
 
     let report: OcrBenchmarkSuiteReport;
     if (args.dryRun) {
       const bundle = createSyntheticDryRunBundle();
       report = await runOcrBenchmarkSuite({
         manifest: bundle.manifest,
-        screenshotDir: path.resolve(repoRoot, args.screenshotDir),
+        screenshotDir,
         adapters: bundle.adapters,
         database,
         repoRoot,
@@ -328,12 +346,12 @@ export async function runOcrBenchmarkCli(
       const adapters: OcrExtractorAdapter[] = [];
       if (args.cropPredictionsPath) {
         adapters.push(
-          await loadJsonPredictionsAdapter(path.resolve(repoRoot, args.cropPredictionsPath)),
+          await loadJsonPredictionsAdapter(resolveExplicitPath(args.cropPredictionsPath)),
         );
       }
       if (args.visionPredictionsPath) {
         adapters.push(
-          await loadJsonPredictionsAdapter(path.resolve(repoRoot, args.visionPredictionsPath)),
+          await loadJsonPredictionsAdapter(resolveExplicitPath(args.visionPredictionsPath)),
         );
       }
       if (args.cropCmd) {
@@ -381,9 +399,9 @@ export async function runOcrBenchmarkCli(
         );
       }
 
-      const resolvedDir = path.resolve(repoRoot, args.screenshotDir);
+      const resolvedDir = screenshotDir;
       const manifestPath = args.manifestPath
-        ? path.resolve(repoRoot, args.manifestPath)
+        ? resolveExplicitPath(args.manifestPath)
         : path.join(resolvedDir, "manifest.json");
       const manifest = await loadBenchmarkManifest(manifestPath);
 
@@ -404,7 +422,7 @@ export async function runOcrBenchmarkCli(
       : formatIssue85MarkdownReport(report);
 
     if (args.outPath) {
-      const resolvedOut = path.resolve(repoRoot, args.outPath);
+      const resolvedOut = resolveExplicitPath(args.outPath);
       await fs.mkdir(path.dirname(resolvedOut), { recursive: true });
       await fs.writeFile(resolvedOut, rendered, { encoding: "utf8", flag: "wx" });
     }

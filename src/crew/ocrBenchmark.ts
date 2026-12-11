@@ -94,6 +94,14 @@ export const OcrBenchmarkSampleSchema = z
         message: `unsafe screenshotFile '${sample.screenshotFile}': must be a relative path without '..' or Windows-illegal characters`,
       });
     }
+    if (sample.humanReviewSeconds !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["humanReviewSeconds"],
+        message:
+          "humanReviewSeconds is no longer valid manifest data; move the measurement to the adapter's prediction reviewSeconds or batchReviewSeconds",
+      });
+    }
     for (let i = 0; i < sample.groundTruth.length; i++) {
       const record = sample.groundTruth[i]!;
       if (record.owned === undefined) {
@@ -1606,7 +1614,15 @@ async function waitForPosixPidsToExit(
     let anyPresent = false;
     for (const processId of processIds) {
       try {
-        await fs.access(path.posix.join("/proc", String(processId)));
+        const stat = await fs.readFile(
+          path.posix.join("/proc", String(processId), "stat"),
+          "utf8",
+        );
+        const closeParenthesis = stat.lastIndexOf(")");
+        const state = closeParenthesis < 0
+          ? undefined
+          : stat.slice(closeParenthesis + 1).trim().split(/\s+/u)[0];
+        if (state === "Z") continue;
         anyPresent = true;
         break;
       } catch {
@@ -1639,15 +1655,13 @@ async function signalExtractorProcessTree(
       // The descendant exited before the signal was delivered.
     }
   }
-  if (
-    descendants.length === 0 ||
+  if (descendants.length > 0) {
     await waitForPosixPidsToExit(
       descendants.map((member) => member.pid),
       100,
-    )
-  ) {
-    terminateExtractorProcess(child, signal);
+    );
   }
+  terminateExtractorProcess(child, signal);
 }
 
 async function forceTerminateExtractorProcessTree(
@@ -1930,7 +1944,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-01",
         screenshotFile: "dry-run-01.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 18,
         groundTruth: [
           { id: "kirk", owned: true, level: 45, rank: 4, promotions: 3 },
           { id: "spock", owned: true, level: 40, rank: 4, promotions: 3 },
@@ -1941,7 +1954,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-02",
         screenshotFile: "dry-run-02.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 15,
         groundTruth: [
           { id: "pike", owned: true, level: 35, rank: 3, promotions: 2 },
           { id: "moreau", owned: true, level: 30, rank: 3, promotions: 2 },
@@ -1952,7 +1964,6 @@ export function createSyntheticDryRunBundle(): {
         id: "dry-run-03",
         screenshotFile: "dry-run-03.png",
         screenType: "officers-grid",
-        humanReviewSeconds: 12,
         groundTruth: [
           { id: "khan", owned: true, level: 20, rank: 4, promotions: 3 },
           { id: "stonn", owned: true, level: 30, rank: 5, promotions: 4 },
