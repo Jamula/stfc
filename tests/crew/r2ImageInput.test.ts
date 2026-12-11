@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { describe, it } from "node:test";
+import { writeHistoricalMigrationManifests } from "../../scripts/migrate-historical-game-state.ts";
 import {
   createAuthorizedR2CaptureSource,
   createR2CaptureSourceFromEnv,
@@ -128,6 +129,161 @@ describe("crew R2 image input", () => {
         classes: ["roster"],
         checksum_sha256: "a".repeat(64),
       }]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("reconciles sparse migration lineage with timestamped manifest metadata", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-migration-lineage-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      const sha256 = "a".repeat(64);
+      await writeHistoricalMigrationManifests({
+        sourceDir: dir,
+        plan: {
+          version: 1,
+          bucket: "stfc-game-state",
+          source_dir: dir,
+          files: [{
+            relative_path: "2026-12-06/historical.png",
+            filename: "historical.png",
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/historical.png",
+            sha256,
+            size_bytes: 8,
+            content_type: "image/png",
+            access: "signed-url-required",
+            retention: "forever",
+          }],
+        },
+      });
+
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+        producerSelectionApproved: true,
+      });
+      assert.equal(captures.length, 1);
+      assert.equal(captures[0]?.created_at, "2026-12-06T00:00:00Z");
+      assert.equal(captures[0]?.checksum_sha256, sha256);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("honors exclusion labels from sparse migration companions", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-migration-exclusion-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      const sha256 = "b".repeat(64);
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        version: 1,
+        bucket: "stfc-game-state",
+        files: [{
+          filename: "historical.png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-12-06/historical.png",
+          sha256,
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:00:00.000Z",
+          migration_source: "historical-automation-state-git",
+        }],
+      }), "utf8");
+      await fs.writeFile(
+        path.join(batchDir, "historical.png.lineage.json"),
+        JSON.stringify({
+          filename_original: "historical.png",
+          filename_stored: "historical.png",
+          sha256,
+          size_bytes: 8,
+          content_type: "image/png",
+          r2_bucket: "stfc-game-state",
+          r2_key: "2026-12-06/historical.png",
+          access: "signed-url-required",
+          retention: "forever",
+          account: "main",
+          classification: "other",
+          migration_source: "historical-automation-state-git",
+        }),
+        "utf8",
+      );
+
+      const captures = await loadR2CaptureManifest({
+        metadataDir: dir,
+        account: "main",
+        classification: "roster",
+        batch: "2026-12-06",
+        producerSelectionApproved: true,
+      });
+      assert.deepEqual(captures, []);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects producer manifests whose entry bucket contradicts the top-level bucket", async () => {
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-r2-bucket-contract-"));
+    try {
+      const batchDir = path.join(dir, "2026-12-06");
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        version: 1,
+        bucket: "manifest-bucket",
+        files: [{
+          filename: "capture.png",
+          r2_bucket: "entry-bucket",
+          r2_key: "2026-12-06/capture.png",
+          content_type: "image/png",
+          captured_at: "2026-12-06T20:00:00.000Z",
+          account: "main",
+          classification: "roster",
+        }],
+      }), "utf8");
+
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+        }),
+        /manifest bucket 'manifest-bucket' does not match entry bucket 'entry-bucket'/,
+      );
+
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "first-bucket",
+            r2_key: "2026-12-06/first.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:00:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "second-bucket",
+            r2_key: "2026-12-06/second.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:01:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+        ],
+      }), "utf8");
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+        }),
+        /entry bucket 'second-bucket'.*does not match 'first-bucket'/,
+      );
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -629,6 +785,35 @@ describe("crew R2 image input", () => {
           classification: "roster",
           batch: "2026-12-06",
           producerSelectionApproved: true,
+        }),
+        /Invalid capture metadata 'manifest\.json files\[1\]'/,
+      );
+
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/roster.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:45:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-game-state",
+            r2_key: "2026-12-06/roster.heic",
+            content_type: "image/heic",
+            captured_at: "2026-12-06T20:46:00.000Z",
+          },
+        ],
+      }), "utf8");
+      await assert.rejects(
+        loadR2CaptureManifest({
+          metadataDir: dir,
+          account: "main",
+          classification: "roster",
+          batch: "2026-12-06",
+          completeSnapshotApproved: true,
         }),
         /Invalid capture metadata 'manifest\.json files\[1\]'/,
       );

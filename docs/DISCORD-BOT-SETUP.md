@@ -404,10 +404,11 @@ message, uploader identity, guild/channel identifiers, note, source URL, and
 R2 key are committed to the public repository's `automation-state` branch.
 The current Worker sends `uploader_handle`, and the handler prefers that
 canonical field when writing lineage. `member_handle` and the numeric Discord
-user ID are compatibility fallbacks for older or incomplete payloads, so
-operators should still minimize or omit usernames unless public disclosure is
-explicitly intended. Keep screenshots and real account information out of Git,
-and use only public-safe, minimized metadata.
+user ID are compatibility fallbacks for older or incomplete payloads. The
+normal `/game-state` path forwards the current Discord username automatically;
+there is no upload option that omits it. Use an intentionally public-safe
+Discord username before enabling this workflow. Keep screenshots and real
+account information out of Git, and use only public-safe, minimized metadata.
 
 Real screenshots must not be added to Git, issue comments, PR descriptions,
 or public chat. The repository `.gitignore` excludes the operator POC folders

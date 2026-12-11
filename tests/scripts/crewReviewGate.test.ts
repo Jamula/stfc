@@ -69,7 +69,23 @@ describe("crew review gate", () => {
         pageInfo: { hasNextPage: true, endCursor: null },
         nodes: [],
       })),
-      /refusing to evaluate truncated data/,
+      /review data is truncated for PR #90/,
+    );
+
+    let fetchCount = 0;
+    assert.throws(
+      () => collectPaginatedReviewGateConnection(() => {
+        fetchCount += 1;
+        if (fetchCount === 1) {
+          return {
+            pullRequest,
+            pageInfo: { hasNextPage: true, endCursor: "page-2" },
+            nodes: firstNodes,
+          };
+        }
+        throw new Error("second page unavailable");
+      }),
+      /review data is truncated for PR #90/,
     );
   });
 

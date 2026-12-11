@@ -484,6 +484,72 @@ describe("roster sync PR automation", () => {
     }
   });
 
+  it("rejects ambiguous unsupported media before complete-snapshot overwrite", async () => {
+    const dir = await rosterSyncTestDirectory("unsupported-complete-snapshot");
+    try {
+      const rosterDir = path.join(dir, "roster");
+      const metadataDir = path.join(dir, "metadata");
+      const batchDir = path.join(metadataDir, "2026-12-06");
+      await fs.mkdir(rosterDir, { recursive: true });
+      await fs.mkdir(batchDir, { recursive: true });
+      await fs.writeFile(path.join(batchDir, "manifest.json"), JSON.stringify({
+        files: [
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-06/current.png",
+            content_type: "image/png",
+            captured_at: "2026-12-06T20:00:00.000Z",
+            account: "main",
+            classification: "roster",
+          },
+          {
+            r2_bucket: "stfc-captures",
+            r2_key: "2026-12-06/unlabeled.heic",
+            content_type: "image/heic",
+            captured_at: "2026-12-06T20:01:00.000Z",
+          },
+        ],
+      }), "utf8");
+
+      let downloadAttempted = false;
+      const result = await rosterSync({
+        argv: [
+          "--account",
+          "main",
+          "--metadata-dir",
+          metadataDir,
+          "--capture-classification",
+          "roster",
+          "--capture-batch",
+          "2026-12-06",
+          "--metadata-revision",
+          TEST_METADATA_REVISION,
+          "--mode",
+          "overwrite",
+          "--complete-snapshot-approved",
+          "--dry-run",
+        ],
+        rosterDir,
+        officerDatabasePath: "data/crew/officers.json",
+        writer: { log: () => undefined, error: () => undefined },
+        r2Source: {
+          async download() {
+            downloadAttempted = true;
+          },
+        },
+      });
+
+      assert.equal(result.exitCode, 1);
+      assert.match(
+        JSON.stringify(result.result),
+        /Invalid capture metadata 'manifest\.json files\[1\]'/,
+      );
+      assert.equal(downloadAttempted, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects stale R2 replay unless restore-history is explicit", async () => {
     const dir = await rosterSyncTestDirectory("stale-capture");
     try {
@@ -1473,6 +1539,10 @@ describe("roster sync PR automation", () => {
     assert.match(body, /Kirk/);
     assert.match(body, /r2:stfc-captures\/game-state/);
     assert.match(body, /Capture batch: `2026-12-06`/);
+    assert.match(
+      body,
+      /Operator-supplied metadata revision \(not verified by roster-sync\)/,
+    );
     assert.match(body, new RegExp(TEST_METADATA_REVISION));
     assert.match(body, /draft-only/);
     const urls = parsedUrls(body);

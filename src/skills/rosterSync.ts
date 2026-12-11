@@ -411,6 +411,7 @@ export async function rosterSync(
           classification: "roster",
           batch: captureBatch!,
           producerSelectionApproved: captureSelectionApproved,
+          completeSnapshotApproved: mode === "overwrite" && completeSnapshotApproved,
         });
         if (captures.length === 0) {
           writer.error(`No eligible roster-class R2 captures found for account '${account}'.`);

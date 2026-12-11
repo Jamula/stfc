@@ -636,7 +636,15 @@ export function collectPaginatedReviewGateConnection(
   let pullRequest: PullRequestReviewGateInput | undefined;
   const seenCursors = new Set<string>();
   while (true) {
-    const page = fetchPage(endCursor);
+    let page: PullRequestReviewGateGraphqlPage;
+    try {
+      page = fetchPage(endCursor);
+    } catch (error: unknown) {
+      if (pullRequest) {
+        throw createReviewGateTruncationError(pullRequest.number);
+      }
+      throw error;
+    }
     pullRequest ??= page.pullRequest;
     nodes.push(...page.nodes);
     if (!page.pageInfo.hasNextPage) {
@@ -644,13 +652,15 @@ export function collectPaginatedReviewGateConnection(
     }
     const nextCursor = page.pageInfo.endCursor;
     if (!nextCursor || seenCursors.has(nextCursor)) {
-      throw new Error(
-        "GitHub GraphQL review pagination failed; refusing to evaluate truncated data.",
-      );
+      throw createReviewGateTruncationError(pullRequest.number);
     }
     seenCursors.add(nextCursor);
     endCursor = nextCursor;
   }
+}
+
+function createReviewGateTruncationError(pullRequestNumber: number): Error {
+  return new Error(`GitHub GraphQL review data is truncated for PR #${pullRequestNumber}`);
 }
 
 export function parsePullRequestReviewGateGraphql(
@@ -696,7 +706,7 @@ export function parsePullRequestReviewGateGraphql(
     pullRequest.comments?.pageInfo?.hasNextPage === true ||
     pullRequest.reviews?.pageInfo?.hasNextPage === true
   ) {
-    throw new Error(`GitHub GraphQL review data is truncated for PR #${pullRequestNumber}`);
+    throw createReviewGateTruncationError(pullRequestNumber);
   }
   return {
     number: pullRequest.number,

@@ -558,6 +558,26 @@ async function canonicalizePath(targetPath: string): Promise<string> {
   }
 }
 
+async function findContainingGitRoot(targetPath: string): Promise<string | undefined> {
+  let cursor = path.resolve(targetPath);
+  while (true) {
+    try {
+      await fs.stat(path.join(cursor, ".git"));
+      return cursor;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code !== "ENOENT" && code !== "ENOTDIR") {
+        throw new ScreenshotGuardrailError(
+          `Unable to locate the Git repository containing '${targetPath}': ${(err as Error).message}`,
+        );
+      }
+    }
+    const parent = path.dirname(cursor);
+    if (parent === cursor) return undefined;
+    cursor = parent;
+  }
+}
+
 async function fingerprintFile(filePath: string): Promise<string> {
   return await new Promise<string>((resolve, reject) => {
     const digest = createHash("sha256");
@@ -672,8 +692,16 @@ export async function assertScreenshotDirectorySafe(
     samplePaths.push({ file, canonicalPath: canonicalSamplePath });
   }
 
-  const canonicalRepo = opts.repoRoot ? await canonicalizePath(opts.repoRoot) : undefined;
-  if (canonicalRepo) {
+  const canonicalRepos = new Set<string>();
+  if (opts.repoRoot) {
+    canonicalRepos.add(await canonicalizePath(opts.repoRoot));
+  }
+  const containingRepo = await findContainingGitRoot(canonicalDir);
+  if (containingRepo) {
+    canonicalRepos.add(await canonicalizePath(containingRepo));
+  }
+
+  for (const canonicalRepo of canonicalRepos) {
     if (isPathInside(canonicalRepo, canonicalDir)) {
       const relDir = toPosixRelative(canonicalRepo, canonicalDir);
       if (
@@ -1497,6 +1525,7 @@ export interface CommandExtractorConfig {
   coldStartSeconds?: number;
   timeoutMs?: number;
   batchReviewSeconds?: number;
+  env?: NodeJS.ProcessEnv;
   now?: () => number;
   signalSource?: {
     on: (signal: "SIGINT" | "SIGTERM", listener: () => void) => unknown;
@@ -1513,6 +1542,7 @@ function terminateExtractorProcess(
   if (pid === undefined) return;
 
   if (process.platform === "win32") {
+    if (child.exitCode !== null || child.signalCode !== null) return;
     const args = ["/PID", String(pid), "/T", "/F"];
     const result = spawnSync("taskkill", args, {
       encoding: "utf8",
@@ -1626,7 +1656,13 @@ async function waitForPosixPidsToExit(
         anyPresent = true;
         break;
       } catch {
-        // Reaped or exited.
+        try {
+          process.kill(processId, 0);
+          anyPresent = true;
+          break;
+        } catch {
+          // Reaped or exited, or its process ID is no longer in use.
+        }
       }
     }
     if (!anyPresent) return true;
@@ -1753,6 +1789,7 @@ export function createCommandExtractorAdapter(
           detached: process.platform !== "win32",
           env: {
             ...process.env,
+            ...config.env,
             STFC_OCR_SCREENSHOT_PATH: screenshotPath,
             STFC_OCR_SAMPLE_ID: sample.id,
             STFC_OCR_STRATEGY: config.strategy,

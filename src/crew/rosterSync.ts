@@ -211,7 +211,10 @@ export function renderRosterSyncPrBody(args: {
   if (args.captureBatch || args.metadataRevision) {
     if (args.captureBatch) lines.push(`- Capture batch: \`${args.captureBatch}\``);
     if (args.metadataRevision) {
-      lines.push(`- Metadata revision: \`${args.metadataRevision}\``);
+      lines.push(
+        `- Operator-supplied metadata revision (not verified by roster-sync): ` +
+          `\`${args.metadataRevision}\``,
+      );
     }
     lines.push("");
   }

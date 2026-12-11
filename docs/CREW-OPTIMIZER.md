@@ -295,6 +295,16 @@ upload only the next valid capture; do not resubmit the same oversized object.
 If the daily 20-file or 100 MiB cap is exhausted, wait until the next UTC day
 or obtain an approved cap change before trying again.
 
+Capture approval is intentionally day- and selection-bounded. If an approved
+UTC-day manifest contains an unlabeled video, HEIC, or other unsupported
+object, that object is treated as part of the reviewed input and blocks the
+entire roster-sync batch rather than being silently omitted. The supported
+recovery path is to publish a new `automation-state` revision that explicitly
+marks non-roster objects as `classification: other`, retains only the intended
+PNG/JPEG/WebP objects as roster captures, and then re-review and dispatch the
+new metadata revision. Do not delete, relabel, or bypass metadata ad hoc during
+a roster run.
+
 Do not rename or move a published capture outside the handler unless an
 operator has reconciled the R2 object and automation-state metadata explicitly.
 Raw screenshots must remain outside Git: `.gitignore` excludes

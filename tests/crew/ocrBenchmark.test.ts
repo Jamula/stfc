@@ -133,7 +133,7 @@ async function waitForProcessExit(processId: number, timeoutMs = 5_000): Promise
           : stat.slice(closeParenthesis + 1).trim().split(/\s+/u)[0];
         if (state === "Z") return true;
       } catch {
-        return true;
+        // Fall back to process.kill below when /proc is unavailable or inaccessible.
       }
     }
     try {
@@ -619,6 +619,47 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       }),
       ScreenshotGuardrailError,
     );
+
+    const alternateCheckout = await fs.mkdtemp(
+      path.join(tmpdir(), "stfc-ocr-alternate-checkout-"),
+    );
+    try {
+      await fs.mkdir(path.join(alternateCheckout, ".git"));
+      const checkedRoots: string[] = [];
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir: path.join(
+            alternateCheckout,
+            "data",
+            "crew",
+            "poc-screenshots",
+          ),
+          repoRoot: REPO_ROOT,
+          git: {
+            checkIgnored(root) {
+              checkedRoots.push(root);
+              return false;
+            },
+            listTrackedFiles: () => [],
+          },
+        }),
+        /NOT gitignored/,
+      );
+      assert.ok(
+        checkedRoots.some((root) => path.resolve(root) === path.resolve(alternateCheckout)),
+        "the repository containing the requested screenshot directory must be checked",
+      );
+      await assert.rejects(
+        assertScreenshotDirectorySafe({
+          screenshotDir: path.join(alternateCheckout, "tests", "screenshots"),
+          repoRoot: REPO_ROOT,
+          git: { checkIgnored: () => true, listTrackedFiles: () => [] },
+        }),
+        /protected repository path/,
+      );
+    } finally {
+      await fs.rm(alternateCheckout, { recursive: true, force: true });
+    }
 
     // A child directory whose name begins with ".." is still inside the repo and
     // must not bypass the gitignored-path checks.
@@ -1284,18 +1325,27 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
 
       const descendantPidFile = path.join(dir, "hung-descendant.pid");
       const earlyExitScript = path.join(dir, "hung-extractor-early-close.mjs");
-      const descendantProgram = [
-        'require("node:fs").writeFileSync(' +
-          `${JSON.stringify(descendantPidFile)}, String(process.pid));`,
-        'process.on("SIGTERM", () => {});',
-        "setInterval(() => {}, 1000);",
-      ].join(" ");
+      const earlyExitDescendantScript = path.join(dir, "hung-descendant.mjs");
+      await fs.writeFile(
+        earlyExitDescendantScript,
+        [
+          'import { writeFileSync } from "node:fs";',
+          'const pidFile = process.env["STFC_OCR_TEST_DESCENDANT_PID_FILE"];',
+          'if (!pidFile) throw new Error("missing descendant PID file");',
+          'writeFileSync(pidFile, String(process.pid));',
+          'process.on("SIGTERM", () => {});',
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
       await fs.writeFile(
         earlyExitScript,
         [
           'import { spawn } from "node:child_process";',
-          `const descendantProgram = ${JSON.stringify(descendantProgram)};`,
-          'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
+          'const descendantScript = process.env["STFC_OCR_TEST_DESCENDANT_SCRIPT"];',
+          'if (!descendantScript) throw new Error("missing descendant script");',
+          'spawn(process.execPath, [descendantScript], { stdio: "ignore", env: process.env });',
           "setInterval(() => {}, 1000);",
           "",
         ].join("\n"),
@@ -1315,6 +1365,10 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         timeoutScheduler: (callback) => {
           triggerTimeout = callback;
           return setTimeout(() => {}, 60_000);
+        },
+        env: {
+          STFC_OCR_TEST_DESCENDANT_PID_FILE: descendantPidFile,
+          STFC_OCR_TEST_DESCENDANT_SCRIPT: earlyExitDescendantScript,
         },
       });
       const earlyCloseExtraction = earlyCloseCmd.extract({
@@ -1346,7 +1400,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           'import { writeFileSync } from "node:fs";',
           `process.on("SIGINT", () => {});`,
           `process.on("SIGTERM", () => {});`,
-          `writeFileSync(${JSON.stringify(cancelledReadyFile)}, String(process.pid));`,
+          'const readyFile = process.env["STFC_OCR_TEST_READY_FILE"];',
+          'if (!readyFile) throw new Error("missing ready file");',
+          'writeFileSync(readyFile, String(process.pid));',
           "setInterval(() => {}, 1000);",
           "",
         ].join("\n"),
@@ -1364,6 +1420,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         runtimeDescription: "stubborn extractor",
         signalSource: cancellationSource,
         timeoutMs: 60_000,
+        env: {
+          STFC_OCR_TEST_READY_FILE: cancelledReadyFile,
+        },
       });
       const stubbornExtraction = stubbornCmd.extract({
         sample: manifest.samples[0]!,
@@ -1386,38 +1445,60 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       assert.equal(cancellationSource.listenerCount("SIGINT"), 0);
       assert.equal(cancellationSource.listenerCount("SIGTERM"), 0);
 
-      if (process.platform === "win32") {
-        const windowsDescendantPidFile = path.join(dir, "windows-cancel-descendant.pid");
-        const windowsWrapperScript = path.join(dir, "windows-cancel-wrapper.mjs");
-        const windowsDescendantProgram = [
-          'require("node:fs").writeFileSync(' +
-            `${JSON.stringify(windowsDescendantPidFile)}, String(process.pid));`,
+      const cancellationTreeDescendantScript =
+        path.join(dir, "cancel-descendant.mjs");
+      const cancellationTreeWrapperScript =
+        path.join(dir, "cancel-wrapper.mjs");
+      await fs.writeFile(
+        cancellationTreeDescendantScript,
+        [
+          'import { writeFileSync } from "node:fs";',
+          'const pidFile = process.env["STFC_OCR_TEST_DESCENDANT_PID_FILE"];',
+          'if (!pidFile) throw new Error("missing descendant PID file");',
+          'writeFileSync(pidFile, String(process.pid));',
           'process.on("SIGTERM", () => {});',
           "setInterval(() => {}, 1000);",
-        ].join(" ");
-        await fs.writeFile(
-          windowsWrapperScript,
-          [
-            'import { spawn } from "node:child_process";',
-            `const descendantProgram = ${JSON.stringify(windowsDescendantProgram)};`,
-            'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
-            "setInterval(() => {}, 1000);",
-            "",
-          ].join("\n"),
-          "utf8",
-        );
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+      await fs.writeFile(
+        cancellationTreeWrapperScript,
+        [
+          'import { spawn } from "node:child_process";',
+          'import { writeFileSync } from "node:fs";',
+          'const descendantScript = process.env["STFC_OCR_TEST_DESCENDANT_SCRIPT"];',
+          'if (!descendantScript) throw new Error("missing descendant script");',
+          'spawn(process.execPath, [descendantScript], { stdio: "ignore", env: process.env });',
+          'process.on("SIGTERM", () => {',
+          '  const signalFile = process.env["STFC_OCR_TEST_ROOT_SIGNAL_FILE"];',
+          '  if (signalFile) writeFileSync(signalFile, "SIGTERM");',
+          '  process.exit(0);',
+          "});",
+          "setInterval(() => {}, 1000);",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      if (process.platform === "win32") {
+        const windowsDescendantPidFile = path.join(dir, "windows-cancel-descendant.pid");
         const windowsCancellationSource = new EventEmitter();
         const windowsCancellationCommand = createCommandExtractorAdapter({
           id: "cmd-windows-cancel-tree",
           label: "Cmd Windows Cancel Tree",
           strategy: "crop-ocr",
           command: process.execPath,
-          args: [windowsWrapperScript],
+          args: [cancellationTreeWrapperScript],
           compressedModelWeightMb: 50,
           cpuOnly: true,
           runtimeDescription: "Windows wrapper with descendant",
           signalSource: windowsCancellationSource,
           timeoutMs: 60_000,
+          env: {
+            STFC_OCR_TEST_DESCENDANT_PID_FILE: windowsDescendantPidFile,
+            STFC_OCR_TEST_DESCENDANT_SCRIPT: cancellationTreeDescendantScript,
+          },
         });
         const windowsCancellation = windowsCancellationCommand.extract({
           sample: manifest.samples[0]!,
@@ -1450,7 +1531,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           [
             'import { writeFileSync } from "node:fs";',
             `process.on("SIGTERM", () => process.exit(0));`,
-            `writeFileSync(${JSON.stringify(signalReadyFile)}, String(process.pid));`,
+            'const readyFile = process.env["STFC_OCR_TEST_READY_FILE"];',
+            'if (!readyFile) throw new Error("missing ready file");',
+            'writeFileSync(readyFile, String(process.pid));',
             "setInterval(() => {}, 1000);",
             "",
           ].join("\n"),
@@ -1468,6 +1551,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           runtimeDescription: "signal-aware extractor",
           signalSource,
           timeoutMs: 60_000,
+          env: {
+            STFC_OCR_TEST_READY_FILE: signalReadyFile,
+          },
         });
         const signalExtraction = signalCmd.extract({
           sample: manifest.samples[0]!,
@@ -1488,38 +1574,23 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
 
         const descendantPidFile = path.join(dir, "cancel-descendant.pid");
         const rootSignalFile = path.join(dir, "cancel-root-signal.txt");
-        const wrapperScript = path.join(dir, "cancel-wrapper.mjs");
-        const descendantProgram = [
-          'require("node:fs").writeFileSync(' +
-            `${JSON.stringify(descendantPidFile)}, String(process.pid));`,
-          'process.on("SIGTERM", () => {});',
-          "setInterval(() => {}, 1000);",
-        ].join(" ");
-        await fs.writeFile(
-          wrapperScript,
-          [
-            'import { spawn } from "node:child_process";',
-            'import { writeFileSync } from "node:fs";',
-            `const descendantProgram = ${JSON.stringify(descendantProgram)};`,
-            'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
-            `process.on("SIGTERM", () => { writeFileSync(${JSON.stringify(rootSignalFile)}, "SIGTERM"); process.exit(0); });`,
-            "setInterval(() => {}, 1000);",
-            "",
-          ].join("\n"),
-          "utf8",
-        );
         const cancellationSource = new EventEmitter();
         const cancellationCommand = createCommandExtractorAdapter({
           id: "cmd-cancel-tree",
           label: "Cmd Cancel Tree",
           strategy: "crop-ocr",
           command: process.execPath,
-          args: [wrapperScript],
+          args: [cancellationTreeWrapperScript],
           compressedModelWeightMb: 50,
           cpuOnly: true,
           runtimeDescription: "cancellable wrapper with descendant",
           signalSource: cancellationSource,
           timeoutMs: 60_000,
+          env: {
+            STFC_OCR_TEST_DESCENDANT_PID_FILE: descendantPidFile,
+            STFC_OCR_TEST_DESCENDANT_SCRIPT: cancellationTreeDescendantScript,
+            STFC_OCR_TEST_ROOT_SIGNAL_FILE: rootSignalFile,
+          },
         });
         const cancellation = cancellationCommand.extract({
           sample: manifest.samples[0]!,
