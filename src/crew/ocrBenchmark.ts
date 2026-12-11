@@ -1505,8 +1505,7 @@ function terminateExtractorProcess(
   if (pid === undefined) return;
 
   if (process.platform === "win32") {
-    const args = ["/PID", String(pid), "/T"];
-    if (signal === "SIGKILL") args.push("/F");
+    const args = ["/PID", String(pid), "/T", "/F"];
     const result = spawnSync("taskkill", args, {
       encoding: "utf8",
       stdio: "ignore",
@@ -1522,6 +1521,181 @@ function terminateExtractorProcess(
     process.kill(-pid, signal);
   } catch {
     child.kill(signal);
+  }
+}
+
+interface PosixProcessGroupMember {
+  pid: number;
+  parentPid: number;
+  state: string;
+}
+
+async function readPosixProcessGroup(
+  groupId: number,
+): Promise<PosixProcessGroupMember[] | undefined> {
+  if (process.platform === "win32") return undefined;
+  let entries;
+  try {
+    entries = await fs.readdir("/proc", { withFileTypes: true });
+  } catch {
+    return undefined;
+  }
+
+  const members: PosixProcessGroupMember[] = [];
+  await Promise.all(entries
+    .filter((entry) => entry.isDirectory() && /^\d+$/u.test(entry.name))
+    .map(async (entry) => {
+      try {
+        const stat = await fs.readFile(path.posix.join("/proc", entry.name, "stat"), "utf8");
+        const closeParenthesis = stat.lastIndexOf(")");
+        if (closeParenthesis < 0) return;
+        const fields = stat.slice(closeParenthesis + 1).trim().split(/\s+/u);
+        const state = fields[0];
+        const parentPid = Number(fields[1]);
+        const processGroupId = Number(fields[2]);
+        if (
+          state &&
+          Number.isSafeInteger(parentPid) &&
+          processGroupId === groupId
+        ) {
+          members.push({
+            pid: Number(entry.name),
+            parentPid,
+            state,
+          });
+        }
+      } catch {
+        // The process exited between listing /proc and reading its stat file.
+      }
+    }));
+  return members;
+}
+
+function sortPosixDescendantsLeavesFirst(
+  members: PosixProcessGroupMember[],
+  rootPid: number,
+): PosixProcessGroupMember[] {
+  const byPid = new Map(members.map((member) => [member.pid, member]));
+  const depth = (member: PosixProcessGroupMember): number => {
+    let current = member;
+    let result = 0;
+    const seen = new Set<number>();
+    while (current.parentPid !== rootPid && byPid.has(current.parentPid)) {
+      if (seen.has(current.pid)) break;
+      seen.add(current.pid);
+      current = byPid.get(current.parentPid)!;
+      result++;
+    }
+    return result;
+  };
+  return members
+    .filter((member) => member.pid !== rootPid)
+    .sort((left, right) =>
+      depth(right) - depth(left) ||
+      right.pid - left.pid
+    );
+}
+
+async function waitForPosixPidsToExit(
+  processIds: readonly number[],
+  timeoutMs: number,
+): Promise<boolean> {
+  if (processIds.length === 0) return true;
+  const deadline = Date.now() + timeoutMs;
+  do {
+    let anyPresent = false;
+    for (const processId of processIds) {
+      try {
+        await fs.access(path.posix.join("/proc", String(processId)));
+        anyPresent = true;
+        break;
+      } catch {
+        // Reaped or exited.
+      }
+    }
+    if (!anyPresent) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  } while (Date.now() < deadline);
+  return false;
+}
+
+async function signalExtractorProcessTree(
+  child: ChildProcess,
+  signal: "SIGINT" | "SIGTERM",
+): Promise<void> {
+  const rootPid = child.pid;
+  if (rootPid === undefined) return;
+  const members = await readPosixProcessGroup(rootPid);
+  if (members === undefined) {
+    terminateExtractorProcess(child, signal);
+    return;
+  }
+
+  const descendants = sortPosixDescendantsLeavesFirst(members, rootPid);
+  for (const member of descendants) {
+    try {
+      process.kill(member.pid, signal);
+    } catch {
+      // The descendant exited before the signal was delivered.
+    }
+  }
+  if (
+    descendants.length === 0 ||
+    await waitForPosixPidsToExit(
+      descendants.map((member) => member.pid),
+      100,
+    )
+  ) {
+    terminateExtractorProcess(child, signal);
+  }
+}
+
+async function forceTerminateExtractorProcessTree(
+  child: ChildProcess,
+): Promise<void> {
+  const rootPid = child.pid;
+  if (rootPid === undefined) return;
+  if (process.platform === "win32") {
+    terminateExtractorProcess(child, "SIGKILL");
+    return;
+  }
+
+  const members = await readPosixProcessGroup(rootPid);
+  if (members === undefined) {
+    terminateExtractorProcess(child, "SIGKILL");
+    await waitForPosixPidsToExit([rootPid], 500);
+    return;
+  }
+
+  const descendants = sortPosixDescendantsLeavesFirst(members, rootPid);
+  const deadline = Date.now() + 2_000;
+  for (const member of descendants) {
+    try {
+      process.kill(member.pid, "SIGKILL");
+    } catch {
+      // The descendant exited before the kill was delivered.
+    }
+    const remaining = Math.max(0, Math.min(250, deadline - Date.now()));
+    await waitForPosixPidsToExit([member.pid], remaining);
+  }
+
+  terminateExtractorProcess(child, "SIGKILL");
+  const remaining = Math.max(0, deadline - Date.now());
+  await waitForPosixPidsToExit(
+    [rootPid, ...descendants.map((member) => member.pid)],
+    remaining,
+  );
+  const survivingGroup = await readPosixProcessGroup(rootPid);
+  if (survivingGroup && survivingGroup.some((member) => member.pid === rootPid)) {
+    terminateExtractorProcess(child, "SIGKILL");
+  } else if (survivingGroup && survivingGroup.length > 0) {
+    for (const member of survivingGroup) {
+      try {
+        process.kill(member.pid, "SIGKILL");
+      } catch {
+        // The process exited before the final group cleanup signal.
+      }
+    }
   }
 }
 
@@ -1577,21 +1751,27 @@ export function createCommandExtractorAdapter(
         let settled = false;
         let forceTimer: NodeJS.Timeout | undefined;
         let cancelledSignal: "SIGINT" | "SIGTERM" | undefined;
+        let forceTermination: Promise<void> | undefined;
         const signalSource = config.signalSource ?? process;
+        const ensureForceTermination = (): Promise<void> => {
+          forceTermination ??= forceTerminateExtractorProcessTree(child);
+          return forceTermination;
+        };
         const scheduleCancellation = (signal: "SIGINT" | "SIGTERM"): void => {
           cancelledSignal ??= signal;
-          terminateExtractorProcess(child, signal);
+          void signalExtractorProcessTree(child, signal);
           if (forceTimer) return;
           forceTimer = setTimeout(() => {
-            terminateExtractorProcess(child, "SIGKILL");
-            child.stdout.destroy();
-            child.stderr.destroy();
-            settle({
-              stdout: out,
-              stderr: err,
-              exitCode: null,
-              timedOut: false,
-              cancelledSignal,
+            void ensureForceTermination().then(() => {
+              child.stdout.destroy();
+              child.stderr.destroy();
+              settle({
+                stdout: out,
+                stderr: err,
+                exitCode: null,
+                timedOut: false,
+                cancelledSignal,
+              });
             });
           }, 500);
         };
@@ -1632,8 +1812,7 @@ export function createCommandExtractorAdapter(
         const scheduleTimeout = config.timeoutScheduler ?? setTimeout;
         const timer = scheduleTimeout(() => {
           didTimeout = true;
-          terminateExtractorProcess(child, "SIGKILL");
-          forceTimer = setTimeout(() => {
+          void ensureForceTermination().then(() => {
             child.stdout.destroy();
             child.stderr.destroy();
             settle({
@@ -1643,7 +1822,7 @@ export function createCommandExtractorAdapter(
               timedOut: true,
               cancelledSignal,
             });
-          }, 500);
+          });
         }, timeoutMs);
 
         signalSource.on("SIGINT", onSigint);
@@ -1664,8 +1843,17 @@ export function createCommandExtractorAdapter(
           );
         });
         child.on("close", (code) => {
-          if (cancelledSignal) {
-            terminateExtractorProcess(child, "SIGKILL");
+          if (cancelledSignal || didTimeout) {
+            void ensureForceTermination().then(() => {
+              settle({
+                stdout: out,
+                stderr: err,
+                exitCode: code,
+                timedOut: didTimeout,
+                cancelledSignal,
+              });
+            });
+            return;
           }
           settle({
             stdout: out,

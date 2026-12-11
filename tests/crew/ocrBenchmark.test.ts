@@ -118,6 +118,20 @@ async function waitForFile(filePath: string, timeoutMs = 10_000): Promise<void> 
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
   }
+
+}
+
+async function waitForProcessExit(processId: number, timeoutMs = 5_000): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() <= deadline) {
+    try {
+      process.kill(processId, 0);
+    } catch {
+      return true;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return false;
 }
 
 describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85)", () => {
@@ -1207,17 +1221,16 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       triggerTimeout();
       await assert.rejects(earlyCloseExtraction, /timed out after 60000ms/);
       const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
-      let descendantAlive = false;
-      try {
-        process.kill(descendantPid, 0);
-        descendantAlive = true;
-      } catch {
-        descendantAlive = false;
-      }
-      if (descendantAlive) {
+      assert.ok(Number.isSafeInteger(descendantPid) && descendantPid > 0);
+      const descendantExited = await waitForProcessExit(descendantPid);
+      if (!descendantExited) {
         process.kill(descendantPid, "SIGKILL");
       }
-      assert.equal(descendantAlive, false, "timeout should terminate extractor descendants");
+      assert.equal(
+        descendantExited,
+        true,
+        "timeout should terminate extractor descendants",
+      );
 
       const cancelledReadyFile = path.join(dir, "cancel-ready.txt");
       const stubbornScript = path.join(dir, "stubborn-extractor.mjs");
@@ -1266,6 +1279,62 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       );
       assert.equal(cancellationSource.listenerCount("SIGINT"), 0);
       assert.equal(cancellationSource.listenerCount("SIGTERM"), 0);
+
+      if (process.platform === "win32") {
+        const windowsDescendantPidFile = path.join(dir, "windows-cancel-descendant.pid");
+        const windowsWrapperScript = path.join(dir, "windows-cancel-wrapper.mjs");
+        const windowsDescendantProgram = [
+          'require("node:fs").writeFileSync(' +
+            `${JSON.stringify(windowsDescendantPidFile)}, String(process.pid));`,
+          'process.on("SIGTERM", () => {});',
+          "setInterval(() => {}, 1000);",
+        ].join(" ");
+        await fs.writeFile(
+          windowsWrapperScript,
+          [
+            'import { spawn } from "node:child_process";',
+            `const descendantProgram = ${JSON.stringify(windowsDescendantProgram)};`,
+            'spawn(process.execPath, ["-e", descendantProgram], { stdio: "ignore" });',
+            "setInterval(() => {}, 1000);",
+            "",
+          ].join("\n"),
+          "utf8",
+        );
+        const windowsCancellationSource = new EventEmitter();
+        const windowsCancellationCommand = createCommandExtractorAdapter({
+          id: "cmd-windows-cancel-tree",
+          label: "Cmd Windows Cancel Tree",
+          strategy: "crop-ocr",
+          command: process.execPath,
+          args: [windowsWrapperScript],
+          compressedModelWeightMb: 50,
+          cpuOnly: true,
+          runtimeDescription: "Windows wrapper with descendant",
+          signalSource: windowsCancellationSource,
+          timeoutMs: 60_000,
+        });
+        const windowsCancellation = windowsCancellationCommand.extract({
+          sample: manifest.samples[0]!,
+          screenshotPath: path.join(dir, manifest.samples[0]!.screenshotFile),
+          database: db,
+        });
+        await waitForFile(windowsDescendantPidFile);
+        windowsCancellationSource.emit("SIGTERM");
+        await assert.rejects(windowsCancellation, OcrBenchmarkCancelledError);
+        const windowsDescendantPid =
+          Number(await fs.readFile(windowsDescendantPidFile, "utf8"));
+        assert.ok(Number.isSafeInteger(windowsDescendantPid) && windowsDescendantPid > 0);
+        const windowsDescendantExited =
+          await waitForProcessExit(windowsDescendantPid);
+        if (!windowsDescendantExited) {
+          process.kill(windowsDescendantPid, "SIGKILL");
+        }
+        assert.equal(
+          windowsDescendantExited,
+          true,
+          "Windows cancellation should terminate extractor descendants",
+        );
+      }
 
       if (process.platform !== "win32") {
         const signalReadyFile = path.join(dir, "signal-ready.txt");
@@ -1352,19 +1421,14 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         cancellationSource.emit("SIGTERM");
         await assert.rejects(cancellation, OcrBenchmarkCancelledError);
         const descendantPid = Number(await fs.readFile(descendantPidFile, "utf8"));
-        let descendantAlive = false;
-        try {
-          process.kill(descendantPid, 0);
-          descendantAlive = true;
-        } catch {
-          descendantAlive = false;
-        }
-        if (descendantAlive) {
+        assert.ok(Number.isSafeInteger(descendantPid) && descendantPid > 0);
+        const descendantExited = await waitForProcessExit(descendantPid);
+        if (!descendantExited) {
           process.kill(descendantPid, "SIGKILL");
         }
         assert.equal(
-          descendantAlive,
-          false,
+          descendantExited,
+          true,
           "cancellation should terminate extractor descendants",
         );
       }
