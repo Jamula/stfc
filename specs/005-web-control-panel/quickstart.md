@@ -1,12 +1,12 @@
 # Quickstart: 005-web-control-panel
 
 **Status:** Local read-only dashboard implementation; operator provisioning and
-deployed acceptance remain separate gates. As of 2026-12-08 UTC, this repository
+deployed acceptance remain separate gates. As of 2026-12-11 UTC, this repository
 records a zero-cost deferral snapshot for issue #112: no repository-scoped SWA secret name was observed,
-organization-inherited secret availability remains unknown, no live Azure change
-or deployment was authorized, and main run 47722507016 had the `deploy` job
-skipped. This snapshot does not itself update the external issue tracker. Telemetry
-explicitly reports unavailable until an approved artifact producer exists.
+no live Azure change or deployment was authorized, and main run 48704686390
+failed visibly at `deployment-blocked` while the `deploy` and `teardown` jobs
+were skipped. This snapshot does not itself update the external issue tracker.
+Telemetry explicitly reports unavailable until an approved artifact producer exists.
 
 ## Phase 1 capability surface
 
