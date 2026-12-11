@@ -588,11 +588,13 @@ blob removal.
   The script verifies every upload SHA-256 and size and attempts to roll back
   confirmed earlier uploads if a later upload fails.
 - If the journal reports `unresolved_r2_keys`, stop before apply or rollback.
-  Independently inspect each R2 key and compare its bytes, SHA-256, and size to
-  the planned values with an owner-authorized R2 read. `--reconcile` does not
-  contact R2 or verify content; it only records the independently established
-  `created` or `absent` outcome. Do not edit that state solely to make apply
-  eligible.
+  Independently inspect each R2 key and the exclusive-writer evidence: the
+  conditional PUT reservation, owner-authorized audit record, absence of a
+  competing writer, and the planned bytes, SHA-256, and size. Matching bytes
+  alone do not prove ownership. `--reconcile` does not contact R2 or verify
+  either content or ownership; it only records the independently established
+  `created` or `absent` outcome. Keep the key unresolved when ownership cannot
+  be established; do not edit the state solely to make apply eligible.
 - Apply, upload, reconcile, restore, and rollback use both
   `<execution-file>.lock` and the OS temporary
   `stfc-migration-lifecycle-<identity>.lock` shared lifecycle lock. Remove stale
@@ -609,11 +611,14 @@ blob removal.
 - R2 rollback requires the execution file, owner authorization, and credentials:
   `npm run migrate:historical-game-state -- --rollback --owner-authorized --execution-file <private-output-dir>/historical-migration-execution.json`
 - A DELETE failure or crash leaves the key unresolved and journaled before the
-  request. Do not blindly retry it: independently verify the remote key's exact
-  planned bytes with an authorized R2 read, then record that result with
-  `--reconcile`; `created` retains it for another DELETE and `absent` removes it
-  from the rollback set. Lifecycle state rejects stale execution files once
-  repository application has completed.
+  request. Do not blindly retry it: independently prove that this migration
+  still owns the remote object under the exclusive-writer protocol and verify
+  its planned bytes with an authorized R2 read. Only then may
+  `--reconcile --reconcile-outcome created` retain it for another DELETE; if
+  ownership is uncertain, keep it
+  unresolved. `absent` removes an independently confirmed missing key from the
+  rollback set. Lifecycle state rejects stale execution files once repository
+  application has completed.
 - R2 rollback is rejected after repository application. Restore the repository
   migration and published manifests before retrying R2 rollback. Repository
   rollback is forward-only: inspect and `git revert` the migration commit.

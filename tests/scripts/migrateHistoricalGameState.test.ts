@@ -597,6 +597,22 @@ describe("historical game-state migration", () => {
       });
       assert.ok(appliedJournal);
       assert.ok(applyingJournal);
+      await assert.rejects(
+        applyHistoricalMigrationRepository({
+          sourceDir: path.join(fixture.root, "different-worktree"),
+          plan,
+          authorization,
+          execution: structuredClone(applyingJournal),
+          lifecycleDir: lifecycleDirFor(fixture),
+          backupDir: backupDirFor(fixture),
+          remoteConfig: config,
+          remoteVerifyImpl: async () => {
+            throw new Error("remote verification must not repeat");
+          },
+          onExecutionUpdate: capturePublishedJournal,
+        }),
+        /apply source and plan/,
+      );
       (applyingJournal as unknown as Record<string, unknown>)["stale_backup_dir"] =
         "/tmp/stale-backup";
       applyingJournal.execution_sha256 = hashHistoricalMigrationExecution(applyingJournal);
@@ -1220,6 +1236,83 @@ describe("historical game-state migration", () => {
         /unsupported manifest version/,
       );
       assert.equal(await readFile(manifestPath, "utf8"), original);
+      assert.equal(execution.apply_state, "restored");
+      assert.equal(
+        await readFile(
+          path.join(fixture.sourceDir, "2026-06-02", "capture.png"),
+          "utf8",
+        ),
+        "historical-png",
+      );
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it("restores a partially written manifest when the saved index is invalid", async () => {
+    const fixture = await makeMigrationFixture();
+    try {
+      const indexPath = path.join(
+        fixture.sourceDir,
+        "2026-06-02",
+        "_index.json",
+      );
+      const originalIndex = JSON.stringify({ future: true });
+      await writeFile(indexPath, originalIndex, "utf8");
+      const plan = await buildHistoricalMigrationPlan({
+        sourceDir: fixture.sourceDir,
+        bucket: "stfc-game-state",
+      });
+      const authorization = authorizeHistoricalMigrationMutation({
+        ownerAuthorized: true,
+        env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+      });
+      const config = {
+        accountId: accountIdFor(fixture),
+        accessKeyId: "access",
+        secretAccessKey: "secret",
+        bucket: "stfc-game-state",
+      };
+      const execution = await executeHistoricalMigrationUpload({
+        plan,
+        authorization,
+        lifecycleDir: lifecycleDirFor(fixture),
+        config,
+        onExecutionUpdate: capturePublishedJournal,
+        uploadImpl: async ({ key, buffer }) => ({
+          bucket: "stfc-game-state",
+          key,
+          sha256: plan.files[0]?.sha256 ?? "",
+          size: buffer.length,
+        }),
+      });
+      await assert.rejects(
+        applyHistoricalMigrationRepository({
+          sourceDir: fixture.sourceDir,
+          plan,
+          authorization,
+          execution,
+          lifecycleDir: lifecycleDirFor(fixture),
+          backupDir: backupDirFor(fixture),
+          remoteConfig: config,
+          remoteVerifyImpl: async ({ key }) => ({
+            bucket: "stfc-game-state",
+            key,
+            sha256: plan.files[0]?.sha256 ?? "",
+            size: plan.files[0]?.size_bytes ?? 0,
+          }),
+          onExecutionUpdate: capturePublishedJournal,
+        }),
+        /invalid files array/,
+      );
+      assert.equal(await readFile(indexPath, "utf8"), originalIndex);
+      await assert.rejects(
+        readFile(
+          path.join(fixture.sourceDir, "2026-06-02", "manifest.json"),
+          "utf8",
+        ),
+        /ENOENT/,
+      );
       assert.equal(execution.apply_state, "restored");
       assert.equal(
         await readFile(
