@@ -3,8 +3,6 @@ name: Enable PR auto-merge
 on:
   pull_request_target:
     types: [opened, reopened, ready_for_review, synchronize, edited]
-  schedule:
-    - cron: "*/15 * * * *"
   workflow_dispatch:
 
 permissions: {}

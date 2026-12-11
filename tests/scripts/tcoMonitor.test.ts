@@ -50,11 +50,34 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       "utf8",
     ).replace(/\r\n/g, "\n");
 
+    const workflowRows = tcoDoc
+      .split("\n")
+      .filter((line) => /^\| `[^`]+\.yml` \|/.test(line));
+    assert.equal(
+      workflowRows.length,
+      inventory.length,
+      "the TCO workflow table must contain exactly one row per active workflow file",
+    );
+
     for (const wf of inventory) {
-      assert.ok(
-        tcoDoc.includes(`\`${wf.file}\``),
-        `docs/TCO-AND-CONSOLIDATION.md must document active workflow ${wf.file}`,
+      const rows = workflowRows.filter((line) => line.startsWith(`| \`${wf.file}\` |`));
+      assert.equal(
+        rows.length,
+        1,
+        `docs/TCO-AND-CONSOLIDATION.md must have exactly one workflow row for ${wf.file}`,
       );
+      for (const trigger of wf.triggers) {
+        assert.ok(
+          rows[0]?.includes(trigger),
+          `${wf.file} row must document trigger ${trigger}`,
+        );
+      }
+      for (const cron of wf.crons) {
+        assert.ok(
+          rows[0]?.includes(cron),
+          `${wf.file} row must document cron ${cron}`,
+        );
+      }
     }
 
     assert.match(archDoc, /TCO-AND-CONSOLIDATION\.md/);
@@ -144,6 +167,21 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       `"bal${"ance"}": 123456`,
     ].join(", ");
     const fakeShortGameDetails = `{"bal${"ance"}":123, 'account_${"id"}':'7654321'}`;
+    const fakeAzureClientId = ["aaaaaaaa", "1111", "2222", "3333", "bbbbbbbbbbbb"].join("-");
+    const fakeAzureTenantId = ["cccccccc", "4444", "5555", "6666", "dddddddddddd"].join("-");
+    const fakeAzureSubscriptionId = ["eeeeeeee", "7777", "8888", "9999", "ffffffffffff"].join("-");
+    const fakeAzureMigrationClientId = ["11111111", "aaaa", "bbbb", "cccc", "222222222222"].join("-");
+    const fakePrivateKey = [
+      ["-----BEGIN ", "RSA PRIVATE KEY", "-----"].join(""),
+      "multilinePrivateKeyBodyMustNotLeak",
+      ["-----END ", "RSA PRIVATE KEY", "-----"].join(""),
+    ].join("\n");
+    const fakeEscapedSecret = JSON.stringify({
+      client_secret: `opaque"quoted"${"suffix123456"}`,
+    });
+    const fakeAccounts = JSON.stringify([
+      { name: `Private${"Operator"}`, account_id: "owner-stfc-account" },
+    ]);
 
     const snapshot = makeHealthySnapshot({
       notes: [
@@ -160,6 +198,16 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `${fakeCfAccount} contact ${fakeEmail}`,
         `Private game payload {${fakeGameDetails}}`,
         `Short/single-quoted payload ${fakeShortGameDetails}`,
+        `Azure OIDC AZURE_CLIENT_ID=${fakeAzureClientId} AZURE_TENANT_ID=${fakeAzureTenantId}`,
+        `Azure subscription AZURE_SUBSCRIPTION_ID=${fakeAzureSubscriptionId}`,
+        `Azure migration AZURE_MIGRATION_CLIENT_ID=${fakeAzureMigrationClientId}`,
+        `Private key AUTO_MERGE_APP_PRIVATE_KEY=${fakePrivateKey}\npost_key=visible`,
+        `YAML key AUTO_MERGE_APP_PRIVATE_KEY: |\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_yaml=visible`,
+        "R2 credentials STFC_R2_ACCESS_KEY_ID=private-r2-key STFC_R2_SECRET_ACCESS_KEY=private-r2-secret",
+        "Token coordinates AZURE_TOKEN_STORAGE_ACCOUNT=privateaccount AZURE_TOKEN_CONTAINER=privatecontainer AZURE_TOKEN_BLOB=private/accounts.json",
+        "Refresh STFC_ACCOUNT_REFRESH={\"token\":\"private-refresh-token\"}",
+        `Escaped JSON ${fakeEscapedSecret}`,
+        `Structured STFC_ACCOUNTS=${fakeAccounts}`,
         "Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
       ],
     });
@@ -185,6 +233,20 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       "54321",
       "123456",
       ":123",
+      fakeAzureClientId,
+      fakeAzureTenantId,
+      fakeAzureSubscriptionId,
+      fakeAzureMigrationClientId,
+      "multilinePrivateKeyBodyMustNotLeak",
+      "private-r2-key",
+      "private-r2-secret",
+      "privateaccount",
+      "privatecontainer",
+      "private/accounts.json",
+      "private-refresh-token",
+      'opaque\\"quoted\\"suffix123456',
+      "PrivateOperator",
+      "owner-stfc-account",
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -215,6 +277,42 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       summaryLines.includes(
         `- Short/single-quoted payload {"bal${"ance"}":[REDACTED], 'account_${"id"}':[REDACTED]}`,
       ),
+    );
+    assert.ok(
+      summary.includes(
+        "Azure OIDC AZURE_CLIENT_ID=[REDACTED] AZURE_TENANT_ID=[REDACTED]",
+      ),
+    );
+    assert.ok(
+      summary.includes("Azure subscription AZURE_SUBSCRIPTION_ID=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Azure migration AZURE_MIGRATION_CLIENT_ID=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes("Private key AUTO_MERGE_APP_PRIVATE_KEY=[REDACTED]\npost_key=visible"),
+    );
+    assert.ok(
+      summary.includes("YAML key AUTO_MERGE_APP_PRIVATE_KEY: [REDACTED]\npost_yaml=visible"),
+    );
+    assert.ok(
+      summary.includes(
+        "R2 credentials STFC_R2_ACCESS_KEY_ID=[REDACTED] STFC_R2_SECRET_ACCESS_KEY=[REDACTED]",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "Token coordinates AZURE_TOKEN_STORAGE_ACCOUNT=[REDACTED] AZURE_TOKEN_CONTAINER=[REDACTED] AZURE_TOKEN_BLOB=[REDACTED]",
+      ),
+    );
+    assert.ok(
+      summary.includes("Refresh STFC_ACCOUNT_REFRESH=[REDACTED]"),
+    );
+    assert.ok(
+      summary.includes('Escaped JSON {"client_secret":[REDACTED]}'),
+    );
+    assert.ok(
+      summary.includes("Structured STFC_ACCOUNTS=[REDACTED]"),
     );
     assert.ok(
       summaryLines.includes(

@@ -1256,9 +1256,10 @@ describe("discordMonitor / workflow YAML assertions (T027)", () => {
     "refresh-token.yml",
   );
 
-  it("discord-monitor.yml exists, has cron `15 */4 * * *`, and runs OIDC preflight before Azure login", () => {
+  it("discord-monitor.yml is manual-only until OIDC is configured and preflights before Azure login", () => {
     const yaml = fs.readFileSync(yamlPath, "utf8");
-    assert.match(yaml, /cron:\s*["']15 \*\/4 \* \* \*["']/);
+    assert.match(yaml, /^ {2}workflow_dispatch:/m);
+    assert.doesNotMatch(yaml, /^ {2}schedule:/m);
     const preflightIdx = yaml.indexOf("name: Validate Azure OIDC configuration");
     const loginIdx = yaml.indexOf("name: Sign in to Azure with GitHub OIDC");
     assert.ok(preflightIdx >= 0 && loginIdx > preflightIdx, "OIDC preflight must precede azure/login");

@@ -69,28 +69,156 @@ export interface TcoAlertEvaluation {
 }
 
 const AUTH_HEADER_RE =
-  /(authorization["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
+  /(authorization["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:Bearer|Basic|Token)\s+)?[^\s'",}]+)/gi;
 const JWT_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g;
 const AZURE_SUBSCRIPTION_PATH_RE = /(\/subscriptions\/)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
 const CLOUDFLARE_R2_ENDPOINT_RE =
   /(https?:\/\/)[A-Za-z0-9-]+(\.(?:[A-Za-z0-9-]+\.)?r2\.cloudflarestorage\.com\b)/gi;
-const NAMED_ID_RE =
-  /(\b(?:subscription[_-]?id|tenant[_-]?id|client[_-]?id|billing[_-]?(?:account|profile)[_-]?id|invoice[_-]?id|cloudflare[_-]?account[_-]?id|account[_-]?id|alliance[_-]?id|player[_-]?id|stfc[_-]?account|balance)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[A-Za-z0-9._-]+)/gi;
-const SECRET_FIELD_RE =
-  /(\b(?:AccountKey|CLOUDFLARE_API_TOKEN|CLOUDFLARE_R2_ACCESS_KEY_ID|CLOUDFLARE_R2_SECRET_ACCESS_KEY|PWA_TOKEN_API_KEY|PWA_BROWSER_KEY|STFC_PWA_BACKEND_KEY|PWA_GITHUB_DISPATCH_TOKEN|GH_DISPATCH_TOKEN|DISCORD_BOT_TOKEN|AZURE_STATIC_WEB_APPS_API_TOKEN|AUTO_MERGE_APP_PRIVATE_KEY|GITHUB_OAUTH_CLIENT_SECRET|STFC_ACCOUNTS|STFC_PASSWORD|STFC_REFRESH_PAT|STFC_ACCOUNT_REFRESH_[A-Z0-9]+|(?:access|refresh|id|session|player)_?token|api[_-]?key|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*)(?:'[^'\r\n]+'?|"[^"\r\n]+"?|[^;\s&'",})`]+)/gi;
+const SENSITIVE_FIELD_PATTERNS = [
+  "subscription[_-]?id",
+  "tenant[_-]?id",
+  "client[_-]?id",
+  "billing[_-]?(?:account|profile)[_-]?id",
+  "invoice[_-]?id",
+  "cloudflare[_-]?account[_-]?id",
+  "account[_-]?id",
+  "alliance[_-]?id",
+  "player[_-]?id",
+  "stfc[_-]?account",
+  "balance",
+  "AZURE_(?:CLIENT|MIGRATION_CLIENT|SUBSCRIPTION|TENANT)_ID",
+  "AZURE_TOKEN_(?:BLOB|CONTAINER|STORAGE_ACCOUNT)",
+  "AccountKey",
+  "AZURE_CLIENT_SECRET",
+  "AZURE_STATIC_WEB_APPS_API_TOKEN",
+  "AUTO_MERGE_APP_CLIENT_ID",
+  "AUTO_MERGE_APP_PRIVATE_KEY",
+  "CLOUDFLARE_API_TOKEN",
+  "CLOUDFLARE_R2_ACCESS_KEY_ID",
+  "CLOUDFLARE_R2_SECRET_ACCESS_KEY",
+  "PWA_TOKEN_API_KEY",
+  "PWA_BROWSER_KEY",
+  "STFC_PWA_BACKEND_KEY",
+  "PWA_GITHUB_DISPATCH_TOKEN",
+  "GH_DISPATCH_TOKEN",
+  "DISCORD_BOT_TOKEN",
+  "GITHUB_OAUTH_CLIENT_SECRET",
+  "STFC_ACCOUNTS",
+  "STFC_ACCOUNT_REFRESH(?:_[A-Z0-9]+)?",
+  "STFC_PASSWORD",
+  "STFC_R2_ACCESS_KEY_ID",
+  "STFC_R2_ENDPOINT",
+  "STFC_R2_SECRET_ACCESS_KEY",
+  "STFC_REFRESH_PAT",
+  "STFC_TOKEN_STORAGE_(?:ACCOUNT|CONTAINER)",
+  "(?:access|refresh|id|session|player)_?token",
+  "api[_-]?key",
+  "client[_-]?secret",
+  "private[_-]?key",
+] as const;
+const SENSITIVE_FIELD_RE = new RegExp(
+  `(["']?\\b(?:${SENSITIVE_FIELD_PATTERNS.join("|")})\\b["']?\\s*[:=]\\s*)`,
+  "gi",
+);
 const STORAGE_SAS_RE = /(\b(?:SharedAccessSignature|sig)\s*=\s*)([^;\s&"']+)/gi;
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 
+function findSensitiveValueEnd(input: string, start: number): number {
+  const first = input[start];
+  if (first === "'" || first === '"') {
+    for (let index = start + 1; index < input.length; index++) {
+      if (input[index] === "\\") {
+        index++;
+      } else if (input[index] === first) {
+        return index + 1;
+      }
+    }
+    return input.length;
+  }
+
+  if (first === "[" || first === "{") {
+    const expectedClosers = [first === "[" ? "]" : "}"];
+    let quote: "'" | '"' | null = null;
+    for (let index = start + 1; index < input.length; index++) {
+      const char = input[index];
+      if (quote) {
+        if (char === "\\") {
+          index++;
+        } else if (char === quote) {
+          quote = null;
+        }
+        continue;
+      }
+      if (char === "'" || char === '"') {
+        quote = char;
+      } else if (char === "[" || char === "{") {
+        expectedClosers.push(char === "[" ? "]" : "}");
+      } else if (char === expectedClosers.at(-1)) {
+        expectedClosers.pop();
+        if (expectedClosers.length === 0) return index + 1;
+      }
+    }
+    return input.length;
+  }
+
+  if (/^[|>][+-]?[1-9]?(?:\r?\n)/.test(input.slice(start))) {
+    const lineStart = input.lastIndexOf("\n", start - 1) + 1;
+    const baseIndent = /^\s*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
+    let nextLine = input.indexOf("\n", start) + 1;
+    while (nextLine > 0 && nextLine < input.length) {
+      const lineEnd = input.indexOf("\n", nextLine);
+      const content = input.slice(nextLine, lineEnd === -1 ? input.length : lineEnd);
+      if (content.trim().length > 0) {
+        const indent = /^\s*/.exec(content)?.[0].length ?? 0;
+        if (indent <= baseIndent) {
+          const separatorLength = input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
+          return nextLine - separatorLength;
+        }
+      }
+      if (lineEnd === -1) return input.length;
+      nextLine = lineEnd + 1;
+    }
+    return input.length;
+  }
+
+  if (input.startsWith("-----BEGIN ", start)) {
+    const endMarker = /-----END [^-\\r\\n]+-----/g;
+    endMarker.lastIndex = start;
+    const match = endMarker.exec(input);
+    return match ? match.index + match[0].length : input.length;
+  }
+
+  let end = start;
+  while (end < input.length && !/[\s;&,})\]`]/.test(input[end] ?? "")) end++;
+  return end;
+}
+
+function redactSensitiveFields(input: string): string {
+  const matcher = new RegExp(SENSITIVE_FIELD_RE.source, SENSITIVE_FIELD_RE.flags);
+  let cursor = 0;
+  let output = "";
+  let match: RegExpExecArray | null;
+
+  while ((match = matcher.exec(input)) !== null) {
+    const valueStart = match.index + match[0].length;
+    const valueEnd = findSensitiveValueEnd(input, valueStart);
+    output += input.slice(cursor, valueStart);
+    output += "[REDACTED]";
+    cursor = valueEnd;
+    matcher.lastIndex = valueEnd;
+  }
+
+  return output + input.slice(cursor);
+}
+
 export function redactTcoText(input: string): string {
-  return input
+  return redactSensitiveFields(input
     .replace(AUTH_HEADER_RE, "$1[REDACTED]")
     .replace(JWT_RE, "[REDACTED-JWT]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED-TOKEN]")
     .replace(AZURE_SUBSCRIPTION_PATH_RE, "$1[REDACTED-SUBSCRIPTION]")
-    .replace(CLOUDFLARE_R2_ENDPOINT_RE, "$1[REDACTED-ACCOUNT-ID]$2")
-    .replace(NAMED_ID_RE, "$1[REDACTED]")
-    .replace(SECRET_FIELD_RE, "$1[REDACTED]")
+    .replace(CLOUDFLARE_R2_ENDPOINT_RE, "$1[REDACTED-ACCOUNT-ID]$2"))
     .replace(STORAGE_SAS_RE, "$1[REDACTED]")
     .replace(EMAIL_RE, "[REDACTED-EMAIL]");
 }

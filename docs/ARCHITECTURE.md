@@ -45,6 +45,7 @@ six-subsystem **`0.1.0` MVP** automation and companion platform:
 flowchart LR
   subgraph Triggers
     Cron[("⏰ GitHub Actions cron")]
+    Manual[("manual workflow dispatch")]
     Push[("git push / PR")]
     Discord[("💬 Discord channel")]
     Interaction[("⚡ Discord interaction")]
@@ -67,7 +68,7 @@ flowchart LR
   end
 
   Cron --> Redeemer
-  Cron --> Monitor
+  Manual --> Monitor
   Push --> CI
   Discord --> Monitor
   Interaction --> Worker
@@ -80,9 +81,9 @@ flowchart LR
   Push --> SWA
   HTTP --> Azure
   Azure --> SWA
-  SWA -->|owner-authenticated gateway| TokenAPI["Token API Container App"]
-  TokenAPI -->|ETag update| TokenStore
-  TokenAPI -->|private relay| BrowserRelay["Chromium relay Container App"]
+  SWA -. "future owner-approved deployment" .-> TokenAPI["Token API Container App"]
+  TokenAPI -. "ETag update when provisioned" .-> TokenStore
+  TokenAPI -. "private relay when provisioned" .-> BrowserRelay["Chromium relay Container App"]
   SWA -->|approved data reads| Repo
   CI --> Repo
 ```
@@ -90,8 +91,8 @@ flowchart LR
 | Subsystem | Lives in | Triggered by | Owns |
 |---|---|---|---|
 | **Gift Redeemer** | `src/skills/runAll.ts`, `src/api/`, `src/lib/` | `redeem.yml` (`*/10 * * * *`) | STFC web-store API claims, exit-code semantics, `automation-state` history/cache updates |
-| **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Authenticated SWA gateway (`/api/token-session/*`) | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay |
-| **Discord Monitor** | `src/discord/`, `src/digest/` | `discord-monitor.yml` (`15 */4 * * *`) | Configured-channel ingest, promo codes, digests, `!crew` commands |
+| **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Future authenticated SWA gateway (`/api/token-session/*`); local `npm run recover-auth` today | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay; no Azure resource is currently provisioned |
+| **Discord Monitor** | `src/discord/`, `src/digest/` | Manual `discord-monitor.yml` until Azure OIDC is configured | Configured-channel ingest, promo codes, digests, `!crew` commands |
 | **Crew Optimizer & RAG** | `src/crew/`, `src/skills/` | Local CLI and Discord monitor | Roster, optimization scoring, progression, local embedding RAG |
 | **Roster Screenshot Sync** | `src/crew/ocr.ts`, `src/crew/r2Capture.ts`, `src/skills/rosterSync.ts` | Manual `roster-sync.yml` | R2-backed OCR extraction, roster diff/overwrite, and draft-only PR creation |
 | **Discord Interaction Bridge** | `worker/`, `scripts/discord-handler.ts`, `discord/` | Discord interactions → `repository_dispatch` | Signature verification, slash-command handling, R2 game-state uploads |
@@ -100,9 +101,11 @@ flowchart LR
 
 ### 1.1 Runtime & cloud boundaries (current `0.1.0` vs. proposed consolidation)
 
-The `0.1.0` baseline spans six runtime surfaces across GitHub Actions, Azure,
-and Cloudflare, using the orphan `automation-state` Git branch as its mutable
-operational store. Candidate simplification work tracked under `#453`
+The `0.1.0` repository baseline contains six deployable runtime surfaces across
+GitHub Actions, Azure, and Cloudflare, using the orphan `automation-state` Git
+branch as its mutable operational store. The `2026-12-11` TCO audit found the
+SWA, Blob, and Container App surfaces unprovisioned; local token recovery is the
+active zero-cost path. Candidate simplification work tracked under `#453`
 (read-only companion MCP server) and `#455` (hosting/CI/token-service TCO
 consolidation) evaluates collapsing those boundaries into a single edge or
 `.NET LTS` host with managed state — **proposed roadmap architecture only, not
@@ -110,8 +113,8 @@ an active or implied migration** until separately authorized:
 
 ```mermaid
 flowchart TB
-  subgraph Current["Current 0.1.0 Architecture (6 Runtimes, 2 Clouds, Git-Branch State)"]
-    GHA["GitHub Actions Cron + Dispatch<br/>(redeem, discord-monitor, command-handler)"]
+  subgraph Current["Current 0.1.0 Baseline (2 Scheduled Workflows, Azure Optional/Unprovisioned)"]
+    GHA["GitHub Actions Cron + Dispatch<br/>(redeem, manual monitor, command-handler)"]
     GitDB[("origin/automation-state<br/>Linked-Worktree Git State")]
     SWA_C["Azure Static Web Apps + Functions<br/>(web/ Lit SPA + api/ Node 22)"]
     CA1["Azure Container App<br/>pwa-token-api/"]
@@ -121,11 +124,11 @@ flowchart TB
     R2_C[("Cloudflare R2<br/>stfc-game-state")]
 
     GHA -->|restore & bounded-retry push| GitDB
-    GHA -->|OIDC read or legacy fallback| Blob_C
+    GHA -. "future OIDC read or current legacy fallback" .-> Blob_C
     SWA_C -->|cached GitHub reads| GitDB
-    SWA_C -->|requireOwner proxy| CA1
-    CA1 -->|internal HTTPS| CA2
-    CA1 -->|validated ETag write| Blob_C
+    SWA_C -. "future owner-approved proxy" .-> CA1
+    CA1 -. "future internal HTTPS" .-> CA2
+    CA1 -. "future validated ETag write" .-> Blob_C
     CFW_C -->|repository_dispatch| GHA
     GHA -->|/game-state upload| R2_C
   end
@@ -146,9 +149,9 @@ flowchart TB
 
 | Boundary concern | Current `0.1.0` baseline | Proposed consolidation target (`#453`, `#455`) |
 |---|---|---|
-| **Compute runtimes** | GitHub Actions (Node 26), Azure Functions (Node 22), Lit/Vite SWA, 2 Container Apps (`pwa-token-api/`, `pwa-browser/`), Cloudflare Worker | Single primary compute plane (Cloudflare Workers/Cron **or** `.NET LTS` Aspire service) |
+| **Compute runtimes** | Active GitHub Actions (Node 26) + Cloudflare Worker; repository-defined Azure Functions (Node 22), Lit/Vite SWA, and 2 Container Apps are not currently provisioned | Single primary compute plane (Cloudflare Workers/Cron **or** `.NET LTS` Aspire service) |
 | **Operational state** | Orphan `automation-state` branch via detached worktrees + `queue: max` serialization | Managed database/KV (Cloudflare D1/KV or Azure Table Storage) without Git push races |
-| **Account token storage** | Private Azure Blob (`STFC_ACCOUNTS_FILE` via OIDC; legacy secret recovery fallback) + 2 Container Apps for OTP capture | Secret Vault / KV with serverless browser rendering or guided local `npm run recover-auth` |
+| **Account token storage** | Legacy GitHub secret recovery fallback + local owner capture today; Azure Blob/OIDC and 2 Container Apps are preserved as an unprovisioned future path | Secret Vault / KV with serverless browser rendering or guided local `npm run recover-auth` |
 | **Discord slash commands** | Worker Ed25519 verify → `repository_dispatch` → queued Actions runner | Direct sub-second execution in the edge/service host |
 | **Operator companion UI** | Custom SWA Lit tabs (`web/`) reading committed artifacts | Read-only MCP server (`#453`) consumed directly from ChatGPT / GitHub Copilot + optional thin web view |
 
@@ -357,11 +360,10 @@ Codespaces cannot read it (the Codespaces-injected `GITHUB_TOKEN` lacks
 repository-secret read scope). Local development uses fixtures + mocked
 HTTP — never the real bot token.
 
-**Scheduled by.** `discord-monitor.yml` — `15 */4 * * *` (15 min past every
-4th hour). Staggered from the redeemer's `*/10` cadence to avoid the
-shared concurrency group `stfc-gift-redeemer` blocking. The shared group
-serializes scheduled workflows that write `promo-codes.txt`, `data/`, or
-`docs/redeem-history.md` on `automation-state`.
+**Dispatched by.** `discord-monitor.yml` remains manual-only until the owner
+configures the canonical Azure OIDC token store. It still joins the shared
+concurrency group `stfc-gift-redeemer`, which serializes workflows that write
+`promo-codes.txt`, `data/`, or `docs/redeem-history.md` on `automation-state`.
 
 ### 3.3 Crew Optimizer — `src/crew/`
 
@@ -477,7 +479,7 @@ The repository has several focused workflows. Selected examples:
 | Workflow | Purpose | Trigger |
 |---|---|---|
 | `redeem.yml` | Gift redemption and state persistence | `*/10 * * * *` + manual dispatch |
-| `discord-monitor.yml` | Configured-channel ingest, code discovery, and digest | `15 */4 * * *` + manual dispatch |
+| `discord-monitor.yml` | Configured-channel ingest, code discovery, and digest | Manual dispatch until Azure OIDC is configured |
 | `refresh-token.yml` | One-time migration of the legacy account secret to Blob | Manual dispatch only; no schedule |
 | `discord-command-handler.yml` | Handle Discord slash-command dispatches | `repository_dispatch` |
 | `deploy-cloudflare-worker.yml` | Deploy the Discord interaction bridge | Worker changes + manual dispatch |
@@ -588,7 +590,7 @@ sequenceDiagram
   autonumber
   participant User as Operator (Discord)
   participant Discord as Discord channel
-  participant Cron as discord-monitor cron
+  participant Dispatch as discord-monitor dispatch
   participant Ingest as ingest.ts
   participant Parser as crewCommandParser.ts
   participant Skill as crewSkillSupport.ts
@@ -596,7 +598,7 @@ sequenceDiagram
   participant Responder as CrewCommandResponder
 
   User->>Discord: !crew best mining-g3 --account main
-  Cron->>Ingest: discord-monitor.yml fires (15 */4 * * *)
+  Dispatch->>Ingest: operator dispatches discord-monitor.yml after OIDC validation
   Ingest->>Discord: GET /channels/{id}/messages?after=<cursor>
   Discord-->>Ingest: messages[]
   Ingest->>Parser: dispatch message if startsWith("!crew")
@@ -659,10 +661,12 @@ telemetry artifact producer exists; it does not invent metrics.
 
 ### 5.1 Secret management
 
-- **Hosted account tokens** live in private Azure Blob Storage (`accounts.json`)
-  and are read by scheduled workflows through GitHub OIDC (`STFC_ACCOUNTS_FILE`),
-  never long-lived GitHub secrets.
-- **CI secrets** (`DISCORD_BOT_TOKEN`, legacy `STFC_ACCOUNTS` during one-time migration,
+- **Account-token recovery today** uses the guarded `STFC_ACCOUNTS` GitHub
+  secret fallback and local owner capture (`npm run recover-auth`). Private
+  Azure Blob Storage (`accounts.json`) plus GitHub OIDC
+  (`STFC_ACCOUNTS_FILE`) remains the repository-defined future hosted path;
+  the `2026-12-11` read-only inventory found it unprovisioned.
+- **CI secrets** (`DISCORD_BOT_TOKEN`, legacy `STFC_ACCOUNTS` recovery fallback,
   `AZURE_STATIC_WEB_APPS_API_TOKEN`): set via
   `gh secret set <NAME> --repo Jamula/stfc` from a **LOCAL terminal
   only**. `gh` prompts with hidden input.
