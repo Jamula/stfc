@@ -340,6 +340,20 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
       ),
       "artifact hygiene workflow changed-file case filter must include root provenance files",
     );
+    assert.ok(
+      hygieneWorkflow.includes("package.json|package-lock.json|"),
+      "artifact hygiene workflow must scan root package manifests and lockfiles",
+    );
+    assert.match(
+      hygieneWorkflow,
+      /pwa-token-api\/\*|pwa-token-api\//,
+      "artifact hygiene workflow must scan the PWA token API",
+    );
+    assert.match(
+      hygieneWorkflow,
+      /pwa-browser\/\*|pwa-browser\//,
+      "artifact hygiene workflow must scan the PWA browser",
+    );
     assert.doesNotMatch(
       hygieneWorkflow,
       /on:\r?\n\s+pull_request:\r?\n\s+paths:/,

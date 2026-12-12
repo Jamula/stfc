@@ -634,8 +634,9 @@ function validateTagTargets(cwd: string): boolean {
 function main(): number {
   const cwd = process.cwd();
   const args = process.argv.slice(2);
-  const failOnAllAgentHistory = args.includes("--fail-on-agent-history");
-  const failOnReleaseRefs = args.includes("--fail-on-release-refs");
+  const failOnAllAgentHistory =
+    args.includes("--fail-on-agent-history") ||
+    args.includes("--fail-on-release-refs");
   const refSummaryOnly = args.includes("--ref-summary-only");
   const workingTreeOnly = args.includes("--working-tree-only");
   const refreshPublicRefs = args.includes("--refresh-public-refs");
@@ -699,9 +700,7 @@ function main(): number {
     const releaseAgentHistoryRefs = agentHistoryRefs.filter(isReleaseRef);
     const failingAgentHistoryRefs = failOnAllAgentHistory
       ? publicBranchAndTagAgentHistoryRefs
-      : failOnReleaseRefs
-        ? releaseAgentHistoryRefs
-        : [];
+      : [];
     if (failingAgentHistoryRefs.length > 0) {
       process.stderr.write(
         `Personal-data guard failed: ${failingAgentHistoryRefs.length} branch/tag/HEAD ref(s) still carry agent-history paths.\n`,

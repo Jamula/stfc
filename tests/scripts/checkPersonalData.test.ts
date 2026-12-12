@@ -151,7 +151,7 @@ test("artifact hygiene rejects a staged legacy agent-history path", () => {
   }
 });
 
-test("artifact hygiene scans staged root package.json files", () => {
+test("artifact hygiene scans staged package manifests and lockfiles", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const tempRoot = mkdtempSync(path.join(tmpdir(), "stfc-package-hygiene-"));
   const env = isolatedGitEnv();
@@ -162,12 +162,22 @@ test("artifact hygiene scans staged root package.json files", () => {
       cwd: tempRoot,
       env,
     });
-    writeFileSync(
-      path.join(tempRoot, "package.json"),
-      JSON.stringify({ token: `github_pat_${"A".repeat(20)}` }),
-      "utf8",
-    );
-    execFileSync("git", ["add", "package.json"], { cwd: tempRoot, env });
+    for (const manifest of [
+      "package.json",
+      "package-lock.json",
+      "pwa-token-api/package-lock.json",
+      "pwa-browser/package-lock.json",
+      "pwa-token-api/Dockerfile",
+      "pwa-browser/Dockerfile",
+    ]) {
+      mkdirSync(path.dirname(path.join(tempRoot, manifest)), { recursive: true });
+      writeFileSync(
+        path.join(tempRoot, manifest),
+        JSON.stringify({ token: `github_pat_${"A".repeat(20)}` }),
+        "utf8",
+      );
+    }
+    execFileSync("git", ["add", "."], { cwd: tempRoot, env });
     const run = spawnSync(
       process.execPath,
       [path.join(repoRoot, "scripts", "check-artifact-hygiene.ts"), "--staged"],
@@ -175,7 +185,15 @@ test("artifact hygiene scans staged root package.json files", () => {
     );
     assert.ifError(run.error);
     assert.equal(run.status, 1);
-    assert.match(run.stderr, /GITHUB_TOKEN/);
+    assert.match(run.stderr, /package\.json:1  \[GITHUB_TOKEN\]/);
+    assert.match(
+      run.stderr,
+      /^VIOLATION  package-lock\.json:1  \[GITHUB_TOKEN\]/m,
+    );
+    assert.match(run.stderr, /pwa-token-api[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
+    assert.match(run.stderr, /pwa-browser[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
+    assert.match(run.stderr, /pwa-token-api[\\/]Dockerfile:1  \[GITHUB_TOKEN\]/);
+    assert.match(run.stderr, /pwa-browser[\\/]Dockerfile:1  \[GITHUB_TOKEN\]/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -290,23 +308,25 @@ test("strict public-ref audit fails for a non-main branch without printing its r
       env,
     });
 
-    const strict = spawnSync(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-agent-history"],
-      { cwd: tempRoot, encoding: "utf8", env },
-    );
-    assert.ifError(strict.error);
-    assert.equal(strict.status, 1);
-    assert.match(strict.stderr, /Personal-data guard failed/);
-    assert.doesNotMatch(strict.stderr, /private-owner@example\.test/);
+    for (const enforcementFlag of [
+      "--fail-on-agent-history",
+      "--fail-on-release-refs",
+    ]) {
+      const strict = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, "scripts", "check-personal-data.ts"),
+          enforcementFlag,
+          "--ref-summary-only",
+        ],
+        { cwd: tempRoot, encoding: "utf8", env },
+      );
+      assert.ifError(strict.error);
+      assert.equal(strict.status, 1);
+      assert.match(strict.stderr, /Personal-data guard failed/);
+      assert.doesNotMatch(strict.stderr, /private-owner@example\.test/);
+    }
 
-    const releaseOnly = spawnSync(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-release-refs"],
-      { cwd: tempRoot, encoding: "utf8", env },
-    );
-    assert.ifError(releaseOnly.error);
-    assert.equal(releaseOnly.status, 0, releaseOnly.stderr);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -372,7 +392,7 @@ test("public-ref refresh preserves developer-local refs", () => {
       [
         path.join(repoRoot, "scripts", "check-personal-data.ts"),
         "--refresh-public-refs",
-        "--fail-on-release-refs",
+        "--fail-on-agent-history",
         "--ref-summary-only",
       ],
       { cwd: localRoot, encoding: "utf8", env },
@@ -435,7 +455,7 @@ test("public-ref audit rejects reuse of a stale audit namespace without refresh"
       process.execPath,
       [
         path.join(repoRoot, "scripts", "check-personal-data.ts"),
-        "--fail-on-release-refs",
+        "--fail-on-agent-history",
         "--ref-summary-only",
       ],
       { cwd: tempRoot, encoding: "utf8", env },
@@ -761,7 +781,7 @@ test("enforcement audit rejects shallow history instead of returning after tip c
       process.execPath,
       [
         path.join(repoRoot, "scripts", "check-personal-data.ts"),
-        "--fail-on-release-refs",
+        "--fail-on-agent-history",
       ],
       { cwd: tempRoot, encoding: "utf8", env },
     );

@@ -785,7 +785,7 @@ describe("workflow consolidation", () => {
     assert.ok(
       hygiene.workflow.jobs?.["privacy-ref-audit"]?.steps?.some((step) =>
         step.run?.includes("--refresh-public-refs") &&
-        step.run?.includes("--fail-on-release-refs") &&
+        step.run?.includes("--fail-on-agent-history") &&
         step.run?.includes("--ref-summary-only")
       ),
       "the PR workflow must audit refreshed public and pull refs",
@@ -912,6 +912,8 @@ describe("workflow consolidation", () => {
           "discord/commands.json",
           "data/discord/channel log.jsonl",
           ".github/workflows/quick-check.YML",
+          "pwa-token-api/Dockerfile",
+          "pwa-browser/Dockerfile",
           "src/handler.ts",
           "scripts/check.mjs",
           "scripts/types.d.mts",

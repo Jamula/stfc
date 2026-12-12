@@ -32,7 +32,7 @@ jobs:
 
       - name: Audit public branch, tag, and pull refs
         run: |
-          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-release-refs --ref-summary-only
+          node scripts/check-personal-data.ts --refresh-public-refs --fail-on-agent-history --ref-summary-only
 
   hygiene-scan:
     name: Scan for secret leakage
@@ -73,10 +73,10 @@ jobs:
           FILES=()
           for file in "${CANDIDATES[@]}"; do
             case "$file" in
-              package.json|README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
+              package.json|package-lock.json|README.md|CHANGELOG.md|SECURITY.md|CONTRIBUTING.md|LICENSE|NOTICE|THIRD_PARTY_NOTICES.md|\
               specs/*|plans/*|tasks/*|docs/*|config/*|.github/*|data/digests/*|data/discord/*|\
               data/crew/roster/*|discord/*|.squad/*|.squad/**|agents/*|agents/**|\
-              src/*|scripts/*|tests/*|api/*|web/*|worker/*|shared/*)
+              src/*|scripts/*|tests/*|api/*|web/*|worker/*|pwa-token-api/*|pwa-browser/*|shared/*)
                 FILES+=("$file")
                 ;;
             esac
