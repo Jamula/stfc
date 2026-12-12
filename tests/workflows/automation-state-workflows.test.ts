@@ -115,6 +115,7 @@ const refreshTokenSource = readFileSync(".github/workflows/refresh-token.yml", "
 const storage = loadWorkflow(".github/workflows/storage-size-monitor.yml");
 const readme = readFileSync("README.md", "utf8");
 const tokenStoreDocs = readFileSync("docs/STFC-TOKEN-PWA.md", "utf8");
+const architectureDocs = readFileSync("docs/ARCHITECTURE.md", "utf8");
 
 describe("legacy account-store migration workflow", () => {
   it("is manual-only and uploads the legacy secret only when the Blob does not exist", () => {
@@ -726,6 +727,17 @@ describe("shared stfc-gift-redeemer writer queue contract", () => {
       offLock.some((decl) => decl.file === "storage-size-monitor.yml"),
       "the read-only storage monitor must remain off the writer lock",
     );
+  });
+});
+
+describe("issue #241 acceptance evidence boundary", () => {
+  it("keeps local verification separate from the required live Discord acceptance", () => {
+    assert.match(architectureDocs, /### Issue #241 acceptance evidence boundary/);
+    assert.match(architectureDocs, /Local verification is not live acceptance\./);
+    assert.match(architectureDocs, /A fabricated `repository_dispatch` is not an acceptable substitute/);
+    assert.match(architectureDocs, /one real `\/game-state` interaction/);
+    assert.match(architectureDocs, /`\/redeem-status` while the upload is queued or running and again after/);
+    assert.match(architectureDocs, /A failed preflight is not Discord-monitor persistence evidence\./);
   });
 });
 

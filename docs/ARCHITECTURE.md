@@ -847,6 +847,59 @@ standalone `git init`, or remote reconfiguration. Existing state uses
 success output; `if: always()` persistence is gated on it and cannot overwrite
 live state after an incomplete restore.
 
+### Issue #241 acceptance evidence boundary
+
+Local verification is not live acceptance. Repository tests prove the
+authenticated linked-worktree bootstrap, restore-before-run gate, allowlisted
+state ownership, bounded push recovery, orphan-root replay, reservation
+publication, and the `queue: max` / `cancel-in-progress: false` contract. They do
+not prove that GitHub Actions queues a real Discord upload under contention or
+that Discord receives a timely follow-up.
+
+The scheduled writer path is independently evidenced by run
+[`48098946187`](https://github.com/Jamula/stfc/actions/runs/48098946187):
+it restored `automation-state` at `19b8bde`, claimed `3/26` gifts, then pushed
+[`38de9d797a359ac68175d158bee74bd5f22c08a4`](https://github.com/Jamula/stfc/commit/38de9d797a359ac68175d158bee74bd5f22c08a4)
+to `automation-state`. A later scheduled run,
+[`49010829283`](https://github.com/Jamula/stfc/actions/runs/49010829283),
+restored that branch and completed the no-change persistence path. These are
+live persistence and restore observations; neither satisfies the live Discord
+contention criterion.
+
+The current `discord-monitor.yml` is operator-dispatched and fails closed when
+its canonical Azure OIDC variables are unavailable. Run
+[`48723977045`](https://github.com/Jamula/stfc/actions/runs/48723977045)
+demonstrates that boundary: it failed before Discord ingestion with all six
+OIDC variables missing, and its `always()` persistence step made no state
+change. A failed preflight is not Discord-monitor persistence evidence.
+
+Issue #241 remains open until an authorized operator captures all of the
+following during one real test:
+
+1. Start with a naturally active `Redeem gifts` or `Discord monitor`
+   automation-state writer and record its run URL plus the `automation-state`
+   SHA immediately before the interaction.
+2. Send one real `/game-state` interaction from Discord with an approved,
+   non-sensitive attachment. Record its interaction time, acknowledgement,
+   and `discord-command-handler.yml` run URL. The handler must queue or
+   execute without cancellation, and its expected metadata must be published
+   to `automation-state`.
+3. Confirm the upload metadata survives the next naturally occurring monitor
+   persistence step without loss or deletion.
+4. Send `/redeem-status` while the upload is queued or running and again after
+   the writer completes. Record acknowledgement and final-response times for
+   both; a deferred acknowledgement by itself is insufficient.
+5. Verify that `main` did not change, then record the final `automation-state`
+   SHA and the relevant run/commit identifiers. Do not include attachment
+   bytes, signed Discord URLs, interaction tokens, account data, or secrets.
+
+A fabricated `repository_dispatch` is not an acceptable substitute: it bypasses
+Discord signature verification, attachment resolution, and the deferred
+follow-up path whose responsiveness the live criterion measures. Separately,
+the current Azure OIDC prerequisite and any live token/cache or push-conflict
+recovery exercise must be recorded against their own runs rather than inferred
+from local fixtures.
+
 Operational rollback is forward-only: revert a bad state commit with
 `git revert`, never reset or force-push. To reset the dead cache, commit removal
 of `data/promo-code-dead.json` on `automation-state`; deleting the frozen
