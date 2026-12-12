@@ -541,6 +541,63 @@ describe("MCP tool: get_system_health", () => {
     }
   });
 
+  it("reports an explicit missing-token production block separately from deployment failure", async () => {
+    const fx = makeTempFixture();
+    try {
+      const ds = new LocalFilesystemDataSource({
+        repoRoot: fx.dir,
+        workflowRuns: {
+          "swa-deploy": [
+            {
+              workflow: "swa-deploy",
+              runId: 205,
+              correlationId: null,
+              status: "completed",
+              conclusion: "failure",
+              createdAt: "2026-12-12T09:00:06.000Z",
+              startedAt: "2026-12-12T09:00:06.000Z",
+              finishedAt: "2026-12-12T09:00:30.000Z",
+              trigger: "push",
+              headBranch: "main",
+              deployJobConclusion: "skipped",
+              deploymentBlockedJobConclusion: "failure",
+              businessResult: null,
+            },
+          ],
+        },
+      });
+
+      const result = await runGetSystemHealth(
+        {},
+        {
+          dataSource: ds,
+          now: () => new Date("2026-12-12T10:00:00.000Z"),
+        },
+      );
+
+      assert.equal(result.subsystems.dashboard.status, "skipped");
+      assert.match(
+        result.subsystems.dashboard.summary,
+        /explicitly blocked[\s\S]*AZURE_STATIC_WEB_APPS_API_TOKEN/,
+      );
+      assert.match(
+        result.subsystems.dashboard.summary,
+        /deploy job was skipped[\s\S]*no upload or deployment URL/,
+      );
+      assert.equal(
+        result.subsystems.dashboard.signals
+          .productionDeploymentBlockedJobConclusion,
+        "failure",
+      );
+      assert.equal(
+        result.subsystems.dashboard.signals.productionDeployJobConclusion,
+        "skipped",
+      );
+    } finally {
+      fx.cleanup();
+    }
+  });
+
   it("measures redeem workflow and discord digest ages independently and requires clean redeem outcome evidence", async () => {
     const fx = makeTempFixture();
     try {

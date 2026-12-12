@@ -185,7 +185,7 @@ rerun can reuse the old `has-token=false` preflight output and skip deploy.
 
 ---
 
-## 10. Zero-cost deferral disposition (2026-12-11 UTC)
+## 10. Zero-cost deferral disposition (2026-12-12 UTC)
 
 Issue #112's live-deployment gate remains open, but no live deployment or Azure
 configuration change is authorized by repository backlog approval. This is a
@@ -195,18 +195,19 @@ The factual snapshot is:
 
 - No repository-scoped `AZURE_STATIC_WEB_APPS_API_TOKEN` name was reported by
   `gh secret list --repo Jamula/stfc --json name`.
-- Main run [48704686390](https://github.com/Jamula/stfc/actions/runs/48704686390)
-  was created at `2026-12-11T03:17:38Z`; it completed with overall `failure`
+- Main run [48955255353](https://github.com/Jamula/stfc/actions/runs/48955255353)
+  was created at `2026-12-12T09:00:06Z`; it completed with overall `failure`
   because `deployment-blocked` failed visibly. `preflight` and
   `validate-api-node-22` succeeded, while `deploy` and `teardown` were
   `skipped`.
-- The preceding post-#507 production push, run
+- Earlier post-#507 production pushes, including run
+  [48704686390](https://github.com/Jamula/stfc/actions/runs/48704686390) and run
   [48150333073](https://github.com/Jamula/stfc/actions/runs/48150333073), had
   the same result: the visible block failed and deploy/teardown were skipped.
 - The `deploy` job was `skipped`, so no `Deploy to SWA` step ran and no
   deployment URL was produced.
 - No SWA deployment, Azure configuration change, or live spend was authorized.
-  The workflow itself ran, and run 48704686390 shows only that no non-empty
+  The workflow itself ran, and run 48955255353 shows only that no non-empty
   deployment token was available to its preflight job. It does not establish
   whether an Azure SWA resource exists.
 - Live Azure resource and billing state remains unknown. Absence of a
@@ -221,7 +222,7 @@ Reproduce the repository-verifiable evidence with:
 
 ```bash
 gh secret list --repo Jamula/stfc --json name
-gh run view 48704686390 --repo Jamula/stfc --json conclusion,jobs
+gh run view 48955255353 --repo Jamula/stfc --json conclusion,jobs
 npx tsx --test tests/skills/swaDeploy.test.ts
 npm test
 npm run typecheck
@@ -254,6 +255,9 @@ Repository invariants for this disposition:
   successful production deployment evidence.
 - The live Azure resource, app settings, OAuth/invitation state, dashboard sign-in,
   and deployment URL require separate owner-authorized evidence.
+- Read-only system health should classify `deployment-blocked: failure` plus
+  `deploy: skipped` as an explicit blocked deferral, not as successful
+  deployment evidence or an unexplained production failure.
 
 This disposition requires explicit owner authorization before any of the
 following occur:

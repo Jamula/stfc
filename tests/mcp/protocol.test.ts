@@ -631,6 +631,161 @@ describe("MCP Stdio protocol end-to-end", () => {
 });
 
 describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
+  it("fetches the latest production SWA job conclusions", async () => {
+    const runId = 48955255353;
+    const requestedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes("/actions/workflows/swa-deploy.yml/runs")) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: runId,
+                status: "completed",
+                conclusion: "failure",
+                created_at: "2026-12-12T09:00:06Z",
+                run_started_at: "2026-12-12T09:00:06Z",
+                updated_at: "2026-12-12T09:00:30Z",
+                event: "push",
+                head_branch: "main",
+                html_url: `https://github.com/Jamula/stfc/actions/runs/${runId}`,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes(`/actions/runs/${runId}/jobs`)) {
+        return new Response(
+          JSON.stringify({
+            jobs: [
+              { name: "preflight", conclusion: "success" },
+              { name: "validate-api-node-22", conclusion: "success" },
+              { name: "deployment-blocked", conclusion: "failure" },
+              { name: "deploy", conclusion: "skipped" },
+              { name: "teardown", conclusion: "skipped" },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("unexpected request", { status: 500 });
+    };
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const result = await ds.listWorkflowRuns("swa-deploy", 20);
+
+    assert.equal(result.status, "available");
+    assert.equal(result.runs.length, 1);
+    assert.equal(result.runs[0]?.deployJobConclusion, "skipped");
+    assert.equal(result.runs[0]?.deploymentBlockedJobConclusion, "failure");
+    assert.equal(result.runs[0]?.workflowJobsErrorCode, undefined);
+    assert.ok(
+      requestedUrls.some((url) => url.includes(`/actions/runs/${runId}/jobs`)),
+      "the latest production run must be enriched with job evidence",
+    );
+  });
+
+  it("retains run-list availability when supplemental SWA job evidence fails", async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.includes("/actions/workflows/swa-deploy.yml/runs")) {
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 12,
+                status: "completed",
+                conclusion: "failure",
+                created_at: "2026-12-12T09:00:06Z",
+                event: "push",
+                head_branch: "main",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("rate limited", { status: 429 });
+    };
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const result = await ds.listWorkflowRuns("swa-deploy", 20);
+
+    assert.equal(result.status, "available");
+    assert.equal(result.runs[0]?.runId, 12);
+    assert.equal(result.runs[0]?.workflowJobsErrorCode, "UPSTREAM_RATE_LIMITED");
+    assert.equal(result.runs[0]?.deployJobConclusion, undefined);
+  });
+
+  it("retries stale SWA job evidence after a 304 run-list revalidation", async () => {
+    let runListCalls = 0;
+    let jobCalls = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/actions/workflows/swa-deploy.yml/runs")) {
+        runListCalls += 1;
+        if (runListCalls > 1) {
+          assert.equal(
+            (init?.headers as Record<string, string>)["If-None-Match"],
+            '"swa-runs"',
+          );
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 13,
+                status: "completed",
+                conclusion: "failure",
+                created_at: "2026-12-12T09:00:06Z",
+                event: "push",
+                head_branch: "main",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              ETag: '"swa-runs"',
+            },
+          },
+        );
+      }
+
+      jobCalls += 1;
+      if (jobCalls === 1) return new Response("rate limited", { status: 429 });
+      return new Response(
+        JSON.stringify({
+          jobs: [
+            { name: "deployment-blocked", conclusion: "failure" },
+            { name: "deploy", conclusion: "skipped" },
+          ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const first = await ds.listWorkflowRuns("swa-deploy", 20);
+    assert.equal(
+      first.runs[0]?.workflowJobsErrorCode,
+      "UPSTREAM_RATE_LIMITED",
+    );
+
+    const second = await ds.listWorkflowRuns("swa-deploy", 20);
+    assert.equal(second.status, "available");
+    assert.equal(second.runs[0]?.deployJobConclusion, "skipped");
+    assert.equal(second.runs[0]?.deploymentBlockedJobConclusion, "failure");
+    assert.equal(second.runs[0]?.workflowJobsErrorCode, undefined);
+    assert.equal(runListCalls, 2);
+    assert.equal(jobCalls, 2);
+  });
+
   it("handles 200 decode, 304 ETag revalidation, 404 missing, and 503 unavailable cleanly", async () => {
     let calls = 0;
     const commitSha = "a".repeat(40);
