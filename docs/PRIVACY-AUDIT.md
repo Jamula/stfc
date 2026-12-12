@@ -49,11 +49,12 @@ peeled to a commit. Run `npm run audit:privacy` for the current counts and
 candidate classifications; the command reports counts only and no matched
 values.
 
-The live 2026-12-10 audit inventory found 40 branch heads, 351 pull refs, one
-tag, one notes ref, 3,076 reachable commits, 20,054 reachable objects, and 6,800
+The linked 2026-12-10 audit inventory found 29 branch heads, 329 pull refs, one
+tag, one notes ref, 3,051 reachable commits, 19,866 reachable objects, and 6,726
 blob versions. `main`, `HEAD`, and the tag contain no agent-history path at
 tip. The existing public `squad-state` branch still contains seven legacy
-`agents/*/history.md` files at tip, and agent-history paths remain reachable
+`agents/*/history.md` files at tip, and 74 GitHub-managed pull refs carry the
+same guarded path at their audited tips. Agent-history paths remain reachable
 in historical content. The strict guard therefore fails intentionally until
 the owner authorizes a deletion, scoped rewrite, or other explicit external
 disposition for that branch.
@@ -71,9 +72,13 @@ any secret claim or clearance. No matched values are printed.
 
 1. Privately classify the remaining author/committer identities and the 27 distinct non-reserved content candidates in the current bounded heuristic report, including the prior six-candidate subset. Pattern matches require context; do not paste values into issues or CI.
 2. Decide whether `squad-state` is an obsolete mutable-state branch to delete, a branch whose tip must be cleaned, or a branch that may retain this private mutable state with an explicit publication boundary. No exception is assumed here.
-3. Verify stale branch/tag and GitHub pull refs no longer retain removed agent-history paths after the authorized disposition.
-4. If historical commit objects remain reachable through other refs, decide whether a targeted rewrite is explicitly authorized.
-5. Refresh the reachable object graph and rerun this strict audit after
+3. Decide the separate disposition of the 74 affected GitHub-managed pull
+   refs, including whether PR closure and support-assisted dereferencing,
+   deletion, or cached-view cleanup is acceptable. These refs cannot be
+   rewritten through a repository-local fetch/push.
+4. Verify stale branch/tag and GitHub pull refs no longer retain removed agent-history paths after the authorized disposition.
+5. If historical commit objects remain reachable through other refs, decide whether a targeted rewrite is explicitly authorized.
+6. Refresh the reachable object graph and rerun this strict audit after
    remediation. Keep PR enforcement strict throughout; no exception or
    publication boundary is assumed.
 

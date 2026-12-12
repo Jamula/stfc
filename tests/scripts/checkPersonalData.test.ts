@@ -186,7 +186,10 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
     assert.ifError(run.error);
     assert.equal(run.status, 1);
     assert.match(run.stderr, /package\.json:1  \[GITHUB_TOKEN\]/);
-    assert.match(run.stderr, /package-lock\.json:1  \[GITHUB_TOKEN\]/);
+    assert.match(
+      run.stderr,
+      /^VIOLATION  package-lock\.json:1  \[GITHUB_TOKEN\]/m,
+    );
     assert.match(run.stderr, /pwa-token-api[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
     assert.match(run.stderr, /pwa-browser[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
     assert.match(run.stderr, /pwa-token-api[\\/]Dockerfile:1  \[GITHUB_TOKEN\]/);
