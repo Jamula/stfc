@@ -72,6 +72,38 @@ async function publishLifecycleRevision(
 }
 
 describe("historical game-state migration", () => {
+  it("requires owner authorization even when the storage threshold is recorded", () => {
+    const ownerEnv = {
+      STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1",
+      STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED: "1",
+    };
+    assert.throws(
+      () =>
+        authorizeHistoricalMigrationMutation({
+          ownerAuthorized: false,
+          thresholdExceeded: true,
+          env: ownerEnv,
+        }),
+      /owner-authorized/,
+    );
+    assert.throws(
+      () =>
+        authorizeHistoricalMigrationMutation({
+          ownerAuthorized: true,
+          thresholdExceeded: true,
+          env: { STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED: "1" },
+        }),
+      /threshold trigger requires/,
+    );
+    assert.doesNotThrow(() =>
+      authorizeHistoricalMigrationMutation({
+        ownerAuthorized: true,
+        thresholdExceeded: true,
+        env: ownerEnv,
+      }),
+    );
+  });
+
   it("rejects nested historical blob layouts during inventory", async () => {
     const fixture = await makeMigrationFixture();
     try {
