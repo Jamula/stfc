@@ -854,6 +854,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(gitCalls, []);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
   });
 
   it("game-state rejects R2 size mismatches and cleans up the uploaded object", async () => {
@@ -903,6 +904,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object size mismatch/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
   });
 
   it("game-state handles GET 404 and cleanup of a missing R2 object", async () => {
@@ -947,6 +949,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: status 404/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: DELETE attempt may remove/);
   });
 
   it("game-state preserves an R2 object and records a reservation after GET timeout", async () => {
@@ -1058,6 +1061,7 @@ describe("scripts/discord-handler.ts", () => {
     const mem = createMemFs();
     let discordPatch = "";
     const r2Methods: string[] = [];
+    let reservationClears = 0;
 
     const code = await mod.runCli({
       env: baseEnv(gameStatePayload()),
@@ -1069,6 +1073,11 @@ describe("scripts/discord-handler.ts", () => {
       rmImpl: mem.rm,
       runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
       runArtifactHygieneImpl: async () => {},
+      persistPrePutReservationImpl: async () => "reservation",
+      clearPostOutcomeReservationImpl: async () => {
+        reservationClears += 1;
+        return "cleared";
+      },
       fetchImpl: async (url: string, init: any) => {
         if (isHost(url, "cdn.discordapp.com")) {
           return {
@@ -1105,6 +1114,64 @@ describe("scripts/discord-handler.ts", () => {
     assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
     assert.match(discordPatch, /cleanup status: succeeded/);
     assert.equal(mem.files.size, 0);
+    assert.equal(reservationClears, 1);
+  });
+
+  it("game-state reports failed reservation cleanup after confirmed R2 deletion", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      runArtifactHygieneImpl: async () => {},
+      persistPrePutReservationImpl: async () => "reservation",
+      clearPostOutcomeReservationImpl: async () => {
+        throw new Error("reservation push rejected");
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("xxxxx"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: init.method === "DELETE" ? 204 : 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.match(discordPatch, /reservation cleanup failed: reservation push rejected/);
+    assert.match(discordPatch, /verification error: R2 verification failed/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {

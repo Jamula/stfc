@@ -712,11 +712,15 @@ a linked `automation-state` worktree as its working repository:
 game-state. `storage-size-monitor.yml` checks out that live ref directly.
 
 The Cloudflare Worker replies to Discord with a deferred interaction first, then
-dispatches the command through `repository_dispatch`. If GitHub dispatch fails
-or throws, the Worker best-effort patches the original interaction to say that
-dispatch could not be confirmed and that Actions must be checked before a retry.
-This closes the repository-owned gap where a failed dispatch otherwise left the
-initial "Bot is thinking" response indefinitely without a handler run.
+dispatches the command through `repository_dispatch` under an 8-second
+deadline. A confirmed GitHub 4xx rejection best-effort patches the original
+interaction; that update retries the short acknowledgement-availability 404
+window. A timeout, network exception, or GitHub 5xx response is ambiguous: the
+Worker posts a separate Discord follow-up instead of editing the original
+message, so a handler that already succeeded cannot have its manifest link
+overwritten. Discord reporting uses bounded requests and intentionally remains
+best-effort, while the original deferred response still proves only that the
+Worker accepted the interaction, not that the handler or storage write ran.
 
 **Writer serialization.**
 `redeem.yml`, `discord-monitor.yml` and the one-time `refresh-token.yml` share one
@@ -790,7 +794,10 @@ daily `data/discord/game-state/YYYY-MM-DD/` folder:
 - `_verification-reservations.json` — date-independent registry of in-progress
   and preserved R2 uploads. It carries safe capture context and is committed
   with the reservation; reconciliation removes or converts the matching entry
-  and index record before later uploads resume.
+  and index record before later uploads resume. Confirmed verification cleanup
+  reports only the final DELETE outcome; if removing the now-stale reservation
+  fails, the handler reports the R2 bucket/key, successful DELETE, and
+  required reconciliation instead of surfacing an unqualified Git error.
 
 Existing binaries already stored in git are not migrated or removed by this
 slice; historical migration remains deferred under #164. The

@@ -228,6 +228,7 @@ describe("stfc-discord-bridge worker", () => {
     const [url, init] = (fetchMock as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.github.com/repos/Jamula/stfc/dispatches");
     expect(init.method).toBe("POST");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
     expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer test-gh-token");
     expect((init.headers as Record<string, string>)["User-Agent"]).toBe("stfc-discord-bridge");
 
@@ -267,7 +268,7 @@ describe("stfc-discord-bridge worker", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("updates the original interaction when GH dispatch responds with 5xx", async () => {
+  it("posts a separate follow-up when a GH 5xx dispatch is ambiguous", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -291,9 +292,9 @@ describe("stfc-discord-bridge worker", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [followupUrl, followupInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(followupUrl).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-xyz/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-xyz",
     );
-    expect(followupInit.method).toBe("PATCH");
+    expect(followupInit.method).toBe("POST");
     expect(JSON.parse(followupInit.body as string)).toMatchObject({
       content: expect.stringContaining("GitHub dispatch could not be confirmed"),
       allowed_mentions: { parse: [] },
@@ -302,7 +303,7 @@ describe("stfc-discord-bridge worker", () => {
     warnSpy.mockRestore();
   });
 
-  it("updates the original interaction when GH dispatch throws", async () => {
+  it("posts a separate follow-up when GH dispatch throws", async () => {
     const fetchMock = vi.fn()
       .mockRejectedValueOnce(new TypeError("network unavailable"))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -321,8 +322,57 @@ describe("stfc-discord-bridge worker", () => {
     await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-network/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-network",
     );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("POST");
+  });
+
+  it("updates the original interaction after a confirmed GH 4xx rejection", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 422 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "interaction-token-rejected",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    const response = await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+
+    expect(response.status).toBe(200);
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-rejected/messages/@original",
+    );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("PATCH");
+    expect(JSON.parse(
+      (fetchMock.mock.calls[1]?.[1] as RequestInit).body as string,
+    ).content).toContain("GitHub dispatch was rejected (HTTP 422)");
+  });
+
+  it("retries an original-interaction update that races acknowledgement", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 422 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "interaction-token-ack-race",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(fetchMock.mock.calls[2]?.[0]);
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit).method).toBe("PATCH");
   });
 
   it("unknown interaction type returns 400", async () => {
@@ -609,7 +659,7 @@ describe("/game-state command", () => {
     });
   });
 
-  it("updates the original interaction when /game-state dispatch fails", async () => {
+  it("posts a separate follow-up when /game-state dispatch is ambiguous", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -624,8 +674,9 @@ describe("/game-state command", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/gs-token/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/gs-token",
     );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("POST");
     expect(JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string)).toMatchObject({
       content: expect.stringContaining("GitHub dispatch could not be confirmed"),
       allowed_mentions: { parse: [] },

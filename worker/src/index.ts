@@ -59,8 +59,22 @@ interface DiscordInteraction {
 
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+const GITHUB_DISPATCH_TIMEOUT_MS = 8_000;
+const DISCORD_FAILURE_REPORT_TIMEOUT_MS = 2_000;
+const DISCORD_FAILURE_REPORT_ATTEMPTS = 3;
+const DISCORD_FAILURE_REPORT_RETRY_MS = 100;
 let checkedPublicKey: string | undefined;
 let checkedPublicKeyValid = false;
+
+class GitHubDispatchError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.name = "GitHubDispatchError";
+    this.status = status;
+  }
+}
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -248,9 +262,10 @@ async function dispatchGameStateToGitHub(
         note,
       },
     }),
+    signal: AbortSignal.timeout(GITHUB_DISPATCH_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    throw new GitHubDispatchError(response.status);
   }
 }
 
@@ -275,9 +290,10 @@ async function dispatchToGitHub(env: Env, interaction: DiscordInteraction): Prom
         application_id: interaction.application_id,
       },
     }),
+    signal: AbortSignal.timeout(GITHUB_DISPATCH_TIMEOUT_MS),
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    throw new GitHubDispatchError(response.status);
   }
 }
 
@@ -288,31 +304,44 @@ async function dispatchAndReportFailure(
   try {
     await dispatch;
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    const status = message.match(/^HTTP (\d+)$/)?.[1];
+    const status = error instanceof GitHubDispatchError ? error.status : undefined;
     console.warn(
-      status
+      status !== undefined
         ? `gh dispatch failed: ${status}`
         : `gh dispatch threw: ${error instanceof Error ? error.name : "UnknownError"}`,
     );
-    await patchOriginalInteraction(
+    const confirmedRejection = status !== undefined && status >= 400 && status < 500;
+    if (confirmedRejection) {
+      await reportDispatchFailure(
+        interaction,
+        `❌ GitHub dispatch was rejected (HTTP ${status}). The handler did not start; check Actions before retrying.`,
+        "original",
+      );
+      return;
+    }
+    await reportDispatchFailure(
       interaction,
-      "❌ GitHub dispatch could not be confirmed. The handler may not have started; check Actions before retrying.",
+      "⚠️ GitHub dispatch could not be confirmed. The handler may have started; check Actions before retrying.",
+      "follow-up",
     );
   }
 }
 
-async function patchOriginalInteraction(
+async function reportDispatchFailure(
   interaction: DiscordInteraction,
   content: string,
+  target: "original" | "follow-up",
 ): Promise<void> {
   const applicationId = encodeURIComponent(interaction.application_id);
   const interactionToken = encodeURIComponent(interaction.token);
-  try {
-    const response = await fetch(
-      `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}/messages/@original`,
-      {
-        method: "PATCH",
+  const baseUrl = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const url = target === "original" ? `${baseUrl}/messages/@original` : baseUrl;
+  const method = target === "original" ? "PATCH" : "POST";
+
+  for (let attempt = 1; attempt <= DISCORD_FAILURE_REPORT_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetch(url, {
+        method,
         headers: {
           "Content-Type": "application/json",
         },
@@ -320,15 +349,27 @@ async function patchOriginalInteraction(
           content,
           allowed_mentions: { parse: [] },
         }),
-      },
-    );
-    if (!response.ok) {
-      console.warn(`discord dispatch-failure follow-up failed: ${response.status}`);
+        signal: AbortSignal.timeout(DISCORD_FAILURE_REPORT_TIMEOUT_MS),
+      });
+      if (response.ok) {
+        return;
+      }
+      if (response.status === 404 && attempt < DISCORD_FAILURE_REPORT_ATTEMPTS) {
+        await new Promise(resolve =>
+          setTimeout(resolve, DISCORD_FAILURE_REPORT_RETRY_MS * attempt),
+        );
+        continue;
+      }
+      console.warn(`discord dispatch-failure ${target} failed: ${response.status}`);
+      return;
+    } catch (error: unknown) {
+      console.warn(
+        `discord dispatch-failure ${target} threw: ${
+          error instanceof Error ? error.name : "UnknownError"
+        }`,
+      );
+      return;
     }
-  } catch (error: unknown) {
-    console.warn(
-      `discord dispatch-failure follow-up threw: ${error instanceof Error ? error.name : "UnknownError"}`,
-    );
   }
 }
 

@@ -369,7 +369,7 @@ function combineReservationPublicationError(
   key: string,
   cleanupOutcome: string,
 ): R2VerificationFailureError {
-  const original = errorText(originalError, "unknown", 240);
+  const original = withoutCleanupDirective(errorText(originalError, "unknown", 240));
   const reservation = errorText(reservationError, "unknown", 240);
   return new R2VerificationFailureError(
     `R2 recovery: possibly remaining at ${bucket}/${key}; cleanup status: ${cleanupOutcome}; reservation publication failed: ${reservation}; reconciliation required; save/push error: ${original}`,
@@ -381,6 +381,11 @@ function combineReservationPublicationError(
     },
   );
 }
+
+function withoutCleanupDirective(message: string): string {
+  return message.replace(/;\s*cleanup:\s*[^;]+$/i, "");
+}
+
 function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
   if (!payload || typeof payload !== "object") {
     throw new Error("client_payload must be a JSON object");
@@ -1924,16 +1929,27 @@ async function handleGameStateCommand({
     if (preUploadReservationPublished) {
       const uploadMessage = uploadError instanceof Error ? uploadError.message : String(uploadError);
       if (!/outcome uncertain|possible object at/i.test(uploadMessage)) {
-        await clearPostOutcomeReservationImpl({
-          r2Key,
-          ref,
-          runGit,
-          readFileImpl,
-          writeFileImpl,
-          renameImpl,
-          runArtifactHygieneImpl,
-          reconcileAutomationStateImpl,
-        });
+        try {
+          await clearPostOutcomeReservationImpl({
+            r2Key,
+            ref,
+            runGit,
+            readFileImpl,
+            writeFileImpl,
+            renameImpl,
+            runArtifactHygieneImpl,
+            reconcileAutomationStateImpl,
+          });
+        } catch (cleanupError: unknown) {
+          throw new R2VerificationFailureError(
+            `R2 upload failed without a confirmed object at ${r2Config.bucket}/${r2Key}; reservation cleanup failed: ${errorText(cleanupError, "cleanup failed", 240)}; reconciliation required; upload error: ${errorText(uploadError, "upload failed", 240)}`,
+            {
+              recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+              cleanupOutcome: "not attempted",
+              cause: new AggregateError([uploadError, cleanupError]),
+            },
+          );
+        }
       }
     }
     throw uploadError;
@@ -2012,6 +2028,9 @@ async function handleGameStateCommand({
         },
       );
     }
+    const verificationFailure = withoutCleanupDirective(
+      errorText(error, "unknown", 240),
+    );
     try {
       await deleteR2Object({
         config: r2Config,
@@ -2020,8 +2039,6 @@ async function handleGameStateCommand({
         now: nowFn(),
       });
     } catch (cleanupError: unknown) {
-      const verificationFailure =
-        errorText(error, "unknown", 240);
       const cleanupFailure =
         errorText(cleanupError, "unknown", 240);
       try {
@@ -2086,19 +2103,30 @@ async function handleGameStateCommand({
       );
     }
     if (preUploadReservationPublished) {
-      await clearPostOutcomeReservationImpl({
-        r2Key,
-        ref,
-        runGit,
-        readFileImpl,
-        writeFileImpl,
-        renameImpl,
-        runArtifactHygieneImpl,
-        reconcileAutomationStateImpl,
-      });
+      try {
+        await clearPostOutcomeReservationImpl({
+          r2Key,
+          ref,
+          runGit,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+          runArtifactHygieneImpl,
+          reconcileAutomationStateImpl,
+        });
+      } catch (reservationError: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reservation cleanup failed: ${errorText(reservationError, "cleanup failed", 240)}; reconciliation required; verification error: ${verificationFailure}`,
+          {
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "succeeded",
+            cause: new AggregateError([error, reservationError]),
+          },
+        );
+      }
     }
     throw new R2VerificationFailureError(
-      `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation: complete; verification error: ${errorText(error, "unknown", 240)}`,
+      `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation: complete; verification error: ${verificationFailure}`,
       {
         recoveryLocation: `${r2Config.bucket}/${r2Key}`,
         cleanupOutcome: "succeeded",
@@ -2196,16 +2224,28 @@ async function handleGameStateCommand({
     }
     commitPushed = true;
     if (preUploadReservationPublished) {
-      await clearPostOutcomeReservationImpl({
-        r2Key,
-        ref,
-        runGit,
-        readFileImpl,
-        writeFileImpl,
-        renameImpl,
-        runArtifactHygieneImpl,
-        reconcileAutomationStateImpl,
-      });
+      try {
+        await clearPostOutcomeReservationImpl({
+          r2Key,
+          ref,
+          runGit,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+          runArtifactHygieneImpl,
+          reconcileAutomationStateImpl,
+        });
+      } catch (reservationError: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 capture published at ${r2Config.bucket}/${r2Key}, but reservation cleanup failed: ${errorText(reservationError, "cleanup failed", 240)}; reconciliation required; manifest: ${manifestPath}`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "not attempted",
+            cause: reservationError,
+          },
+        );
+      }
     }
   } catch (error: unknown) {
     if (

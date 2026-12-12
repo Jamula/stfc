@@ -4,8 +4,10 @@ A stateless Cloudflare Worker that bridges Discord slash-command interactions
 to GitHub Actions via `repository_dispatch`. It contains no capture or command
 business logic: it verifies the Ed25519 signature, validates the interaction
 envelope, defers the response, and fires the dispatch. Command handling runs in
-GitHub Actions; dispatch failures update the original Discord interaction with
-a retry/check-Actions message.
+GitHub Actions. A confirmed 4xx dispatch rejection updates the original Discord
+interaction. A timeout, network exception, or 5xx response creates a separate
+follow-up so a handler that may already have succeeded cannot have its result
+overwritten.
 
 ## How it works
 
@@ -19,7 +21,8 @@ Discord API  ──POST──►  Cloudflare Worker (this)
                     2. Respond {type:5} in <3s   ──►  Discord: "Bot is thinking..."
                     3. ctx.waitUntil(GH dispatch)
                                 │
-                    failure → PATCH original interaction
+                rejected 4xx → PATCH original interaction
+                ambiguous failure → POST separate follow-up
                                 │
                                 ▼
                     GitHub Actions (repository_dispatch: discord-command)
@@ -167,7 +170,9 @@ Tests cover:
 - Stale timestamp (>5 min skew) → 401
 - Corrupted Ed25519 signature → 401
 - APPLICATION_COMMAND (type 2) → deferred type 5 + correct GH dispatch payload
-- GH dispatch failures and exceptions → original interaction updated
+- Confirmed GH 4xx rejections → original interaction updated with bounded 404 retry
+- Ambiguous GH 5xx failures and exceptions → separate follow-up posted
+- Dispatch and Discord reporting requests use bounded deadlines
 - `/game-state` allowlist, CDN attachment, note, and payload validation
 - Unknown interaction type → 400
 
