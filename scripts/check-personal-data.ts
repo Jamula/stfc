@@ -634,7 +634,9 @@ function validateTagTargets(cwd: string): boolean {
 function main(): number {
   const cwd = process.cwd();
   const args = process.argv.slice(2);
-  const failOnAllAgentHistory = args.includes("--fail-on-agent-history");
+  const failOnAllAgentHistory =
+    args.includes("--fail-on-agent-history") ||
+    args.includes("--fail-on-release-refs");
   const refSummaryOnly = args.includes("--ref-summary-only");
   const workingTreeOnly = args.includes("--working-tree-only");
   const refreshPublicRefs = args.includes("--refresh-public-refs");

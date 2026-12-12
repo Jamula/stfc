@@ -912,6 +912,8 @@ describe("workflow consolidation", () => {
           "discord/commands.json",
           "data/discord/channel log.jsonl",
           ".github/workflows/quick-check.YML",
+          "pwa-token-api/Dockerfile",
+          "pwa-browser/Dockerfile",
           "src/handler.ts",
           "scripts/check.mjs",
           "scripts/types.d.mts",

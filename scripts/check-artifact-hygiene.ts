@@ -146,11 +146,12 @@ function readStagedFile(filePath: string): string {
 
 function isWatched(filePath: string): boolean {
   const normalized = filePath.replace(/\\/g, "/");
+  const basename = normalized.slice(normalized.lastIndexOf("/") + 1);
   return (
     isAgentHistoryPath(normalized) ||
     WATCHED_ROOT_FILES.has(normalized) ||
-    (WATCHED_EXTENSIONS.test(normalized) &&
-      WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)))
+    (WATCHED_PREFIXES.some((prefix) => normalized.startsWith(prefix)) &&
+      (WATCHED_EXTENSIONS.test(normalized) || basename === "Dockerfile"))
   );
 }
 

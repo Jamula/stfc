@@ -167,6 +167,8 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
       "package-lock.json",
       "pwa-token-api/package-lock.json",
       "pwa-browser/package-lock.json",
+      "pwa-token-api/Dockerfile",
+      "pwa-browser/Dockerfile",
     ]) {
       mkdirSync(path.dirname(path.join(tempRoot, manifest)), { recursive: true });
       writeFileSync(
@@ -187,6 +189,8 @@ test("artifact hygiene scans staged package manifests and lockfiles", () => {
     assert.match(run.stderr, /package-lock\.json:1  \[GITHUB_TOKEN\]/);
     assert.match(run.stderr, /pwa-token-api[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
     assert.match(run.stderr, /pwa-browser[\\/]package-lock\.json:1  \[GITHUB_TOKEN\]/);
+    assert.match(run.stderr, /pwa-token-api[\\/]Dockerfile:1  \[GITHUB_TOKEN\]/);
+    assert.match(run.stderr, /pwa-browser[\\/]Dockerfile:1  \[GITHUB_TOKEN\]/);
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
   }
@@ -301,15 +305,24 @@ test("strict public-ref audit fails for a non-main branch without printing its r
       env,
     });
 
-    const strict = spawnSync(
-      process.execPath,
-      [path.join(repoRoot, "scripts", "check-personal-data.ts"), "--fail-on-agent-history"],
-      { cwd: tempRoot, encoding: "utf8", env },
-    );
-    assert.ifError(strict.error);
-    assert.equal(strict.status, 1);
-    assert.match(strict.stderr, /Personal-data guard failed/);
-    assert.doesNotMatch(strict.stderr, /private-owner@example\.test/);
+    for (const enforcementFlag of [
+      "--fail-on-agent-history",
+      "--fail-on-release-refs",
+    ]) {
+      const strict = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, "scripts", "check-personal-data.ts"),
+          enforcementFlag,
+          "--ref-summary-only",
+        ],
+        { cwd: tempRoot, encoding: "utf8", env },
+      );
+      assert.ifError(strict.error);
+      assert.equal(strict.status, 1);
+      assert.match(strict.stderr, /Personal-data guard failed/);
+      assert.doesNotMatch(strict.stderr, /private-owner@example\.test/);
+    }
 
   } finally {
     rmSync(tempRoot, { recursive: true, force: true });
