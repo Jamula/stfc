@@ -19,15 +19,23 @@ commits only metadata to `automation-state`:
 - `data/discord/game-state/YYYY-MM-DD/_index.json`
 - `data/discord/game-state/YYYY-MM-DD/HHMMSSmmm-<filename>.lineage.json`
 
-The future `roster-sync.yml` workflow MUST read a capture from R2 using
+`roster-sync.yml` reads a capture from R2 using
 the manifest or lineage `r2_bucket`/`r2_key` fields. It MUST NOT derive
 an OCR input from a Discord CDN URL or from repository binary folders.
 
 ## Capture selection
 
-The capture-selection and account-association policy remains unresolved.
-No workflow may infer an account or choose screenshots until #87/#88 define
-and test that contract.
+Capture selection and account association are explicit operator inputs. The
+workflow MUST bind the roster account, UTC-day batch, full `automation-state`
+metadata revision, and every selected capture during manual dispatch. It MUST
+NOT infer an account or choose screenshots from image content, filenames, or
+Discord notes. `roster-sync.yml` and the roster-sync skill enforce the
+operator's selection approval and fail closed on unlabeled or conflicting
+metadata.
+
+Production capture authorization and evidence remain gated by #158, #241,
+and the separately authorized 20-screenshot POC. Contract implementation
+does not prove that external prerequisites are satisfied.
 
 Discord guild/channel allowlists remain operational configuration. The
 existing monitor allowlist and the `/game-state` guild allowlist are separate

@@ -13,7 +13,10 @@ import {
   inspectLocalV15Acceptance,
   parsePullRequestReviewGateGraphql,
   collectPaginatedReviewGateConnection,
+  mergeReviewGateConnections,
 } from "../../scripts/crew-review-gate.ts";
+
+const TEST_REVISION = "a".repeat(40);
 
 function approvedPullRequest(number = 90) {
   return {
@@ -22,10 +25,13 @@ function approvedPullRequest(number = 90) {
     state: "MERGED",
     isDraft: false,
     mergedAt: "2026-12-06T12:00:00Z",
+    headRefOid: TEST_REVISION,
     comments: [
-      { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T11:00:00Z" },
-      { author: { login: "kirk" }, body: "**APPROVE**\nKirk independently reviewed this PR.", createdAt: "2026-12-06T11:01:00Z" },
-      { author: { login: "picard" }, body: "**APPROVE**\nPicard independently reviewed this PR.", createdAt: "2026-12-06T11:02:00Z" },
+      {
+        author: { login: "data" },
+        body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+        createdAt: "2026-12-06T11:00:00Z",
+      },
     ],
   };
 }
@@ -38,6 +44,7 @@ describe("crew review gate", () => {
       state: "MERGED",
       isDraft: false,
       mergedAt: "2026-12-06T12:00:00Z",
+      headRefOid: TEST_REVISION,
     };
     const firstNodes = Array.from({ length: 100 }, (_, index) => ({
       body: `comment-${index}`,
@@ -102,7 +109,7 @@ describe("crew review gate", () => {
             comments: {
               pageInfo: { hasNextPage: false },
               nodes: [{
-                author: { login: "picard" },
+                author: { login: "data" },
                 body: "**APPROVE**",
                 createdAt: "2026-12-06T11:00:00Z",
                 updatedAt: "2026-12-06T11:30:00Z",
@@ -123,14 +130,42 @@ describe("crew review gate", () => {
     );
   });
 
+  it("rejects a PR head revision change during paginated review fetches", () => {
+    const pullRequest = approvedPullRequest();
+    assert.throws(
+      () => collectPaginatedReviewGateConnection((cursor) => cursor === undefined
+        ? {
+            pullRequest,
+            pageInfo: { hasNextPage: true, endCursor: "page-2" },
+            nodes: [],
+          }
+        : {
+            pullRequest: { ...pullRequest, headRefOid: "b".repeat(40) },
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [],
+          }),
+      /changed revision/,
+    );
+  });
+
+  it("rejects comments and reviews fetched against different PR head revisions", () => {
+    const pullRequest = approvedPullRequest();
+    assert.throws(
+      () => mergeReviewGateConnections(
+        { pullRequest, nodes: pullRequest.comments ?? [] },
+        {
+          pullRequest: { ...pullRequest, headRefOid: "b".repeat(40) },
+          nodes: [],
+        },
+      ),
+      /changed revision/,
+    );
+  });
+
   it("passes only a merged PR with all required approval headers", () => {
     const verdict = evaluatePullRequestReviewGate(approvedPullRequest());
     assert.equal(verdict.ready, true);
-    assert.deepEqual(verdict.reviewerVerdicts.map((item) => item.reviewer), [
-      "Garak",
-      "Kirk",
-      "Picard",
-    ]);
+    assert.deepEqual(verdict.reviewerVerdicts.map((item) => item.reviewer), ["Data"]);
   });
 
   it("fails a draft PR even when approval comments exist", () => {
@@ -187,7 +222,7 @@ describe("crew review gate", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "attacker" }, body: "**APPROVE**\nGarak Kirk Picard.", createdAt: "2026-12-06T11:00:00Z" },
+        { author: { login: "attacker" }, body: "**APPROVE**\nData.", createdAt: "2026-12-06T11:00:00Z" },
       ],
     });
     assert.equal(verdict.ready, false);
@@ -199,10 +234,16 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [],
       reviews: [
-        { author: { login: "garak" }, state: "CHANGES_REQUESTED", body: "**APPROVE**", submittedAt: "2026-12-06T12:00:00Z" },
+        {
+          author: { login: "data" },
+          state: "CHANGES_REQUESTED",
+          commit: { oid: TEST_REVISION },
+          body: "**APPROVE**",
+          submittedAt: "2026-12-06T12:00:00Z",
+        },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("treats CHANGES_REQUESTED text on a COMMENTED review as a blocker", () => {
@@ -210,10 +251,16 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [],
       reviews: [
-        { author: { login: "garak" }, state: "COMMENTED", body: "**CHANGES_REQUESTED**\nGarak found a blocker.", submittedAt: "2026-12-06T12:00:00Z" },
+        {
+          author: { login: "data" },
+          state: "COMMENTED",
+          commit: { oid: TEST_REVISION },
+          body: "**CHANGES_REQUESTED**\nData found a blocker.",
+          submittedAt: "2026-12-06T12:00:00Z",
+        },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
     assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
   });
 
@@ -231,14 +278,20 @@ describe("crew review gate", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T11:00:00Z" },
-        { author: { login: "garak" }, body: "**CHANGES_REQUESTED**\nGarak found a blocker.", createdAt: "2026-12-06T12:00:00Z" },
-        { author: { login: "kirk" }, body: "**APPROVE**\nKirk independently reviewed this PR.", createdAt: "2026-12-06T11:01:00Z" },
-        { author: { login: "picard" }, body: "**APPROVE**\nPicard independently reviewed this PR.", createdAt: "2026-12-06T11:02:00Z" },
+        {
+          author: { login: "data" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+        {
+          author: { login: "data" },
+          body: `**CHANGES_REQUESTED**\nData found a blocker.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T12:00:00Z",
+        },
       ],
     });
     assert.equal(verdict.ready, false);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
     assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
   });
 
@@ -246,63 +299,81 @@ describe("crew review gate", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T12:00:00Z" },
+        {
+          author: { login: "data" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T12:00:00Z",
+        },
       ],
       reviews: [
-        { author: { login: "garak" }, state: "CHANGES_REQUESTED", body: "**CHANGES_REQUESTED**\nGarak found a blocker.", submittedAt: "2026-12-06T12:00:00Z" },
+        {
+          author: { login: "data" },
+          state: "CHANGES_REQUESTED",
+          commit: { oid: TEST_REVISION },
+          body: "**CHANGES_REQUESTED**\nData found a blocker.",
+          submittedAt: "2026-12-06T12:00:00Z",
+        },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("orders an edited review by updatedAt rather than submittedAt", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T12:00:00Z", updatedAt: "2026-12-06T12:00:00Z" },
+        {
+          author: { login: "data" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T12:00:00Z",
+          updatedAt: "2026-12-06T12:00:00Z",
+        },
       ],
       reviews: [
         {
-          author: { login: "garak" },
+          author: { login: "data" },
           state: "CHANGES_REQUESTED",
-          body: "**CHANGES_REQUESTED**\nGarak found a blocker.",
+          commit: { oid: TEST_REVISION },
+          body: "**CHANGES_REQUESTED**\nData found a blocker.",
           submittedAt: "2026-12-06T11:00:00Z",
           updatedAt: "2026-12-06T13:00:00Z",
         },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("requires the approval header to be the first non-empty line", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "Explanation before verdict.\n\n**APPROVE**\nGarak", createdAt: "2026-12-06T11:00:00Z" },
+        { author: { login: "data" }, body: "Explanation before verdict.\n\n**APPROVE**\nData", createdAt: "2026-12-06T11:00:00Z" },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("does not attribute a shared author approval to every role", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "cyrusjamula" }, body: "**APPROVE**\nPicard independently reviewed this PR.", createdAt: "2026-12-06T11:00:00Z" },
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Kirk")?.approved, false);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Picard")?.approved, true);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, true);
   });
 
-  it("rejects a shared-author comment that names multiple roles", () => {
+  it("rejects a shared-author approval without Data attribution", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
         {
           author: { login: "cyrusjamula" },
-          body: "**APPROVE**\nGarak independently reviewed this PR. Kirk and Picard reviews are still pending.",
+          body: "**APPROVE**\nThe implementation looks good.",
           createdAt: "2026-12-06T11:00:00Z",
         },
       ],
@@ -310,14 +381,43 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts.every((item) => item.approved === false), true);
   });
 
+  it("rejects a shared-author approval that says Data did not review", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData has not reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+  });
+
+  it("rejects an approval bound to an older PR revision", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "data" },
+          body: "**APPROVE**\nData approved this PR.\nReviewed revision: `" + "b".repeat(40) + "`",
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+    assert.ok(verdict.reasons.some((reason) => reason.includes(TEST_REVISION)));
+  });
+
   it("requires exact APPROVE header text", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "**APPROVE** — Garak", createdAt: "2026-12-06T11:00:00Z" },
+        { author: { login: "data" }, body: "**APPROVE** — Data", createdAt: "2026-12-06T11:00:00Z" },
       ],
     });
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("rejects any malformed PR number in a supplied list", () => {
@@ -329,15 +429,15 @@ describe("crew review gate", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [
-        { author: { login: "garak" }, body: "**APPROVE**\nGarak independently reviewed this PR.", createdAt: "2026-12-06T11:00:00Z" },
-        { author: { login: "picard" }, body: "Picard reviewed this PR, but there is no header.", createdAt: "2026-12-06T11:01:00Z" },
-        { author: { login: "kirk" }, body: "**CHANGES_REQUESTED**\nKirk found a blocker.", createdAt: "2026-12-06T11:02:00Z" },
+        {
+          author: { login: "data" },
+          body: `**CHANGES_REQUESTED**\nData found a blocker.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
       ],
     });
     assert.equal(verdict.ready, false);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Garak")?.approved, true);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Kirk")?.approved, false);
-    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Picard")?.approved, false);
+    assert.equal(verdict.reviewerVerdicts.find((item) => item.reviewer === "Data")?.approved, false);
   });
 
   it("fails closed when no linked PRs are supplied", () => {

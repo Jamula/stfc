@@ -9,6 +9,7 @@ import {
   createR2CaptureSourceFromEnv,
   loadR2CaptureManifest,
   R2CaptureAccessError,
+  validateR2BucketName,
   validateR2ObjectKey,
 } from "../../src/crew/r2Capture.ts";
 
@@ -62,6 +63,12 @@ describe("crew R2 image input", () => {
       assert.equal(validateR2ObjectKey("../capture.png"), false);
       assert.equal(validateR2ObjectKey("game-state/../capture.png"), false);
       assert.equal(validateR2ObjectKey("https://cdn.discordapp.com/capture.png"), false);
+      assert.equal(validateR2BucketName("stfc-game-state"), true);
+      assert.equal(validateR2BucketName("a"), false);
+      assert.equal(validateR2BucketName("A-game-state"), false);
+      assert.equal(validateR2BucketName("-game-state"), false);
+      assert.equal(validateR2BucketName("game-state-"), false);
+      assert.equal(validateR2BucketName("game/state"), false);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -1060,6 +1067,15 @@ describe("crew R2 image input", () => {
         bucket: "stfc-captures",
       }),
       R2CaptureAccessError,
+    );
+    assert.throws(
+      () => createAuthorizedR2CaptureSource({
+        endpoint: "https://account.r2.cloudflarestorage.com",
+        accessKeyId: "test-access-key",
+        secretAccessKey: "test-secret-key",
+        bucket: "invalid/bucket",
+      }),
+      /not a valid R2 bucket name/,
     );
   });
 

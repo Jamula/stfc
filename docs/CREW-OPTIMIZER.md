@@ -168,10 +168,13 @@ npm run crew:v15-review-gate -- --repo Jamula/stfc --prs <pr-number,...>
 ```
 
 The command fails closed unless every supplied PR is merged and carries a
-`**APPROVE**` header attributed by name to Garak, Kirk, and Picard. Draft or
-open PRs remain blocked. This report verifies GitHub-visible state only; it
-does not enable merge, establish live R2 access, or claim that a roster sync
-succeeded.
+`**APPROVE**` header attributed by name to Data for the current PR head.
+A Data review is revision-bound through GitHub review metadata. If Data
+records the verdict as an issue-style comment instead, the comment must also
+include a `Reviewed revision: <head-SHA>` line containing the full 40- or
+64-character head SHA. Draft or open PRs remain blocked. This report
+verifies GitHub-visible state only; it does not enable merge, establish live
+R2 access, or claim that a roster sync succeeded.
 
 For a pre-merge independent review, use the explicit opt-in mode:
 
@@ -205,9 +208,11 @@ An authorized Discord operator may use `/game-state` only after the separately
 tracked #158 production-validation gate is complete to upload a Discord
 attachment to the private `stfc-game-state` R2 bucket. The handler records
 metadata, lineage, and an index on `automation-state`; it does not commit the
-binary or a public Discord CDN URL. The automatic OCR-to-roster PR loop is
-**not implemented or verified yet**. Until the gates tracked by #85–#90 close,
-maintain rosters with `npm run skill:roster` or a direct, reviewed roster PR.
+binary or a public Discord CDN URL. The OCR-to-roster PR loop is implemented
+as a manual, fail-closed workflow; it is not automatic and has not been
+verified with production data. Until the remaining #416 acceptance evidence
+is recorded, maintain rosters with `npm run skill:roster` or a direct,
+reviewed roster PR.
 
 The command description advertises images and short videos, but the current
 Worker and handler do not enforce a MIME-type allowlist or media-duration
@@ -219,10 +224,12 @@ are committed to the public repository's `automation-state` branch; names,
 identifiers, notes, source URLs, and R2 keys must therefore be treated as
 public metadata, not as private Discord state.
 
-Do not use `/game-state` as a substitute for production OCR until its account
-selection and authorized R2 access contract are implemented and verified.
-The bot never commits screenshots, opens a roster change by itself, or
-auto-merges a roster PR.
+Do not use `/game-state` as a substitute for production OCR until its capture
+selection and authorized R2 access are externally verified. The operator must
+bind the roster account and reviewed batch explicitly during manual
+`roster-sync.yml` dispatch; the implementation never infers either value from
+the screenshot. The bot never commits screenshots, opens a roster change by
+itself, or auto-merges a roster PR.
 
 ### Capture a representative roster card
 
@@ -244,9 +251,9 @@ authorization. Before starting a batch:
    cards. Include cards needed to cover owned and unowned officers
    consistently.
 6. Upload named captures as one file per `/game-state` invocation. A suggested
-   note format is `main roster, officers, batch 01`. The note is a human
-   caption; the production account-selection contract will decide, but does
-   not yet infer, which account a capture belongs to.
+   note format is `main roster, officers, batch 01`. The note is only a human
+   caption; it does not bind an account. The operator binds the account and
+   capture selection explicitly when dispatching `roster-sync.yml`.
 
 The POC uses 20 representative screenshots from actual gameplay. Its target
 is:
@@ -312,7 +319,8 @@ Raw screenshots must remain outside Git: `.gitignore` excludes
 
 ### Operator review loop
 
-When the roster-sync implementation is verified, the intended human loop is:
+After the #416 production prerequisites and authorization gates are satisfied,
+the human review loop is:
 
 1. Upload the roster screenshots through `/game-state` in an allowlisted,
    private Discord server.

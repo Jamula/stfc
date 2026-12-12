@@ -911,10 +911,18 @@ export function scoreScreenshotSample(args: {
         actual: null,
       });
       if (expected.owned) {
+        addFieldResult(breakdown, "owned", false);
         addFieldResult(breakdown, "level", false);
         addFieldResult(breakdown, "rank", false);
         addFieldResult(breakdown, "promotions", false);
         mismatches.push(
+          {
+            sampleId: args.sample.id,
+            officerId: expected.officerId,
+            field: "owned",
+            expected: true,
+            actual: null,
+          },
           {
             sampleId: args.sample.id,
             officerId: expected.officerId,
@@ -967,7 +975,19 @@ export function scoreScreenshotSample(args: {
       continue;
     }
 
-    // Expected officer is owned: score level, rank, and promotions.
+    const ownedMatch = actual.owned === true;
+    addFieldResult(breakdown, "owned", ownedMatch);
+    if (!ownedMatch) {
+      mismatches.push({
+        sampleId: args.sample.id,
+        officerId: expected.officerId,
+        field: "owned",
+        expected: true,
+        actual: actual.owned ?? null,
+      });
+    }
+
+    // Expected officer is owned: also score level, rank, and promotions.
     if (!actual.owned) {
       addFieldResult(breakdown, "level", false);
       addFieldResult(breakdown, "rank", false);
@@ -1054,12 +1074,11 @@ export function scoreScreenshotSample(args: {
       actual: predicted.officerId,
       confidence: predicted.confidence?.name,
     });
+    addFieldResult(breakdown, "owned", false);
     if (predicted.owned) {
       addFieldResult(breakdown, "level", false);
       addFieldResult(breakdown, "rank", false);
       addFieldResult(breakdown, "promotions", false);
-    } else {
-      addFieldResult(breakdown, "owned", false);
     }
   }
 
@@ -1075,12 +1094,11 @@ export function scoreScreenshotSample(args: {
       actual: `${dup.officerId} (duplicate)`,
       confidence: dup.confidence?.name,
     });
+    addFieldResult(breakdown, "owned", false);
     if (dup.owned) {
       addFieldResult(breakdown, "level", false);
       addFieldResult(breakdown, "rank", false);
       addFieldResult(breakdown, "promotions", false);
-    } else {
-      addFieldResult(breakdown, "owned", false);
     }
   }
 
