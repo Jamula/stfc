@@ -12,6 +12,37 @@ associated with `Jamula/stfc` (`main`), tracked under
 
 ---
 
+## Audit Method and Repository Evidence
+
+This inventory was refreshed on 2026-12-12 against `origin/main`
+`b68d679329cbca5cd91a8124d71ff06915e3cd15`, reusing the merged provenance work in
+[PR #489](https://github.com/Jamula/stfc/pull/489),
+[PR #517](https://github.com/Jamula/stfc/pull/517), and
+[PR #529](https://github.com/Jamula/stfc/pull/529).
+
+- A `git ls-files` audit of image, font, audio, video, document/archive, and
+  model-weight extensions found one tracked non-code asset:
+  `web/public/pwa-icon.svg`. Its repository-local authorship and scope are
+  recorded in §4.
+- The committed knowledge cache's source list is derived from
+  `data/crew/knowledge-embeddings.json` and checked against §3 by
+  `tests/ci/license-provenance-invariants.test.ts`; the test also verifies the
+  cache's model, chunker version, chunk count, and officer-record count.
+- All six committed npm lockfiles and their SPDX license metadata are
+  inventoried in §6, including copyleft transitive dependencies and the two
+  non-root packages lacking license metadata.
+- Tracked model-weight binaries remain prohibited, and external model
+  identifiers are confined to the opt-in references in §5.
+- A Git-history review confirms that PR #429 removed the eleven community-sheet
+  mirrors from the current tree but did not establish permission for the
+  historical blobs or authorize a history rewrite.
+
+These checks establish the current repository disposition and detect future
+inventory drift. They are not a legal determination, an upstream license
+search, or evidence that any unresolved material may be redistributed.
+
+---
+
 ## 1. Original Project Code (`LICENSE` & `NOTICE`)
 
 - **License:** [Apache License 2.0](./LICENSE) (`Copyright 2026 Jamula, Inc.`).

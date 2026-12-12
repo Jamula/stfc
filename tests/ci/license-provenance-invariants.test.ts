@@ -249,6 +249,27 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
     assert.match(notices, /pre-#429/i);
   });
 
+  it("accounts for every tracked non-code asset in THIRD_PARTY_NOTICES.md", () => {
+    const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
+    const substantialAssetExtensions =
+      /\.(?:apng|avif|bmp|eot|gif|ico|jpe?g|m4a|m4v|mov|mp3|mp4|ogg|otf|pdf|png|svg|tar|tgz|tiff?|ttf|wav|webm|webp|woff2?|zip|7z)$/i;
+    const trackedAssets = listTrackedFiles().filter((file) =>
+      substantialAssetExtensions.test(file),
+    );
+
+    assert.deepEqual(
+      trackedAssets,
+      ["web/public/pwa-icon.svg"],
+      `New tracked non-code assets must be reviewed before extending the inventory (found: ${trackedAssets.join(", ")})`,
+    );
+    for (const asset of trackedAssets) {
+      assert.ok(
+        notices.includes(asset),
+        `THIRD_PARTY_NOTICES.md must document tracked non-code asset ${asset}`,
+      );
+    }
+  });
+
   it("enforces six-field link-only Lineage headers across all docs/stfc-knowledge artifacts", () => {
     const knowledgeFiles = listTrackedFiles("docs/stfc-knowledge")
       .filter((file) => file.endsWith(".md"))
