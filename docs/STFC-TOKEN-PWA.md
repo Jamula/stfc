@@ -76,10 +76,13 @@ would route the start and verification requests to different in-memory session
 stores. A restart or scale-to-zero event cancels the active login, so
 `minReplicas: 0` is not safe until the session state is externalized or a
 validated scaling policy preserves the full 10-minute verification window.
-Until then, use local `npm run recover-auth` for the zero-cost path or obtain
-explicit owner approval for a warm relay and its charges. Container Apps,
-storage, and network usage may have costs; no resources are created by this
-implementation.
+Until then, local `npm run recover-auth` is the zero-cost path for a local CLI
+only: it updates the local `.env` and does not refresh an expired GitHub secret
+or Azure Blob token. Hosted recovery requires an owner-approved update to the
+selected token source through the PWA or another explicitly authorized process;
+alternatively, obtain owner approval for a warm relay and its charges.
+Container Apps, storage, and network usage may have costs; no resources are
+created by this implementation.
 
 Set these Container App settings as secrets (never as public app settings):
 
@@ -105,7 +108,7 @@ The token API ingress must be reachable by the SWA Functions service, but its
 key must never be sent to the browser. Restrict network access where the hosting
 configuration permits, use HTTPS, and do not expose the browser relay.
 
-## GitHub Actions OIDC for scheduled reads
+## GitHub Actions OIDC for workflow reads
 
 `redeem.yml` and `discord-monitor.yml` obtain a Microsoft Entra token using the
 pinned `azure/login` action and GitHub OIDC. Configure repository **Actions
@@ -144,12 +147,12 @@ values. This preflight cannot verify that the identity, federation, container
 privacy or Blob permissions actually work; those require authorized live checks.
 `discord-monitor.yml` still requires Azure configuration.
 
-| Scheduled consumer | Canonical hosted source | Fallback boundary |
+| Workflow consumer | Canonical hosted source | Fallback boundary |
 |---|---|---|
 | `redeem.yml` | Private Azure Blob through GitHub OIDC | `STFC_ACCOUNTS` only when all six Azure variables are absent or empty; fail closed for partial or invalid configuration |
 | `discord-monitor.yml` | Private Azure Blob through GitHub OIDC | None; missing, invalid, unauthenticated or unauthorized access stops the run |
 
-### Scheduled failure, alert and recovery behavior
+### Workflow failure, alert and recovery behavior
 
 - `discord-monitor.yml` fails its preflight when any Azure variable is missing
   or malformed. `redeem.yml` fails on partial or invalid Azure configuration,
@@ -166,8 +169,9 @@ privacy or Blob permissions actually work; those require authorized live checks.
   and Discord ingestion. Discord and state-write failures have distinct exit
   and summary signals documented in `docs/DISCORD-BOT-SETUP.md`.
 - Recovery requires an approved configuration or identity fix followed by a
-  scheduled run or separately authorized manual rerun. Never add, replace or
-  broaden a fallback in response to a partial configuration failure.
+  separately authorized manual rerun of `discord-monitor.yml`, or the next
+  scheduled/manual `redeem.yml` run. Never add, replace or broaden a fallback
+  in response to a partial configuration failure.
 - Production acceptance still requires a redacted successful run URL showing
   Azure login, the private Blob read and bounded ingestion for the approved
   channel scope, plus a matching non-empty `automation-state` commit containing
@@ -250,7 +254,7 @@ The one-time migration workflow uses a separate identity:
   `STFC_ACCOUNTS` secret and refuses to overwrite an existing Blob.
 - After successful migration and verification, delete the legacy GitHub secret.
 
-Do not grant write access to the scheduled reader identity. The PWA's managed
+Do not grant write access to the GitHub Actions reader identity. The PWA's managed
 identity is separate from both GitHub identities.
 
 ## Build and verification

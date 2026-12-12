@@ -88,6 +88,7 @@ const SENSITIVE_FIELD_PATTERNS = [
   "balance",
   "AZURE_(?:CLIENT|MIGRATION_CLIENT|SUBSCRIPTION|TENANT)_ID",
   "AZURE_TOKEN_(?:BLOB|CONTAINER|STORAGE_ACCOUNT)",
+  "AZURE_STORAGE_ACCOUNT",
   "AccountKey",
   "AZURE_CLIENT_SECRET",
   "AZURE_STATIC_WEB_APPS_API_TOKEN",
@@ -165,7 +166,7 @@ function findSensitiveBlockEnd(
   while (nextLine < input.length) {
     const nextNewline = input.indexOf("\n", nextLine);
     const content = input.slice(nextLine, nextNewline === -1 ? input.length : nextNewline);
-    if (content.trim().length > 0) {
+    if (content.trim().length > 0 && !/^\s*#/.test(content)) {
       const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
       const sequenceAtFieldIndent =
         STRUCTURED_FIELD_RE.test(field) &&
@@ -188,18 +189,65 @@ function findSensitiveBlockEnd(
   return input.length;
 }
 
+function findBalancedSensitiveValueEnd(input: string, start: number): number | null {
+  const leadingWhitespace = /^[ \t]*/.exec(input.slice(start))?.[0].length ?? 0;
+  const valueStart = start + leadingWhitespace;
+  const opening = input[valueStart];
+  if (opening !== "{" && opening !== "[") return null;
+
+  const expectedClosers = opening === "{" ? ["}"] : ["]"];
+  let quote: "'" | '"' | null = null;
+  for (let index = valueStart + 1; index < input.length; index++) {
+    const char = input[index];
+    if (quote !== null) {
+      if (char === "\\") {
+        index++;
+      } else if (char === quote) {
+        if (quote === "'" && input[index + 1] === "'") {
+          index++;
+        } else {
+          quote = null;
+        }
+      }
+      continue;
+    }
+
+    if (char === "'" || char === '"') {
+      quote = char;
+    } else if (char === "{") {
+      expectedClosers.push("}");
+    } else if (char === "[") {
+      expectedClosers.push("]");
+    } else if (char === expectedClosers.at(-1)) {
+      expectedClosers.pop();
+      if (expectedClosers.length === 0) return index + 1;
+    }
+  }
+
+  return input.length;
+}
+
 function findSensitiveValueEnd(input: string, start: number, field: string): number {
   const end = lineEnd(input, start);
   const header = input.slice(start, end);
+  const balancedEnd = STRUCTURED_FIELD_RE.test(field)
+    ? findBalancedSensitiveValueEnd(input, start)
+    : null;
+  if (balancedEnd !== null) return balancedEnd;
+
   const isEmptyOrComment = /^(?:#.*)?$/.test(header.trim());
   const isBlock = /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?$/.test(
     header.trim(),
   );
-  const blockEnd =
-    isBlock || isEmptyOrComment || hasUnclosedQuote(header)
-      ? findSensitiveBlockEnd(input, start, field)
-      : null;
-  return blockEnd ?? end;
+  const blockEnd = findSensitiveBlockEnd(input, start, field);
+  if (
+    (isBlock || isEmptyOrComment || hasUnclosedQuote(header) || blockEnd !== null) &&
+    blockEnd !== null &&
+    (isBlock || isEmptyOrComment || hasUnclosedQuote(header) || blockEnd > end)
+  ) {
+    return blockEnd;
+  }
+  return end;
 }
 
 function redactPemBlocks(input: string): string {

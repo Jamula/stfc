@@ -19,7 +19,7 @@ platform below (see
 | --- | --- | --- |
 | **Store gift & promo-code redeemer** | `src/`, `.github/workflows/redeem.yml` | Headless Node 26 TypeScript CLI targeting the STFC Web Store v2 API with truthful `Outcome` exit codes (`0` ok/partial, `1` infra error, `2` all tokens rejected), persisting run history and dead-code caches to the orphan `automation-state` branch. GitHub Actions requests a run every 10 minutes (best-effort schedule delivery, not a hard interval guarantee). |
 | **Private token store & browser relay** | `pwa-token-api/`, `pwa-browser/`, [docs/STFC-TOKEN-PWA.md](docs/STFC-TOKEN-PWA.md) | Stores account JWTs in private Azure Blob Storage read via GitHub OIDC (`STFC_ACCOUNTS_FILE`), refreshed from an owner-only PWA tab backed by isolated Container Apps rather than long-lived GitHub secrets. |
-| **Discord community monitor & digest** | `src/discord/`, `src/digest/`, `.github/workflows/discord-monitor.yml` | Optional 4-hour read-only scanner extracting candidate promo codes and classifying player tips/tricks into daily digests persisted on `automation-state`. |
+| **Discord community monitor & digest** | `src/discord/`, `src/digest/`, `.github/workflows/discord-monitor.yml` | Operator-dispatched read-only scanner extracting candidate promo codes and classifying player tips/tricks into daily digests persisted on `automation-state`; manual-only until Azure OIDC is configured. |
 | **Discord slash-command & capture bridge** | `worker/`, [`discord/RUNBOOK.md`](discord/RUNBOOK.md) | Cloudflare Worker and GitHub Actions bridge handling `/redeem-status`, `/trigger-redeem`, and `/game-state` media uploads to private R2 storage. |
 | **Offline crew optimizer & RAG knowledge engine** | `src/crew/`, `data/crew/`, [docs/CREW-OPTIMIZER.md](docs/CREW-OPTIMIZER.md) | Zero-credential CLI (`skill:optimize-crew`, `skill:progression`, `skill:roster`), local MiniLM embedding RAG engine (`src/crew/knowledge.ts`), and read-only `!crew` queries over curated officer/task data and link-only community references ([docs/stfc-knowledge/README.md](docs/stfc-knowledge/README.md)). |
 | **Operator web control panel** | `web/`, `api/`, [docs/SWA-SETUP.md](docs/SWA-SETUP.md) | Lit 3 + Vite dashboard and Azure Functions API on Azure Static Web Apps with two-layer operator/owner authentication. |
@@ -60,8 +60,8 @@ flowchart TB
   end
 
   Cron --> Orch
-  Cron --> Mon
   CLI_In --> Orch
+  CLI_In --> Mon
   CLI_In --> Crew
   Chan --> Mon
   Mon -->|new codes| AutoState
@@ -138,8 +138,8 @@ release or establish MVP acceptance.
    See [docs/SETUP.md](docs/SETUP.md) for local CLI instructions.
 
 > **Optional Discord monitor:** to harvest promo codes and tips from configured
-> STFC Discord channels automatically, enable the **`Discord monitor` workflow**
-> and configure your allow-list. See
+> STFC Discord channels, configure Azure OIDC and the allow-list, then manually
+> dispatch the **`Discord monitor` workflow**. It has no automatic schedule. See
 > [docs/DISCORD-BOT-SETUP.md](docs/DISCORD-BOT-SETUP.md) (and historical feature
 > notes in [specs/001-discord-monitor/quickstart.md](specs/001-discord-monitor/quickstart.md)).
 
@@ -162,9 +162,9 @@ For each account it performs:
 
 The bearer token is sent in the `Authorization` header. The scheduled redeemer
 can read the account list from private Azure Blob Storage using GitHub OIDC
-(`STFC_ACCOUNTS_FILE`). The owner-only PWA is a future hosted option for
+(`STFC_ACCOUNTS_FILE`). The owner-only PWA is an unprovisioned hosted option for
 updating that store after validating a real STFC login; local recovery is the
-current zero-cost path.
+current zero-cost path for local CLI `.env` tokens only.
 
 ---
 
@@ -248,7 +248,8 @@ For system design, deployment, and workflow details, see
 
 The orchestrator accepts a JSON array from `STFC_ACCOUNTS` for local runs or
 `STFC_ACCOUNTS_FILE` for hosted runs. The canonical hosted account-token source
-for both scheduled workflows is private Azure Blob Storage through GitHub OIDC.
+for scheduled redemption and the manual Discord monitor is private Azure Blob
+Storage through GitHub OIDC.
 `redeem.yml` can use the legacy `STFC_ACCOUNTS` GitHub secret only while all six
 Azure settings are absent or empty; partial or invalid Azure configuration
 never falls back. `discord-monitor.yml` has no secret fallback. The same legacy

@@ -13,6 +13,39 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 
+function documentedWorkflowRows(markdown: string): string[] {
+  return markdown
+    .split("\n")
+    .filter((line) => /^\| `[^`]+\.ya?ml` \|/.test(line));
+}
+
+function parseDocumentedWorkflowTriggers(triggerCell: string): {
+  triggers: string[];
+  crons: string[];
+} {
+  const entries = [...triggerCell.matchAll(/(?:^|,\s*)`([^`]+)`/g)].map(
+    (match) => match[1] ?? "",
+  );
+  const crons = [
+    ...new Set(
+      entries
+        .filter((entry) => entry.startsWith("schedule:"))
+        .map((entry) => entry.slice("schedule:".length).trim()),
+    ),
+  ].sort();
+  const triggers = [
+    ...new Set(
+      entries.filter(
+        (entry) =>
+          !entry.startsWith("schedule:") &&
+          /^[a-z][a-z0-9_-]*$/.test(entry),
+      ),
+    ),
+  ];
+  if (crons.length > 0) triggers.push("schedule");
+  return { triggers: triggers.sort(), crons };
+}
+
 function makeHealthySnapshot(
   overrides: Partial<TcoTelemetrySnapshot> = {},
 ): TcoTelemetrySnapshot {
@@ -49,10 +82,16 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       path.join(REPO_ROOT, "docs", "ARCHITECTURE.md"),
       "utf8",
     ).replace(/\r\n/g, "\n");
+    const readme = readFileSync(path.join(REPO_ROOT, "README.md"), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
+    const setupDoc = readFileSync(path.join(REPO_ROOT, "docs", "SETUP.md"), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    );
 
-    const workflowRows = tcoDoc
-      .split("\n")
-      .filter((line) => /^\| `[^`]+\.yml` \|/.test(line));
+    const workflowRows = documentedWorkflowRows(tcoDoc);
     assert.equal(
       workflowRows.length,
       inventory.length,
@@ -67,25 +106,15 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `docs/TCO-AND-CONSOLIDATION.md must have exactly one workflow row for ${wf.file}`,
       );
       const triggerCell = rows[0]?.split("|")[2]?.trim() ?? "";
-      const actualTriggers = [
-        ...triggerCell
-          .replaceAll("`", "")
-          .matchAll(/(?:^|,\s*)([a-z][a-z0-9_-]*)(?=\s*(?::|\(|,|$))/gi),
-      ]
-        .map((match) => match[1] ?? "")
-        .filter(Boolean)
-        .sort();
-      const actualCrons = [...triggerCell.matchAll(/schedule:\s*([^,`]+)/g)].map(
-        (match) => match[1]?.trim() ?? "",
-      );
+      const documented = parseDocumentedWorkflowTriggers(triggerCell);
       assert.deepEqual(
-        actualTriggers,
+        documented.triggers,
         [...wf.triggers].sort(),
         `${wf.file} row must match its trigger set exactly`,
       );
       assert.deepEqual(
-        actualCrons,
-        [...wf.crons].sort(),
+        documented.crons,
+        [...new Set(wf.crons)].sort(),
         `${wf.file} row must match its cron set exactly`,
       );
     }
@@ -97,10 +126,28 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.match(tcoDoc, /Unknown/i);
     assert.match(tcoDoc, /Sensitivity analysis/i);
     assert.match(tcoDoc, /Zero-service-change baseline/i);
+    assert.doesNotMatch(`${readme}\n${setupDoc}`, /Discord monitor[^\n]*every 4 hours/i);
+    assert.match(
+      readme,
+      /manually\s+>?\s*dispatch the \*\*`Discord monitor` workflow\*\*/i,
+    );
     assert.equal(
       redactTcoText(tcoDoc),
       tcoDoc,
       "docs/TCO-AND-CONSOLIDATION.md must not contain unredacted billing IDs, emails, or secrets",
+    );
+  });
+
+  it("recognizes .yaml rows, comma crons, and repeated schedule entries", () => {
+    const row =
+      "| `sample.yaml` | `push` (`src/**`), `schedule: 0,30 * * * *`, `schedule: 15 1 * * *`, `workflow_dispatch` |";
+    assert.equal(documentedWorkflowRows(row).length, 1);
+    assert.deepEqual(
+      parseDocumentedWorkflowTriggers(row.split("|")[2]?.trim() ?? ""),
+      {
+        triggers: ["push", "schedule", "workflow_dispatch"],
+        crons: ["0,30 * * * *", "15 1 * * *"],
+      },
     );
   });
 
@@ -253,8 +300,14 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `YAML indicator block AUTO_MERGE_APP_PRIVATE_KEY: |2-\n  ${fakePrivateKey.replaceAll("\n", "\n  ")}\npost_indicator=visible`,
         "Bracket scalar STFC_PASSWORD=prefix]bracket-private-suffix",
         "Flow-looking scalar STFC_PASSWORD=[prefix]flow-private-suffix",
+        "Alias storage AZURE_STORAGE_ACCOUNT=private-storage-alias",
+        "Pretty accounts STFC_ACCOUNTS={\n  \"accounts\": [{\n    \"name\": \"prettyPrivateName\",\n    \"token\": \"pretty-private-token\"\n  }]\n}\npost_pretty_accounts=visible",
+        "YAML comment collection STFC_ACCOUNTS:\n# exported accounts\n- name: commentedIndentlessPrivateName\n  token: commented-indentless-private-token\npost_comment_collection=visible",
+        "Plain password continuation STFC_PASSWORD: private-first-line\n  private-second-line\npost_plain_password=visible",
+        "Swallowed sibling STFC_PASSWORD=private-password client_secret:\n  private-following-secret\npost_following_secret=visible",
         `Bare PEM ${fakePrivateKey}`,
         "Bare truncated PEM -----BEGIN RSA PRIVATE KEY-----\ntruncated-bare-private-body",
+        "Opaque block AUTO_MERGE_APP_PRIVATE_KEY: | # key export\n  first-private-block-line\n  second-private-block-line\npost_opaque_block=visible",
         'Consecutive first PWA_TOKEN_API_KEY="truncated',
         `Consecutive second PWA_BROWSER_KEY="${fakeBrowserSecret}"`,
         "Public host cdn-nv3-webstore-api.startrek.digitgaming.com stays intact",
@@ -322,6 +375,17 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       "indentless-opaque-token",
       "commentedPrivateName",
       "commented-opaque-token",
+      "private-storage-alias",
+      "prettyPrivateName",
+      "pretty-private-token",
+      "commentedIndentlessPrivateName",
+      "commented-indentless-private-token",
+      "private-first-line",
+      "private-second-line",
+      "private-password",
+      "private-following-secret",
+      "first-private-block-line",
+      "second-private-block-line",
     ]) {
       assert.ok(
         !summary.includes(forbidden),
@@ -391,6 +455,32 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.ok(summary.includes("Backslash quote PWA_TOKEN_API_KEY=[REDACTED]\npost_backslash_quote=visible"));
     assert.ok(summary.includes("Grouped balance balance: [REDACTED]"));
     assert.ok(summary.includes("Marker suffix STFC_PASSWORD=[REDACTED]"));
+    assert.ok(summary.includes("Alias storage AZURE_STORAGE_ACCOUNT=[REDACTED]"));
+    assert.ok(
+      summary.includes(
+        "Pretty accounts STFC_ACCOUNTS=[REDACTED]\npost_pretty_accounts=visible",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "YAML comment collection STFC_ACCOUNTS:[REDACTED]\npost_comment_collection=visible",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "Plain password continuation STFC_PASSWORD: [REDACTED]\npost_plain_password=visible",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "Swallowed sibling STFC_PASSWORD=[REDACTED]\npost_following_secret=visible",
+      ),
+    );
+    assert.ok(
+      summary.includes(
+        "Opaque block AUTO_MERGE_APP_PRIVATE_KEY: [REDACTED]\npost_opaque_block=visible",
+      ),
+    );
     assert.ok(
       summary.includes("Refresh STFC_ACCOUNT_REFRESH=[REDACTED]"),
     );
