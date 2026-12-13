@@ -54,6 +54,12 @@ export interface WorkflowRunSnapshot {
   headBranch?: string | null;
   /** Optional explicit deploy job conclusion (e.g. `swa-deploy` `deploy` job). */
   deployJobConclusion?: string | null;
+  /** Optional explicit missing-token block job conclusion for `swa-deploy`. */
+  deploymentBlockedJobConclusion?: string | null;
+  /** Unexpected failed production-job names alongside the expected block. */
+  unexpectedFailedJobNames?: string[];
+  /** Machine-readable reason that supplemental workflow-job evidence was unavailable. */
+  workflowJobsErrorCode?: string;
   businessResult: RunResult["business_result"] | null;
   url?: string;
 }
@@ -497,6 +503,78 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
     if (this.token) out["Authorization"] = `Bearer ${this.token}`;
     if (etag) out["If-None-Match"] = etag;
     return out;
+  }
+
+  private async fetchSwaJobEvidence(
+    runId: number,
+  ): Promise<Pick<
+    WorkflowRunSnapshot,
+    | "deployJobConclusion"
+    | "deploymentBlockedJobConclusion"
+    | "unexpectedFailedJobNames"
+    | "workflowJobsErrorCode"
+  >> {
+    const jobsUrl =
+      `https://api.github.com/repos/${this.owner}/${this.repo}/actions/runs/` +
+      `${runId}/jobs?filter=latest&per_page=100`;
+    try {
+      const response = await this.fetchImpl(jobsUrl, {
+        method: "GET",
+        headers: this.headers(),
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (!response.ok) {
+        return {
+          workflowJobsErrorCode:
+            response.status === 429 || response.status === 403
+              ? "UPSTREAM_RATE_LIMITED"
+              : "UPSTREAM_HTTP_ERROR",
+        };
+      }
+
+      const payload = (await response.json()) as { jobs?: unknown };
+      if (!Array.isArray(payload.jobs)) {
+        return { workflowJobsErrorCode: "UPSTREAM_SCHEMA_ERROR" };
+      }
+
+      let deployJobConclusion: string | null | undefined;
+      let deploymentBlockedJobConclusion: string | null | undefined;
+      const unexpectedFailedJobNames: string[] = [];
+      const failedConclusions = new Set([
+        "action_required",
+        "cancelled",
+        "failure",
+        "startup_failure",
+        "stale",
+        "timed_out",
+      ]);
+      for (const candidate of payload.jobs) {
+        if (!candidate || typeof candidate !== "object") continue;
+        const job = candidate as Record<string, unknown>;
+        if (typeof job.name !== "string") continue;
+        const conclusion =
+          typeof job.conclusion === "string" ? job.conclusion : null;
+        if (job.name === "deploy") deployJobConclusion = conclusion;
+        if (job.name === "deployment-blocked") {
+          deploymentBlockedJobConclusion = conclusion;
+        }
+        if (
+          job.name !== "deployment-blocked" &&
+          conclusion !== null &&
+          failedConclusions.has(conclusion)
+        ) {
+          unexpectedFailedJobNames.push(job.name);
+        }
+      }
+      return {
+        deployJobConclusion,
+        deploymentBlockedJobConclusion,
+        unexpectedFailedJobNames,
+        workflowJobsErrorCode: undefined,
+      };
+    } catch {
+      return { workflowJobsErrorCode: "UPSTREAM_NETWORK_ERROR" };
+    }
   }
 
   private async loadBranchSnapshot(branchHint: RepoBranchHint): Promise<GitBranchSnapshot> {
@@ -993,8 +1071,38 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
       });
 
       if (res.status === 304 && cached) {
-        this.cache.set(cacheKey, { ...cached, fetchedAt: now });
         const runs = JSON.parse(cached.body) as WorkflowRunSnapshot[];
+        if (workflow === "swa-deploy") {
+          const latestProductionRun = runs.find(
+            (run) =>
+              run.trigger === "push" &&
+              (run.headBranch === undefined ||
+                run.headBranch === null ||
+                run.headBranch === "main") &&
+              run.runId !== null,
+          );
+          if (
+            latestProductionRun?.runId !== null &&
+            latestProductionRun?.runId !== undefined &&
+            (latestProductionRun.workflowJobsErrorCode !== undefined ||
+              latestProductionRun.deployJobConclusion === undefined ||
+              latestProductionRun.deployJobConclusion === null ||
+              latestProductionRun.deploymentBlockedJobConclusion === undefined ||
+              latestProductionRun.deploymentBlockedJobConclusion === null ||
+              latestProductionRun.unexpectedFailedJobNames === undefined)
+          ) {
+            Object.assign(
+              latestProductionRun,
+              await this.fetchSwaJobEvidence(latestProductionRun.runId),
+            );
+          }
+        }
+        this.cache.set(cacheKey, {
+          ...cached,
+          body: JSON.stringify(runs),
+          fetchedAt: now,
+          observedAt: runs[0]?.finishedAt ?? runs[0]?.createdAt ?? null,
+        });
         return {
           status: "available",
           runs,
@@ -1066,6 +1174,23 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
           businessResult: null,
           url: typeof r.html_url === "string" ? r.html_url : webUrl,
         });
+      }
+
+      if (workflow === "swa-deploy") {
+        const latestProductionRun = runs.find(
+          (run) =>
+            run.trigger === "push" &&
+            (run.headBranch === undefined ||
+              run.headBranch === null ||
+              run.headBranch === "main") &&
+            run.runId !== null,
+        );
+        if (latestProductionRun?.runId !== null && latestProductionRun?.runId !== undefined) {
+          Object.assign(
+            latestProductionRun,
+            await this.fetchSwaJobEvidence(latestProductionRun.runId),
+          );
+        }
       }
 
       this.cache.set(cacheKey, {
