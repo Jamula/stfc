@@ -556,6 +556,45 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
   });
 
+  it("does not derive approval attribution or revision from fenced examples", () => {
+    const fencedAttribution = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: [
+            "**APPROVE**",
+            "Data has not reviewed this PR.",
+            "```text",
+            "Data approved this PR.",
+            `Reviewed revision: \`${TEST_REVISION}\``,
+            "```",
+          ].join("\n"),
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(fencedAttribution.reviewerVerdicts[0]?.approved, false);
+
+    const fencedRevision = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: [
+            "**APPROVE**",
+            "Data approved this PR.",
+            "~~~text",
+            `Reviewed revision: \`${TEST_REVISION}\``,
+            "~~~",
+          ].join("\n"),
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(fencedRevision.reviewerVerdicts[0]?.approved, false);
+  });
+
   it("rejects a shared-author approval containing a negated reviewed-by phrase", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
@@ -591,7 +630,7 @@ describe("crew review gate", () => {
       comments: [
         {
           author: { login: "cyrusjamula" },
-          body: `**APPROVE** — Data\nReviewed revision: \`${TEST_REVISION}\``,
+          body: `**APPROVE** — Data\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T11:00:00Z",
         },
       ],

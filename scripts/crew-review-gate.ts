@@ -144,26 +144,47 @@ function isFullGitOid(value: string | null | undefined): value is string {
   return typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(value);
 }
 
+function reviewText(body: string): string {
+  const visibleLines: string[] = [];
+  let fence: "`" | "~" | undefined;
+  for (const line of body.split(/\r?\n/u)) {
+    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (marker) {
+      const nextFence = marker[0] as "`" | "~";
+      if (fence === undefined) {
+        fence = nextFence;
+        continue;
+      }
+      if (nextFence === fence) {
+        fence = undefined;
+        continue;
+      }
+    }
+    if (fence === undefined) visibleLines.push(line);
+  }
+  return visibleLines.join("\n");
+}
+
 function reviewedRevision(comment: ReviewComment): string | undefined {
   if (isFullGitOid(comment.commit?.oid)) {
     return comment.commit.oid.toLowerCase();
   }
   const match =
     /^\s*Reviewed revision:\s*`((?:[0-9a-f]{40}|[0-9a-f]{64}))`\s*$/imu.exec(
-      comment.body ?? "",
+      reviewText(comment.body ?? ""),
     );
   return match?.[1]?.toLowerCase();
 }
 
 function hasAffirmativeDataAttribution(body: string): boolean {
-  return body.split(/\r?\n/u).some((line) =>
+  return reviewText(body).split(/\r?\n/u).some((line) =>
     /^(?:Data independently reviewed (?:this|the) PR|Data approved (?:this|the) PR|Reviewed by Data)[.!]?$/iu
       .test(line.trim()),
   );
 }
 
 function hasBlockingDataAttribution(body: string): boolean {
-  return /\bData\b/iu.test(body);
+  return /\bData\b/iu.test(reviewText(body));
 }
 
 function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
@@ -175,7 +196,7 @@ function messageAttributesReviewer(comment: ReviewComment, reviewer: string): bo
     return true;
   }
 
-  const body = comment.body ?? "";
+  const body = reviewText(comment.body ?? "");
   if (!SHARED_REVIEWER_AUTHORS.has(login)) return false;
   if (reviewer !== "Data") return false;
 
@@ -199,7 +220,7 @@ function reviewerEvent(
   const timestamp = eventTimestamp(comment);
   if (timestamp < 0) return undefined;
 
-  const body = comment.body ?? "";
+  const body = reviewText(comment.body ?? "");
   const header = firstNonEmptyLine(body);
   const state = comment.state?.trim().toUpperCase();
   const blockingVerdict =
