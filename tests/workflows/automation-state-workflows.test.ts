@@ -744,6 +744,10 @@ describe("issue #241 acceptance evidence boundary", () => {
     assert.match(architectureDocs, /issuecomment-5390029893/);
     assert.match(
       architectureDocs,
+      /All seven steps are required\. Step 6 requires separate authorized workflow\s+runs; only step 7 may use deterministic executable tests/,
+    );
+    assert.match(
+      architectureDocs,
       /next authorized persistence step\s+from the same writer selected in step 1/,
     );
     assert.match(

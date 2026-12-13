@@ -883,8 +883,9 @@ change. A failed preflight is not Discord-monitor persistence evidence.
 
 Issue #241 remains open until an authorized operator captures the complete live
 Discord sequence in steps 1-5 and the separate closure evidence in steps 6-7.
-All seven steps are required; steps 6-7 may use their own authorized workflow
-runs or deterministic executable tests.
+All seven steps are required. Step 6 requires separate authorized workflow
+runs; only step 7 may use deterministic executable tests when they fully
+exercise the corresponding failure path.
 
 1. Select one authorized, active automation-state writer for the contention
    check: `Redeem gifts` or `Discord monitor`. Record its run URL plus the
