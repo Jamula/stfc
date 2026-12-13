@@ -252,7 +252,14 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
   it("accounts for every tracked non-code asset in THIRD_PARTY_NOTICES.md", () => {
     const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
     const substantialAssetExtensions =
-      /\.(?:apng|avif|bmp|eot|gif|ico|jpe?g|m4a|m4v|mov|mp3|mp4|ogg|otf|pdf|png|svg|tar|tgz|tiff?|ttf|wav|webm|webp|woff2?|zip|7z)$/i;
+      /\.(?:7z|aac|apng|avi|avif|azw|bmp|bz2|docx?|eot|epub|flac|gif|gz|ico|jpe?g|m4a|m4v|mkv|mobi|mov|mp3|mp4|mpeg|mpg|odp|ods|odt|oga|ogg|ogv|opus|otf|pdf|png|pptx?|rar|rtf|svg|tar|tgz|tiff?|ttf|wav|webm|webp|wma|wmv|woff2?|xls|xlsx|xz|zip)$/i;
+    for (const representativeAsset of ["reference.docx", "interview.flac"]) {
+      assert.match(
+        representativeAsset,
+        substantialAssetExtensions,
+        `asset inventory must include ${representativeAsset}`,
+      );
+    }
     const trackedAssets = listTrackedFiles().filter((file) =>
       substantialAssetExtensions.test(file),
     );
