@@ -23,7 +23,10 @@ function parseDocumentedWorkflowTriggers(triggerCell: string): {
   triggers: string[];
   crons: string[];
 } {
-  const entries = [...triggerCell.matchAll(/(?:^|,\s*)`([^`]+)`/g)].map(
+  const withoutFilterDetails = triggerCell.replace(/\([^)]*\)/g, "");
+  const entries = [
+    ...withoutFilterDetails.matchAll(/(?:^|,\s*)`([^`]+)`/g),
+  ].map(
     (match) => match[1] ?? "",
   );
   const crons = [
@@ -145,6 +148,13 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     const row =
       "| `sample.yaml` | `push` (`src/**`), `schedule: 0,30 * * * *`, `schedule: 15 1 * * *`, `workflow_dispatch` |";
     assert.equal(documentedWorkflowRows(row).length, 1);
+    assert.deepEqual(
+      parseDocumentedWorkflowTriggers(
+        "`push` (`main`, `release`), `workflow_dispatch`",
+      ),
+      { triggers: ["push", "workflow_dispatch"], crons: [] },
+      "branch and path filters must not become workflow triggers",
+    );
     assert.deepEqual(
       parseDocumentedWorkflowTriggers(row.split("|")[2]?.trim() ?? ""),
       {
@@ -588,6 +598,27 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
           "STFC_ACCOUNTS=[{name: \"private-name\"}]private-account-suffix\npost_balanced_suffix=visible",
         forbidden: "private-account-suffix",
         expected: "STFC_ACCOUNTS=[REDACTED]\npost_balanced_suffix=visible",
+      },
+      {
+        name: "truncated collection",
+        input:
+          "STFC_ACCOUNTS: [\n  {name: truncated-private-name, token: truncated-private-token",
+        forbidden: "truncated-private-token",
+        expected: "STFC_ACCOUNTS: [REDACTED]",
+      },
+      {
+        name: "doubled single-quote escape",
+        input:
+          "STFC_ACCOUNTS: [{name: 'owner''s account', token: 'doubled-private-token'}]\npost_doubled_quote=visible",
+        forbidden: "doubled-private-token",
+        expected: "STFC_ACCOUNTS: [REDACTED]\npost_doubled_quote=visible",
+      },
+      {
+        name: "escaped double-quoted collection value",
+        input:
+          'STFC_ACCOUNTS: [{name: "owner\\\"alias", token: "escaped-private-token"}]\npost_escaped_quote=visible',
+        forbidden: "escaped-private-token",
+        expected: "STFC_ACCOUNTS: [REDACTED]\npost_escaped_quote=visible",
       },
       {
         name: "plain scalar followed by Markdown",
