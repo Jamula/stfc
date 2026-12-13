@@ -742,6 +742,26 @@ describe("issue #241 acceptance evidence boundary", () => {
     assert.doesNotMatch(architectureDocs, /actions\/runs\/48098946187/);
     assert.match(architectureDocs, /approximately 48 history rows[\s\S]*accepted as lost/);
     assert.match(architectureDocs, /issuecomment-5390029893/);
+    assert.match(
+      architectureDocs,
+      /next authorized persistence step\s+from the same writer selected in step 1/,
+    );
+    assert.match(
+      architectureDocs,
+      /If step 1\s+selects `Redeem gifts`, use its next naturally scheduled persistence step/,
+    );
+    assert.match(
+      architectureDocs,
+      /If it selects `Discord monitor`, explicitly dispatch its next manual\s+persistence step/,
+    );
+    assert.match(
+      architectureDocs,
+      /Each run must make a real\s+state\s+change;[\s\S]*later\s+writer retains the earlier\s+writer's change/,
+    );
+    assert.match(
+      architectureDocs,
+      /failure evidence for all three required paths: missing credentials,\s+rejected token, and push conflict\/retry/,
+    );
   });
 });
 

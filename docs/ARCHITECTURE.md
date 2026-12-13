@@ -881,32 +881,48 @@ demonstrates that boundary: it failed before Discord ingestion with all six
 OIDC variables missing, and its `always()` persistence step made no state
 change. A failed preflight is not Discord-monitor persistence evidence.
 
-Issue #241 remains open until an authorized operator captures all of the
-following during one real test:
+Issue #241 remains open until an authorized operator captures the complete live
+Discord sequence in steps 1-5 and the separate closure evidence in steps 6-7.
+All seven steps are required; steps 6-7 may use their own authorized workflow
+runs or deterministic executable tests.
 
-1. Start with a naturally active `Redeem gifts` or `Discord monitor`
-   automation-state writer and record its run URL plus the `automation-state`
-   SHA immediately before the interaction.
+1. Select one authorized, active automation-state writer for the contention
+   check: `Redeem gifts` or `Discord monitor`. Record its run URL plus the
+   `automation-state` SHA immediately before the interaction.
 2. Send one real `/game-state` interaction from Discord with an approved,
    non-sensitive attachment. Record its interaction time, acknowledgement,
    and `discord-command-handler.yml` run URL. The handler must queue or
    execute without cancellation, and its expected metadata must be published
    to `automation-state`.
-3. Confirm the upload metadata survives the next naturally occurring monitor
-   persistence step without loss or deletion.
+3. Confirm the upload metadata survives the next authorized persistence step
+   from the same writer selected in step 1 without loss or deletion. If step 1
+   selects `Redeem gifts`, use its next naturally scheduled persistence step.
+   If it selects `Discord monitor`, explicitly dispatch its next manual
+   persistence step; the monitor is currently manual-only. A run from a
+   different writer alone does not satisfy this check.
 4. Send `/redeem-status` while the upload is queued or running and again after
    the writer completes. Record acknowledgement and final-response times for
    both; a deferred acknowledgement by itself is insufficient.
 5. Verify that `main` did not change, then record the final `automation-state`
    SHA and the relevant run/commit identifiers. Do not include attachment
    bytes, signed Discord URLs, interaction tokens, account data, or secrets.
+6. Capture authorized successful runs in a documented sequence for both
+   `Redeem gifts` and `Discord monitor`. Each run must make a real state
+   change; record its run URL, resulting commit, and before/after
+   `automation-state` SHAs, and show that the later writer retains the earlier
+   writer's change.
+   Two no-change or otherwise untraceable runs do not satisfy this evidence.
+7. Record failure evidence for all three required paths: missing credentials,
+   rejected token, and push conflict/retry. For each, identify the workflow run
+   or deterministic executable test, its observable failure output, and the
+   resulting state effect. A green run alone or inference from unrelated
+   fixtures does not count.
 
 A fabricated `repository_dispatch` is not an acceptable substitute: it bypasses
 Discord signature verification, attachment resolution, and the deferred
 follow-up path whose responsiveness the live criterion measures. Separately,
-the current Azure OIDC prerequisite and any live token/cache or push-conflict
-recovery exercise must be recorded against their own runs rather than inferred
-from local fixtures.
+the live Discord sequence and the current Azure OIDC prerequisite do not
+substitute for the cumulative closure evidence in steps 6 and 7.
 
 Operational rollback is forward-only: revert a bad state commit with
 `git revert`, never reset or force-push. To reset the dead cache, commit removal
