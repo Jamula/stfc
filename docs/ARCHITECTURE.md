@@ -793,7 +793,8 @@ daily `data/discord/game-state/YYYY-MM-DD/` folder:
   and index record before later uploads resume.
 
 Existing binaries already stored in git are not migrated or removed by this
-slice; historical migration remains deferred under #164. The
+slice; historical execution remains deferred under #164. The 100 MiB monitor
+is an activation signal, not mutation authorization. The
 `scripts/migrate-historical-game-state.ts` utility provides a dry-run-first,
 owner-authorized staged migration path. Default plan mode only inventories and
 hashes historical blobs. Upload, repository application, and R2 rollback each
