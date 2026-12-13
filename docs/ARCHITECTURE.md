@@ -867,6 +867,13 @@ restored that branch and completed the no-change persistence path. These are
 retained persistence and live restore observations; neither satisfies the
 live Discord contention criterion.
 
+The approximately 48 history rows from the original rejected `main` pushes
+were explicitly accepted as lost. The claim rows existed only in each failed
+runner checkout and no workflow artifact retained them; the surviving logs
+showed successful claims but did not preserve a recoverable row set. The
+[retained issue evidence](https://github.com/Jamula/stfc/issues/241#issuecomment-5390029893)
+records that disposition and the absence of any after-the-fact mitigation.
+
 The current `discord-monitor.yml` is operator-dispatched and fails closed when
 its canonical Azure OIDC variables are unavailable. Run
 [`48723977045`](https://github.com/Jamula/stfc/actions/runs/48723977045)
