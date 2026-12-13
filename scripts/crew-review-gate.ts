@@ -163,12 +163,7 @@ function hasAffirmativeDataAttribution(body: string): boolean {
 }
 
 function hasBlockingDataAttribution(body: string): boolean {
-  return (
-    /\bData found a blocker\b/iu.test(body) ||
-    /\bData requested changes\b/iu.test(body) ||
-    /\bData (?:cannot|can not|did not) approve\b/iu.test(body) ||
-    /\bChanges requested by Data\b/iu.test(body)
-  );
+  return /\bData\b/iu.test(body);
 }
 
 function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {

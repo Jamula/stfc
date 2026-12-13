@@ -370,6 +370,49 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
   });
 
+  it("conservatively accepts shared-author blocker attribution that names Data", () => {
+    for (const blocker of [
+      "**CHANGES_REQUESTED**\nReviewed by Data",
+      "**CHANGES_REQUESTED**\nData: unresolved issue",
+    ]) {
+      const verdict = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        comments: [
+          {
+            author: { login: "cyrusjamula" },
+            body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+            createdAt: "2026-12-06T11:00:00Z",
+          },
+          {
+            author: { login: "cyrusjamula" },
+            body: blocker,
+            createdAt: "2026-12-06T12:00:00Z",
+          },
+        ],
+      });
+      assert.equal(verdict.ready, false);
+      assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+    }
+  });
+
+  it("treats a shared-author dismissed approval as a blocker", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [],
+      reviews: [
+        {
+          author: { login: "cyrusjamula" },
+          state: "DISMISSED",
+          commit: { oid: TEST_REVISION },
+          body: `**APPROVE**\nData approved this PR.`,
+          submittedAt: "2026-12-06T12:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+  });
+
   it("fails closed on equal-timestamp approval and CHANGES_REQUESTED events", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
