@@ -56,6 +56,8 @@ export interface WorkflowRunSnapshot {
   deployJobConclusion?: string | null;
   /** Optional explicit missing-token block job conclusion for `swa-deploy`. */
   deploymentBlockedJobConclusion?: string | null;
+  /** Unexpected failed production-job names alongside the expected block. */
+  unexpectedFailedJobNames?: string[];
   /** Machine-readable reason that supplemental workflow-job evidence was unavailable. */
   workflowJobsErrorCode?: string;
   businessResult: RunResult["business_result"] | null;
@@ -509,6 +511,7 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
     WorkflowRunSnapshot,
     | "deployJobConclusion"
     | "deploymentBlockedJobConclusion"
+    | "unexpectedFailedJobNames"
     | "workflowJobsErrorCode"
   >> {
     const jobsUrl =
@@ -536,6 +539,15 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
 
       let deployJobConclusion: string | null | undefined;
       let deploymentBlockedJobConclusion: string | null | undefined;
+      const unexpectedFailedJobNames: string[] = [];
+      const failedConclusions = new Set([
+        "action_required",
+        "cancelled",
+        "failure",
+        "startup_failure",
+        "stale",
+        "timed_out",
+      ]);
       for (const candidate of payload.jobs) {
         if (!candidate || typeof candidate !== "object") continue;
         const job = candidate as Record<string, unknown>;
@@ -546,10 +558,18 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
         if (job.name === "deployment-blocked") {
           deploymentBlockedJobConclusion = conclusion;
         }
+        if (
+          job.name !== "deployment-blocked" &&
+          conclusion !== null &&
+          failedConclusions.has(conclusion)
+        ) {
+          unexpectedFailedJobNames.push(job.name);
+        }
       }
       return {
         deployJobConclusion,
         deploymentBlockedJobConclusion,
+        unexpectedFailedJobNames,
         workflowJobsErrorCode: undefined,
       };
     } catch {
@@ -1066,7 +1086,8 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
             latestProductionRun?.runId !== undefined &&
             (latestProductionRun.workflowJobsErrorCode !== undefined ||
               latestProductionRun.deployJobConclusion === undefined ||
-              latestProductionRun.deploymentBlockedJobConclusion === undefined)
+              latestProductionRun.deploymentBlockedJobConclusion === undefined ||
+              latestProductionRun.unexpectedFailedJobNames === undefined)
           ) {
             Object.assign(
               latestProductionRun,

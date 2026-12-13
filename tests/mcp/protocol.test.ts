@@ -631,7 +631,7 @@ describe("MCP Stdio protocol end-to-end", () => {
 });
 
 describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
-  it("fetches the latest production SWA job conclusions", async () => {
+  it("fetches the latest production SWA job conclusions and unexpected failures", async () => {
     const runId = 48955255353;
     const requestedUrls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
@@ -662,7 +662,7 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
           JSON.stringify({
             jobs: [
               { name: "preflight", conclusion: "success" },
-              { name: "validate-api-node-22", conclusion: "success" },
+              { name: "validate-api-node-22", conclusion: "failure" },
               { name: "deployment-blocked", conclusion: "failure" },
               { name: "deploy", conclusion: "skipped" },
               { name: "teardown", conclusion: "skipped" },
@@ -681,6 +681,9 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     assert.equal(result.runs.length, 1);
     assert.equal(result.runs[0]?.deployJobConclusion, "skipped");
     assert.equal(result.runs[0]?.deploymentBlockedJobConclusion, "failure");
+    assert.deepEqual(result.runs[0]?.unexpectedFailedJobNames, [
+      "validate-api-node-22",
+    ]);
     assert.equal(result.runs[0]?.workflowJobsErrorCode, undefined);
     assert.ok(
       requestedUrls.some((url) => url.includes(`/actions/runs/${runId}/jobs`)),
@@ -781,6 +784,7 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     assert.equal(second.status, "available");
     assert.equal(second.runs[0]?.deployJobConclusion, "skipped");
     assert.equal(second.runs[0]?.deploymentBlockedJobConclusion, "failure");
+    assert.deepEqual(second.runs[0]?.unexpectedFailedJobNames, []);
     assert.equal(second.runs[0]?.workflowJobsErrorCode, undefined);
     assert.equal(runListCalls, 2);
     assert.equal(jobCalls, 2);

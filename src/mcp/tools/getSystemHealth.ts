@@ -549,6 +549,8 @@ export async function runGetSystemHealth(
     latestProductionRun?.deployJobConclusion === "skipped";
   const productionDeploymentBlocked =
     latestProductionRun?.deploymentBlockedJobConclusion === "failure";
+  const unexpectedFailedJobNames =
+    latestProductionRun?.unexpectedFailedJobNames ?? [];
 
   let dashboardStatus: HealthStatus;
   let dashboardSummary: string;
@@ -561,13 +563,20 @@ export async function runGetSystemHealth(
     dashboardSummary = latestPreviewRun
       ? "Only pull-request preview/teardown swa-deploy runs were observed; no recent production push deployment to main was found."
       : "No production swa-deploy workflow runs recorded.";
-  } else if (productionDeploymentBlocked && productionDeploySkipped) {
+  } else if (
+    productionDeploymentBlocked &&
+    productionDeploySkipped &&
+    unexpectedFailedJobNames.length === 0
+  ) {
     dashboardStatus = "skipped";
     dashboardSummary =
       "Latest production SWA deployment was explicitly blocked because AZURE_STATIC_WEB_APPS_API_TOKEN was unavailable; the deploy job was skipped, so no upload or deployment URL was produced.";
-  } else if (isRunFailed(latestProductionRun)) {
+  } else if (isRunFailed(latestProductionRun) || unexpectedFailedJobNames.length > 0) {
     dashboardStatus = "degraded";
-    dashboardSummary = `Latest production dashboard deployment (swa-deploy push to main) ended with conclusion "${latestProductionRun.conclusion ?? "unknown"}".`;
+    dashboardSummary =
+      unexpectedFailedJobNames.length > 0
+        ? `Latest production dashboard deployment (swa-deploy push to main) ended with unexpected failed jobs: ${unexpectedFailedJobNames.join(", ")}.`
+        : `Latest production dashboard deployment (swa-deploy push to main) ended with conclusion "${latestProductionRun.conclusion ?? "unknown"}".`;
   } else if (productionDeploySkipped) {
     dashboardStatus = "skipped";
     dashboardSummary =
@@ -605,6 +614,7 @@ export async function runGetSystemHealth(
           productionDeployJobConclusion: latestProductionRun?.deployJobConclusion ?? null,
           productionDeploymentBlockedJobConclusion:
             latestProductionRun?.deploymentBlockedJobConclusion ?? null,
+          productionUnexpectedFailedJobNames: unexpectedFailedJobNames,
           productionWorkflowJobsErrorCode:
             latestProductionRun?.workflowJobsErrorCode ?? null,
           productionRunTrigger: latestProductionRun?.trigger ?? null,
