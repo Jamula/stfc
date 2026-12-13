@@ -738,6 +738,8 @@ describe("issue #241 acceptance evidence boundary", () => {
     assert.match(architectureDocs, /one real `\/game-state` interaction/);
     assert.match(architectureDocs, /`\/redeem-status` while the upload is queued or running and again after/);
     assert.match(architectureDocs, /A failed preflight is not Discord-monitor persistence evidence\./);
+    assert.match(architectureDocs, /Its producer Actions run is no longer\s+retrievable/);
+    assert.doesNotMatch(architectureDocs, /actions\/runs\/48098946187/);
   });
 });
 

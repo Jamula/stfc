@@ -856,15 +856,16 @@ publication, and the `queue: max` / `cancel-in-progress: false` contract. They d
 not prove that GitHub Actions queues a real Discord upload under contention or
 that Discord receives a timely follow-up.
 
-The scheduled writer path is independently evidenced by run
-[`48098946187`](https://github.com/Jamula/stfc/actions/runs/48098946187):
-it restored `automation-state` at `19b8bde`, claimed `3/26` gifts, then pushed
-[`38de9d797a359ac68175d158bee74bd5f22c08a4`](https://github.com/Jamula/stfc/commit/38de9d797a359ac68175d158bee74bd5f22c08a4)
-to `automation-state`. A later scheduled run,
+The retained state evidence is
+[`38de9d797a359ac68175d158bee74bd5f22c08a4`](https://github.com/Jamula/stfc/commit/38de9d797a359ac68175d158bee74bd5f22c08a4),
+an immutable `automation-state` commit whose message records one appended
+claim row and whose parent is `19b8bde`. Its producer Actions run is no longer
+retrievable, so this record does not rely on that run's logs or claim totals.
+A later retrievable scheduled run,
 [`49010829283`](https://github.com/Jamula/stfc/actions/runs/49010829283),
 restored that branch and completed the no-change persistence path. These are
-live persistence and restore observations; neither satisfies the live Discord
-contention criterion.
+retained persistence and live restore observations; neither satisfies the
+live Discord contention criterion.
 
 The current `discord-monitor.yml` is operator-dispatched and fails closed when
 its canonical Azure OIDC variables are unavailable. Run
