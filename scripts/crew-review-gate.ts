@@ -163,6 +163,15 @@ function hasAffirmativeDataAttribution(body: string): boolean {
   );
 }
 
+function hasBlockingDataAttribution(body: string): boolean {
+  return (
+    /\bData found a blocker\b/iu.test(body) ||
+    /\bData requested changes\b/iu.test(body) ||
+    /\bData (?:cannot|can not|did not) approve\b/iu.test(body) ||
+    /\bChanges requested by Data\b/iu.test(body)
+  );
+}
+
 function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
   const login = comment.author?.login?.trim().toLowerCase();
   if (!login) return false;
@@ -174,7 +183,16 @@ function messageAttributesReviewer(comment: ReviewComment, reviewer: string): bo
 
   const body = comment.body ?? "";
   if (!SHARED_REVIEWER_AUTHORS.has(login)) return false;
-  return reviewer === "Data" && hasAffirmativeDataAttribution(body);
+  if (reviewer !== "Data") return false;
+
+  const state = comment.state?.trim().toUpperCase();
+  const blockingVerdict =
+    state === "CHANGES_REQUESTED" ||
+    state === "DISMISSED" ||
+    firstNonEmptyLine(body) === "**CHANGES_REQUESTED**";
+  return blockingVerdict
+    ? hasBlockingDataAttribution(body)
+    : hasAffirmativeDataAttribution(body);
 }
 
 function reviewerEvent(

@@ -295,6 +295,27 @@ describe("crew review gate", () => {
     assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
   });
 
+  it("honors a later blocking Data verdict from a shared author", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+        {
+          author: { login: "cyrusjamula" },
+          body: `**CHANGES_REQUESTED**\nData found a blocker.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T12:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+    assert.ok(verdict.reasons.some((reason) => reason.includes("latest verdict")));
+  });
+
   it("fails closed on equal-timestamp approval and CHANGES_REQUESTED events", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
