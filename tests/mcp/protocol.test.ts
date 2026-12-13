@@ -790,6 +790,73 @@ describe("GitHubReadOnlyDataSource upstream & caching behavior", () => {
     assert.equal(jobCalls, 2);
   });
 
+  it("retries null SWA job conclusions after a 304 run-list revalidation", async () => {
+    let runListCalls = 0;
+    let jobCalls = 0;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.includes("/actions/workflows/swa-deploy.yml/runs")) {
+        runListCalls += 1;
+        if (runListCalls > 1) {
+          assert.equal(
+            (init?.headers as Record<string, string>)["If-None-Match"],
+            '"pending-swa-runs"',
+          );
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({
+            workflow_runs: [
+              {
+                id: 14,
+                status: "in_progress",
+                conclusion: null,
+                created_at: "2026-12-12T09:00:06Z",
+                event: "push",
+                head_branch: "main",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: {
+              "Content-Type": "application/json",
+              ETag: '"pending-swa-runs"',
+            },
+          },
+        );
+      }
+
+      jobCalls += 1;
+      return new Response(
+        JSON.stringify({
+          jobs:
+            jobCalls === 1
+              ? [
+                  { name: "deployment-blocked", conclusion: null },
+                  { name: "deploy", conclusion: null },
+                ]
+              : [
+                  { name: "deployment-blocked", conclusion: "failure" },
+                  { name: "deploy", conclusion: "skipped" },
+                ],
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    };
+    const ds = new GitHubReadOnlyDataSource({ ttlMs: 0, fetchImpl: mockFetch });
+
+    const first = await ds.listWorkflowRuns("swa-deploy", 20);
+    assert.equal(first.runs[0]?.deployJobConclusion, null);
+    assert.equal(first.runs[0]?.deploymentBlockedJobConclusion, null);
+
+    const second = await ds.listWorkflowRuns("swa-deploy", 20);
+    assert.equal(second.runs[0]?.deployJobConclusion, "skipped");
+    assert.equal(second.runs[0]?.deploymentBlockedJobConclusion, "failure");
+    assert.equal(runListCalls, 2);
+    assert.equal(jobCalls, 2);
+  });
+
   it("handles 200 decode, 304 ETag revalidation, 404 missing, and 503 unavailable cleanly", async () => {
     let calls = 0;
     const commitSha = "a".repeat(40);

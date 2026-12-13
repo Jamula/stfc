@@ -1086,7 +1086,9 @@ export class GitHubReadOnlyDataSource implements McpDataSource {
             latestProductionRun?.runId !== undefined &&
             (latestProductionRun.workflowJobsErrorCode !== undefined ||
               latestProductionRun.deployJobConclusion === undefined ||
+              latestProductionRun.deployJobConclusion === null ||
               latestProductionRun.deploymentBlockedJobConclusion === undefined ||
+              latestProductionRun.deploymentBlockedJobConclusion === null ||
               latestProductionRun.unexpectedFailedJobNames === undefined)
           ) {
             Object.assign(
