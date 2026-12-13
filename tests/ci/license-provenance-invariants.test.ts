@@ -249,6 +249,34 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
     assert.match(notices, /pre-#429/i);
   });
 
+  it("accounts for every tracked non-code asset in THIRD_PARTY_NOTICES.md", () => {
+    const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
+    const substantialAssetExtensions =
+      /\.(?:7z|aac|apng|avi|avif|azw|bmp|bz2|docx?|eot|epub|flac|gif|gz|heic|heif|ico|jpe?g|m4a|m4v|mkv|mobi|mov|mp3|mp4|mpeg|mpg|odp|ods|odt|oga|ogg|ogv|opus|otf|pdf|png|pptx?|rar|rtf|svg|tar|tgz|tiff?|ttf|wav|webm|webp|wma|wmv|woff2?|xls|xlsx|xz|zip)$/i;
+    for (const representativeAsset of ["reference.docx", "interview.flac", "photo.heic"]) {
+      assert.match(
+        representativeAsset,
+        substantialAssetExtensions,
+        `asset inventory must include ${representativeAsset}`,
+      );
+    }
+    const trackedAssets = listTrackedFiles().filter((file) =>
+      substantialAssetExtensions.test(file),
+    );
+
+    assert.deepEqual(
+      trackedAssets,
+      ["web/public/pwa-icon.svg"],
+      `New tracked non-code assets must be reviewed before extending the inventory (found: ${trackedAssets.join(", ")})`,
+    );
+    for (const asset of trackedAssets) {
+      assert.ok(
+        notices.includes(asset),
+        `THIRD_PARTY_NOTICES.md must document tracked non-code asset ${asset}`,
+      );
+    }
+  });
+
   it("enforces six-field link-only Lineage headers across all docs/stfc-knowledge artifacts", () => {
     const knowledgeFiles = listTrackedFiles("docs/stfc-knowledge")
       .filter((file) => file.endsWith(".md"))
