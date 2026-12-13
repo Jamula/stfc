@@ -154,36 +154,47 @@ function findSensitiveBlockEnd(
   input: string,
   start: number,
   field: string,
+  mode: "block" | "plain",
 ): number | null {
   const lineStart = input.lastIndexOf("\n", start - 1) + 1;
   const baseIndent = /^[ \t]*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
   const headerEnd = input.indexOf("\n", start);
   if (headerEnd === -1) return null;
 
-  let nextLine = headerEnd === -1 ? input.length : headerEnd + 1;
-  let consumed = false;
+  let nextLine = headerEnd + 1;
+  let lastConsumedEnd = lineEnd(input, start);
 
   while (nextLine < input.length) {
     const nextNewline = input.indexOf("\n", nextLine);
     const content = input.slice(nextLine, nextNewline === -1 ? input.length : nextNewline);
-    if (content.trim().length > 0 && !/^\s*#/.test(content)) {
-      const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
+    const indent = /^[ \t]*/.exec(content)?.[0].length ?? 0;
+    const trimmed = content.trim();
+    if (trimmed.length > 0) {
+      const indentedContinuation = indent > baseIndent;
+      const fieldLevelComment =
+        indent <= baseIndent && /^#/.test(content.slice(indent));
       const sequenceAtFieldIndent =
         STRUCTURED_FIELD_RE.test(field) &&
         indent === baseIndent &&
         /^-\s+/.test(content.slice(indent));
-      if (!sequenceAtFieldIndent && indent <= baseIndent) {
-        const separatorLength =
-          input.slice(Math.max(0, nextLine - 2), nextLine) === "\r\n" ? 2 : 1;
-        return consumed
-          ? nextLine - separatorLength
-          : headerEnd > start && input[headerEnd - 1] === "\r"
-            ? headerEnd - 1
-            : headerEnd;
+
+      if (mode === "plain") {
+        if (!indentedContinuation) {
+          return lastConsumedEnd;
+        }
+        lastConsumedEnd = lineEnd(input, nextLine);
+      } else if (!fieldLevelComment) {
+        if (!indentedContinuation && !sequenceAtFieldIndent) {
+          return lastConsumedEnd;
+        }
+        lastConsumedEnd = lineEnd(input, nextLine);
       }
-      consumed = true;
     }
-    if (nextNewline === -1) return input.length;
+    if (nextNewline === -1) {
+      return lastConsumedEnd === lineEnd(input, start) && mode === "plain"
+        ? lineEnd(input, start)
+        : input.length;
+    }
     nextLine = nextNewline + 1;
   }
   return input.length;
@@ -197,10 +208,15 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
 
   const expectedClosers = opening === "{" ? ["}"] : ["]"];
   let quote: "'" | '"' | null = null;
+  let yamlComment = false;
   for (let index = valueStart + 1; index < input.length; index++) {
     const char = input[index];
+    if (yamlComment) {
+      if (char === "\n") yamlComment = false;
+      continue;
+    }
     if (quote !== null) {
-      if (char === "\\") {
+      if (quote === '"' && char === "\\") {
         index++;
       } else if (char === quote) {
         if (quote === "'" && input[index + 1] === "'") {
@@ -214,13 +230,20 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
 
     if (char === "'" || char === '"') {
       quote = char;
+    } else if (
+      char === "#" &&
+      (index === valueStart || /\s/.test(input[index - 1] ?? ""))
+    ) {
+      yamlComment = true;
     } else if (char === "{") {
       expectedClosers.push("}");
     } else if (char === "[") {
       expectedClosers.push("]");
     } else if (char === expectedClosers.at(-1)) {
       expectedClosers.pop();
-      if (expectedClosers.length === 0) return index + 1;
+      if (expectedClosers.length === 0) {
+        return lineEnd(input, index + 1);
+      }
     }
   }
 
@@ -239,15 +262,13 @@ function findSensitiveValueEnd(input: string, start: number, field: string): num
   const isBlock = /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?$/.test(
     header.trim(),
   );
-  const blockEnd = findSensitiveBlockEnd(input, start, field);
-  if (
-    (isBlock || isEmptyOrComment || hasUnclosedQuote(header) || blockEnd !== null) &&
-    blockEnd !== null &&
-    (isBlock || isEmptyOrComment || hasUnclosedQuote(header) || blockEnd > end)
-  ) {
-    return blockEnd;
-  }
-  return end;
+  const blockEnd = findSensitiveBlockEnd(
+    input,
+    start,
+    field,
+    isBlock || isEmptyOrComment || hasUnclosedQuote(header) ? "block" : "plain",
+  );
+  return blockEnd ?? end;
 }
 
 function redactPemBlocks(input: string): string {

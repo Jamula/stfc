@@ -126,7 +126,10 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.match(tcoDoc, /Unknown/i);
     assert.match(tcoDoc, /Sensitivity analysis/i);
     assert.match(tcoDoc, /Zero-service-change baseline/i);
-    assert.doesNotMatch(`${readme}\n${setupDoc}`, /Discord monitor[^\n]*every 4 hours/i);
+    assert.doesNotMatch(
+      `${readme}\n${setupDoc}`,
+      /(?:Discord\s+monitor[\s\S]{0,120}every\s+4\s*hours|Optional\s+4-hour\s+read-only\s+scanner)/i,
+    );
     assert.match(
       readme,
       /manually\s+>?\s*dispatch the \*\*`Discord monitor` workflow\*\*/i,
@@ -547,5 +550,62 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       ),
     );
     assert.match(summary, /Unmeasured unknowns \(not guessed\)/);
+  });
+
+  it("redacts YAML and collection boundaries without consuming unrelated prose", () => {
+    const cases = [
+      {
+        name: "hash-prefixed block scalar content",
+        input:
+          "STFC_PASSWORD: |\n  #hash-block-private\npost_hash_block=visible",
+        forbidden: "#hash-block-private",
+        expected: "STFC_PASSWORD: [REDACTED]\npost_hash_block=visible",
+      },
+      {
+        name: "hash-prefixed multiline quoted content",
+        input:
+          "STFC_PASSWORD: \"prefix\n  #hash-quote-private\"\npost_hash_quote=visible",
+        forbidden: "#hash-quote-private",
+        expected: "STFC_PASSWORD: [REDACTED]\npost_hash_quote=visible",
+      },
+      {
+        name: "single-quoted YAML backslashes",
+        input:
+          "STFC_ACCOUNTS: [{name: 'owner\\', token: 'prefix}]\n  single-quote-private'}]\npost_single_quote=visible",
+        forbidden: "single-quote-private",
+        expected: "STFC_ACCOUNTS: [REDACTED]\npost_single_quote=visible",
+      },
+      {
+        name: "collection delimiters in YAML comments",
+        input:
+          "STFC_ACCOUNTS: [\n  # ] comment\n  {name: comment-private-name, token: comment-private-token}\n]\npost_collection_comment=visible",
+        forbidden: "comment-private-token",
+        expected: "STFC_ACCOUNTS: [REDACTED]\npost_collection_comment=visible",
+      },
+      {
+        name: "suffix after a balanced structured prefix",
+        input:
+          "STFC_ACCOUNTS=[{name: \"private-name\"}]private-account-suffix\npost_balanced_suffix=visible",
+        forbidden: "private-account-suffix",
+        expected: "STFC_ACCOUNTS=[REDACTED]\npost_balanced_suffix=visible",
+      },
+      {
+        name: "plain scalar followed by Markdown",
+        input: "api_key=private-api-key\n\n## Next heading\n# field note\n",
+        forbidden: "private-api-key",
+        expected:
+          "api_key=[REDACTED]\n\n## Next heading\n# field note\n",
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const output = redactTcoText(testCase.input);
+      assert.equal(
+        output.includes(testCase.forbidden),
+        false,
+        `${testCase.name} must not leak ${testCase.forbidden}`,
+      );
+      assert.equal(output, testCase.expected, testCase.name);
+    }
   });
 });
