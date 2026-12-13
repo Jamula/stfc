@@ -49,24 +49,32 @@ peeled to a commit. Run `npm run audit:privacy` for the current counts and
 candidate classifications; the command reports counts only and no matched
 values.
 
-The linked 2026-12-10 audit inventory found 29 branch heads, 329 pull refs, one
-tag, one notes ref, 3,051 reachable commits, 19,866 reachable objects, and 6,726
+The 2026-12-12 audit inventory found 29 branch heads, 342 pull refs, one tag,
+one notes ref, 3,108 reachable commits, 20,373 reachable objects, and 6,911
 blob versions. `main`, `HEAD`, and the tag contain no agent-history path at
-tip. The existing public `squad-state` branch still contains seven legacy
-`agents/*/history.md` files at tip, and 74 GitHub-managed pull refs carry the
-same guarded path at their audited tips. Agent-history paths remain reachable
+tip. The existing public `squad-state` branch still contains legacy
+`agents/*/history.md` state at tip, and 74 GitHub-managed pull refs carry a
+guarded path at their audited tips. Agent-history paths also remain reachable
 in historical content. The strict guard therefore fails intentionally until
 the owner authorizes a deletion, scoped rewrite, or other explicit external
 disposition for that branch.
 
-The current heuristic report also found three distinct non-noreply author
-identities, three distinct non-noreply committer identities, and 27 distinct
-non-reserved email-pattern candidates. These are candidate counts, not
-confirmed personal data, and they supersede the earlier fixed candidate count
-as new reachable history entered the inventory. Blob heuristics found four
-JWT-shaped matches, three GitHub-token-shaped matches, three AWS-key-shaped
-matches, and 16 private-key markers; all require contextual review before
-any secret claim or clearance. No matched values are printed.
+The current heuristic report found three distinct non-noreply author
+identities across 613 records and three distinct non-noreply committer
+identities across 174 records. It also found 27 distinct non-reserved
+email-pattern candidates across 486 matches. These are candidate counts, not
+confirmed personal data, and they supersede earlier fixed counts as reachable
+history entered the inventory. Blob heuristics found four JWT-shaped matches,
+three GitHub-token-shaped matches, three AWS-key-shaped matches, and 24
+private-key markers; all require contextual review before any secret claim or
+clearance. No matched values are printed.
+
+The `automation-state` branch remains present. It contains 62
+redemption-history rows and one stable SHA-256 account pseudonym in the
+companion state. The owner has conditionally allowed that activity to be
+retained for publication only after the remaining privacy checks are resolved;
+this is not current clearance of the branch contents and does not clear
+unrelated identities or content candidates.
 
 ## Owner actions remaining
 
