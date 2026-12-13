@@ -12,6 +12,8 @@ import {
 } from "../../scripts/tco-monitor.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
+const staleDiscordCadencePattern =
+  /(?:Discord\s+monitor[\s\S]*?\bevery\s+4\s*hours\b|Optional\s+4\s*-\s*hour\s+read\s*-\s*only\s+scanner\b)/i;
 
 function documentedWorkflowRows(markdown: string): string[] {
   return markdown
@@ -129,10 +131,19 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     assert.match(tcoDoc, /Unknown/i);
     assert.match(tcoDoc, /Sensitivity analysis/i);
     assert.match(tcoDoc, /Zero-service-change baseline/i);
-    assert.doesNotMatch(
-      `${readme}\n${setupDoc}`,
-      /(?:Discord\s+monitor[\s\S]{0,120}every\s+4\s*hours|Optional\s+4-hour\s+read-only\s+scanner)/i,
+    assert.match(
+      "Discord monitor\nruns every 4\nhours",
+      staleDiscordCadencePattern,
+      "cadence wording must match across line breaks",
     );
+    assert.match(
+      "Optional 4-hour\nread-only\nscanner",
+      staleDiscordCadencePattern,
+      "optional scanner wording must match across line breaks",
+    );
+    for (const document of [readme, setupDoc]) {
+      assert.doesNotMatch(document, staleDiscordCadencePattern);
+    }
     assert.match(
       readme,
       /manually\s+>?\s*dispatch the \*\*`Discord monitor` workflow\*\*/i,
@@ -626,6 +637,18 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         forbidden: "private-api-key",
         expected:
           "api_key=[REDACTED]\n\n## Next heading\n# field note\n",
+      },
+      {
+        name: "plain scalar followed only by final blank lines",
+        input: "api_key=private-api-key\n\n",
+        forbidden: "private-api-key",
+        expected: "api_key=[REDACTED]\n\n",
+      },
+      {
+        name: "plain scalar continuation followed by a final newline",
+        input: "api_key=private-api-key\n  private-api-key-continuation\n",
+        forbidden: "private-api-key-continuation",
+        expected: "api_key=[REDACTED]\n",
       },
     ] as const;
 

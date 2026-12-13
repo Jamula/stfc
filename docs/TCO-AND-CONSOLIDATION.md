@@ -159,8 +159,8 @@ former Squad workflows are already retired on `main`.
 > **Key finding:** The repository-owned target now has no active Azure hosting
 > resource and no known Azure TCO. Accidental future always-on Container Apps or
 > an unused ACR Basic registry (`$29–$75/mo`) remains the dominant *deployment
-> risk*. The current measured warnings are GitHub cache/run history, not billable
-> spend while the repository remains public.
+> risk*. The current measured GitHub warnings cover cache and run history; public
+> runner compute is free, while cache cost remains unknown.
 
 ---
 
@@ -188,8 +188,8 @@ dimensions:
 ### 5.1 Zero-service-change baseline
 
 The **zero-service-change baseline** before #455's repository-owned Phase A:
-- Verified GitHub spend remained **`$0.00/mo`** while `Jamula/stfc` stayed
-  public.
+- Verified public-runner compute cost remained **`$0.00/mo`** while
+  `Jamula/stfc` stayed public; cache cost remained unverified.
 - No STFC Azure resource was found in the current accessible inventory; a
   future always-on Container App or ACR deployment would create the main cost
   risk.

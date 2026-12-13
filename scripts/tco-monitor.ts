@@ -197,7 +197,7 @@ function findSensitiveBlockEnd(
     }
     nextLine = nextNewline + 1;
   }
-  return input.length;
+  return mode === "plain" ? lastConsumedEnd : input.length;
 }
 
 function findBalancedSensitiveValueEnd(input: string, start: number): number | null {
