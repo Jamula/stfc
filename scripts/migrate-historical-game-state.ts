@@ -3245,7 +3245,7 @@ function printMigrationUsage(write: (value: string) => unknown): void {
       "  --restore-repo           Restore repository metadata/blobs from the retained backup.",
       "",
       "  --threshold-exceeded    Record the 100 MiB storage-monitor activation trigger.",
-      "                          Owner authorization is the explicit-owner equivalent.",
+      "                          This is evidence only; owner authorization is still required.",
       "",
       "  --execution-file <path>  Upload or rollback execution state.",
       "",

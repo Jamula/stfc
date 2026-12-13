@@ -560,7 +560,17 @@ workflow execution, byte durability, or the live follow-up response.
 - The handler also caps each UTC day at 20 files and 100 MiB of indexed attachment bytes. A capture that exceeds either daily cap is rejected before downloading or uploading.
 - `storage-size-monitor.yml` checks the total `data/discord/game-state` directory on `automation-state` daily at 06:00 UTC. At **100 MiB total**, it opens an issue titled `[storage] data/discord/game-state exceeds threshold`; later checks comment on that open alert. The monitor does not migrate data to R2 or close the issue automatically.
 
-**Deferred historical migration and lifecycle:** New captures use R2; this slice does not migrate binaries already present in git or rewrite their history. The storage alert does not automatically migrate them. Historical migration and the 90-day archive-tier option in #164 remain unimplemented, so that issue stays open. New R2 objects use `owner-decision-pending` retention until the owner approves a lifecycle policy. Although #164 lists Git LFS as a possible fallback, the current `.gitattributes` has no game-state LFS filter rules, so that fallback is not pre-staged.
+**Deferred historical migration and lifecycle:** New captures use R2; no
+historical binary migration or history rewrite has been executed. The guarded
+local tooling is implemented, but the storage alert does not run it and the
+operator must not activate it until the owner separately authorizes the
+destination region, private signed-access model, and retention policy. The
+90-day archive-tier option remains unimplemented; new R2 objects use
+`owner-decision-pending` retention, while the historical plan enforces
+`forever` as the current issue-#164 default. Keep #164 open until live
+execution and policy evidence exists. Although #164 lists Git LFS as a possible
+fallback, the current `.gitattributes` has no game-state LFS filter rules, so
+that fallback is not pre-staged.
 
 **Guarded historical migration:** The repository includes
 `scripts/migrate-historical-game-state.ts` for the activation phase in #164.
@@ -568,7 +578,7 @@ It inventories only `YYYY-MM-DD/<filename>` blobs, verifies SHA-256 and size,
 preserves existing manifest and index fields, and writes a backup before staged
 blob removal.
 
-- - Prepare the live historical data from the `automation-state` branch in a
+- Prepare the live historical data from the `automation-state` branch in a
  separate worktree, for example:
  `git worktree add ../stfc-automation-state automation-state`
  Invoke this script from the source checkout, but pass the automation-state
@@ -579,10 +589,14 @@ blob removal.
 - Run upload, apply, reconcile, restore, and rollback from a Linux/Codespaces
   host. The direct CLI refuses mutation on Windows because Node cannot durably
   fsync a published directory entry there.
-- Mutation is threshold-gated: activation is the 100 MiB storage monitor
-  (`STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1`) or an explicit owner
-  authorization call (`--owner-authorized`). `--threshold-exceeded` records the
-  monitor trigger in the staged invocation.
+- A 100 MiB storage-monitor alert is an activation signal, not authorization to
+  mutate R2 or the repository. Every mutation also requires the explicit
+  `--owner-authorized` flag and `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`.
+  When a threshold alert is the reason for activation, pass
+  `--threshold-exceeded` and
+  `STFC_GAME_STATE_MIGRATION_THRESHOLD_EXCEEDED=1` to record that evidence.
+  An owner-authorized invocation may run without that flag when the owner has
+  explicitly requested migration for another reason.
 - Upload mode requires both `--owner-authorized` and
   `STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1`, plus Cloudflare R2 credentials:
   `npm run migrate:historical-game-state -- --upload --owner-authorized --source-dir ../stfc-automation-state/data/discord/game-state --out-dir <private-output-dir>`
