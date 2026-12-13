@@ -252,8 +252,8 @@ describe("license, notice, and third-party provenance invariants (#402)", () => 
   it("accounts for every tracked non-code asset in THIRD_PARTY_NOTICES.md", () => {
     const notices = readRepoFile("THIRD_PARTY_NOTICES.md");
     const substantialAssetExtensions =
-      /\.(?:7z|aac|apng|avi|avif|azw|bmp|bz2|docx?|eot|epub|flac|gif|gz|ico|jpe?g|m4a|m4v|mkv|mobi|mov|mp3|mp4|mpeg|mpg|odp|ods|odt|oga|ogg|ogv|opus|otf|pdf|png|pptx?|rar|rtf|svg|tar|tgz|tiff?|ttf|wav|webm|webp|wma|wmv|woff2?|xls|xlsx|xz|zip)$/i;
-    for (const representativeAsset of ["reference.docx", "interview.flac"]) {
+      /\.(?:7z|aac|apng|avi|avif|azw|bmp|bz2|docx?|eot|epub|flac|gif|gz|heic|heif|ico|jpe?g|m4a|m4v|mkv|mobi|mov|mp3|mp4|mpeg|mpg|odp|ods|odt|oga|ogg|ogv|opus|otf|pdf|png|pptx?|rar|rtf|svg|tar|tgz|tiff?|ttf|wav|webm|webp|wma|wmv|woff2?|xls|xlsx|xz|zip)$/i;
+    for (const representativeAsset of ["reference.docx", "interview.flac", "photo.heic"]) {
       assert.match(
         representativeAsset,
         substantialAssetExtensions,
