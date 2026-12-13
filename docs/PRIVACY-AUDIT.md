@@ -69,10 +69,12 @@ three GitHub-token-shaped matches, three AWS-key-shaped matches, and 24
 private-key markers; all require contextual review before any secret claim or
 clearance. No matched values are printed.
 
-The `automation-state` branch remains present. Its reviewed public retention
-is represented by 62 redemption-history rows and one stable SHA-256
-account pseudonym in the companion state. The owner-approved retention
-decision does not clear unrelated identities or content candidates.
+The `automation-state` branch remains present. It contains 62
+redemption-history rows and one stable SHA-256 account pseudonym in the
+companion state. The owner has conditionally allowed that activity to be
+retained for publication only after the remaining privacy checks are resolved;
+this is not current clearance of the branch contents and does not clear
+unrelated identities or content candidates.
 
 ## Owner actions remaining
 
