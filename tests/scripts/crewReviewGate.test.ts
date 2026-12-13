@@ -28,7 +28,7 @@ function approvedPullRequest(number = 90) {
     headRefOid: TEST_REVISION,
     comments: [
       {
-        author: { login: "data" },
+        author: { login: "cyrusjamula" },
         body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
         createdAt: "2026-12-06T11:00:00Z",
       },
@@ -109,7 +109,7 @@ describe("crew review gate", () => {
             comments: {
               pageInfo: { hasNextPage: false },
               nodes: [{
-                author: { login: "data" },
+                author: { login: "cyrusjamula" },
                 body: "**APPROVE**",
                 createdAt: "2026-12-06T11:00:00Z",
                 updatedAt: "2026-12-06T11:30:00Z",
@@ -174,10 +174,10 @@ describe("crew review gate", () => {
       comments: [],
       reviews: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           state: "APPROVED",
           commit: { oid: TEST_REVISION },
-          body: "**APPROVE**",
+          body: "**APPROVE**\nData approved this PR.",
           submittedAt: "2026-12-06T11:00:00Z",
         },
       ],
@@ -263,16 +263,31 @@ describe("crew review gate", () => {
     assert.equal(verdict.reviewerVerdicts.every((item) => item.approved === false), true);
   });
 
+  it("rejects the untrusted data login even with a current-head approval", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "data" },
+          body: `**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+  });
+
   it("rejects APPROVE text attached to a non-approved review state", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
       comments: [],
       reviews: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           state: "CHANGES_REQUESTED",
           commit: { oid: TEST_REVISION },
-          body: "**APPROVE**",
+          body: "**APPROVE**\nData approved this PR.",
           submittedAt: "2026-12-06T12:00:00Z",
         },
       ],
@@ -286,7 +301,7 @@ describe("crew review gate", () => {
       comments: [],
       reviews: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           state: "COMMENTED",
           commit: { oid: TEST_REVISION },
           body: "**CHANGES_REQUESTED**\nData found a blocker.",
@@ -313,12 +328,12 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T11:00:00Z",
         },
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**CHANGES_REQUESTED**\nData found a blocker.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T12:00:00Z",
         },
@@ -395,6 +410,30 @@ describe("crew review gate", () => {
     }
   });
 
+  it("lets a newer Data blocker bound to an older revision revoke approval", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+      reviews: [
+        {
+          author: { login: "cyrusjamula" },
+          state: "CHANGES_REQUESTED",
+          commit: { oid: "b".repeat(40) },
+          body: "**CHANGES_REQUESTED**\nData found a blocker.",
+          submittedAt: "2026-12-06T12:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.ready, false);
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+  });
+
   it("treats a shared-author dismissed approval as a blocker", () => {
     const verdict = evaluatePullRequestReviewGate({
       ...approvedPullRequest(),
@@ -418,14 +457,14 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T12:00:00Z",
         },
       ],
       reviews: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           state: "CHANGES_REQUESTED",
           commit: { oid: TEST_REVISION },
           body: "**CHANGES_REQUESTED**\nData found a blocker.",
@@ -441,7 +480,7 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T12:00:00Z",
           updatedAt: "2026-12-06T12:00:00Z",
@@ -449,7 +488,7 @@ describe("crew review gate", () => {
       ],
       reviews: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           state: "CHANGES_REQUESTED",
           commit: { oid: TEST_REVISION },
           body: "**CHANGES_REQUESTED**\nData found a blocker.",
@@ -466,7 +505,7 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `Explanation before verdict.\n\n**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T11:00:00Z",
         },
@@ -536,7 +575,7 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: "**APPROVE**\nData approved this PR.\nReviewed revision: `" + "b".repeat(40) + "`",
           createdAt: "2026-12-06T11:00:00Z",
         },
@@ -551,7 +590,7 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**APPROVE** — Data\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T11:00:00Z",
         },
@@ -570,7 +609,7 @@ describe("crew review gate", () => {
       ...approvedPullRequest(),
       comments: [
         {
-          author: { login: "data" },
+          author: { login: "cyrusjamula" },
           body: `**CHANGES_REQUESTED**\nData found a blocker.\nReviewed revision: \`${TEST_REVISION}\``,
           createdAt: "2026-12-06T11:00:00Z",
         },

@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 export const REQUIRED_V15_REVIEWERS = ["Data"] as const;
 
 export const REVIEWER_LOGIN_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  Data: ["data"],
+  Data: [],
 };
 
 const SHARED_REVIEWER_AUTHORS = new Set(["cyrusjamula", "copilot", "chatgpt-codex-connector"]);
@@ -206,7 +206,7 @@ function reviewerEvent(
     state === "CHANGES_REQUESTED" ||
     state === "DISMISSED" ||
     header === "**CHANGES_REQUESTED**";
-  const revision = reviewedRevision(comment) ?? (blockingVerdict ? headRefOid : undefined);
+  const revision = blockingVerdict ? headRefOid : reviewedRevision(comment);
   if (revision !== headRefOid) return undefined;
 
   if (state === "CHANGES_REQUESTED" || state === "DISMISSED") {

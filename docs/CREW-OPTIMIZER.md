@@ -171,10 +171,20 @@ The command fails closed unless every supplied PR is merged and carries a
 `**APPROVE**` header attributed by name to Data for the current PR head.
 A Data review is revision-bound through GitHub review metadata. If Data
 records the verdict as an issue-style comment instead, the comment must also
-include a `Reviewed revision: <head-SHA>` line containing the full 40- or
-64-character head SHA. Draft or open PRs remain blocked. This report
-verifies GitHub-visible state only; it does not enable merge, establish live
-R2 access, or claim that a roster sync succeeded.
+use an allowed shared author and this exact structure:
+
+```text
+**APPROVE**
+Data independently reviewed this PR.
+Reviewed revision: `<40-or-64-character-head-SHA>`
+```
+
+The SHA line must use literal backticks, and the affirmative Data line must
+stand alone. Formal GitHub reviews bind through the review's commit metadata
+but must still contain the same standalone affirmative Data line when the
+review author is a shared account. Draft or open PRs remain blocked. This
+report verifies GitHub-visible state only; it does not enable merge,
+establish live R2 access, or claim that a roster sync succeeded.
 
 For a pre-merge independent review, use the explicit opt-in mode:
 
