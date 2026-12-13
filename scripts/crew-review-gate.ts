@@ -156,10 +156,9 @@ function reviewedRevision(comment: ReviewComment): string | undefined {
 }
 
 function hasAffirmativeDataAttribution(body: string): boolean {
-  return (
-    /\bData independently reviewed (?:this|the) PR\b/iu.test(body) ||
-    /\bData approved (?:this|the) PR\b/iu.test(body) ||
-    /\bReviewed by Data\b/iu.test(body)
+  return body.split(/\r?\n/u).some((line) =>
+    /^(?:Data independently reviewed (?:this|the) PR|Data approved (?:this|the) PR|Reviewed by Data)[.!]?$/iu
+      .test(line.trim()),
   );
 }
 
@@ -204,12 +203,16 @@ function reviewerEvent(
 
   const timestamp = eventTimestamp(comment);
   if (timestamp < 0) return undefined;
-  const revision = reviewedRevision(comment);
-  if (revision !== headRefOid) return undefined;
 
   const body = comment.body ?? "";
   const header = firstNonEmptyLine(body);
   const state = comment.state?.trim().toUpperCase();
+  const blockingVerdict =
+    state === "CHANGES_REQUESTED" ||
+    state === "DISMISSED" ||
+    header === "**CHANGES_REQUESTED**";
+  const revision = reviewedRevision(comment) ?? (blockingVerdict ? headRefOid : undefined);
+  if (revision !== headRefOid) return undefined;
 
   if (state === "CHANGES_REQUESTED" || state === "DISMISSED") {
     return {

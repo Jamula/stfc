@@ -338,6 +338,49 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       /must explicitly set 'promotions'/,
     );
 
+    const ownershipMismatch = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk", owned: false }],
+      },
+    });
+    assert.equal(ownershipMismatch.correctFields, 1);
+    assert.equal(ownershipMismatch.totalFields, 5);
+    assert.deepEqual(ownershipMismatch.byField.owned, {
+      correct: 0,
+      total: 1,
+      accuracyPct: 0,
+    });
+    assert.ok(
+      ownershipMismatch.mismatches.some(
+        (mismatch) =>
+          mismatch.field === "owned" &&
+          mismatch.expected === true &&
+          mismatch.actual === false,
+      ),
+    );
+
+    const ownershipOmitted = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk" }],
+      },
+    });
+    assert.equal(ownershipOmitted.correctFields, 1);
+    assert.equal(ownershipOmitted.totalFields, 5);
+    assert.ok(
+      ownershipOmitted.mismatches.some(
+        (mismatch) =>
+          mismatch.field === "owned" &&
+          mismatch.expected === true &&
+          mismatch.actual === null,
+      ),
+    );
+
     const ownershipUnknown = scoreScreenshotSample({
       sample: {
         id: "shot-missing-owned",
