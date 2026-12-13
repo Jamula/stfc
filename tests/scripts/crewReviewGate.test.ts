@@ -148,6 +148,30 @@ describe("crew review gate", () => {
     );
   });
 
+  it("rejects PR draft, state, or merge metadata changes during pagination", () => {
+    const pullRequest = approvedPullRequest();
+    for (const changed of [
+      { isDraft: true },
+      { state: "OPEN", mergedAt: null },
+      { mergedAt: "2026-12-06T12:01:00Z" },
+    ]) {
+      assert.throws(
+        () => collectPaginatedReviewGateConnection((cursor) => cursor === undefined
+          ? {
+              pullRequest,
+              pageInfo: { hasNextPage: true, endCursor: "page-2" },
+              nodes: [],
+            }
+          : {
+              pullRequest: { ...pullRequest, ...changed },
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            }),
+        /changed revision or metadata/,
+      );
+    }
+  });
+
   it("rejects comments and reviews fetched against different PR head revisions", () => {
     const pullRequest = approvedPullRequest();
     assert.throws(
@@ -159,6 +183,20 @@ describe("crew review gate", () => {
         },
       ),
       /changed revision/,
+    );
+  });
+
+  it("rejects comments and reviews fetched with different draft metadata", () => {
+    const pullRequest = approvedPullRequest();
+    assert.throws(
+      () => mergeReviewGateConnections(
+        { pullRequest, nodes: pullRequest.comments ?? [] },
+        {
+          pullRequest: { ...pullRequest, isDraft: true },
+          nodes: [],
+        },
+      ),
+      /changed revision or metadata/,
     );
   });
 
@@ -183,6 +221,25 @@ describe("crew review gate", () => {
       ],
     });
     assert.equal(verdict.ready, true);
+  });
+
+  it("rejects formal approvals without valid commit metadata even when the body has the head SHA", () => {
+    for (const commit of [undefined, {}, { oid: "invalid" }, { oid: "b".repeat(40) }]) {
+      const verdict = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        comments: [],
+        reviews: [
+          {
+            author: { login: "cyrusjamula" },
+            state: "APPROVED",
+            ...(commit ? { commit } : {}),
+            body: `**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+            submittedAt: "2026-12-06T11:00:00Z",
+          },
+        ],
+      });
+      assert.equal(verdict.ready, false);
+    }
   });
 
   it("rejects missing or malformed PR head revision metadata", () => {
@@ -408,6 +465,25 @@ describe("crew review gate", () => {
       assert.equal(verdict.ready, false);
       assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
     }
+  });
+
+  it("does not treat ordinary roster data prose as Data reviewer attribution", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+        {
+          author: { login: "cyrusjamula" },
+          body: "**CHANGES_REQUESTED**\nSpock says the roster data is incomplete.",
+          createdAt: "2026-12-06T12:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.ready, true);
   });
 
   it("lets a newer Data blocker bound to an older revision revoke approval", () => {

@@ -166,6 +166,12 @@ function reviewText(body: string): string {
 }
 
 function reviewedRevision(comment: ReviewComment): string | undefined {
+  const isFormalReview = comment.state !== undefined && comment.state !== null;
+  if (isFormalReview) {
+    return isFullGitOid(comment.commit?.oid)
+      ? comment.commit.oid.toLowerCase()
+      : undefined;
+  }
   if (isFullGitOid(comment.commit?.oid)) {
     return comment.commit.oid.toLowerCase();
   }
@@ -184,7 +190,18 @@ function hasAffirmativeDataAttribution(body: string): boolean {
 }
 
 function hasBlockingDataAttribution(body: string): boolean {
-  return /\bData\b/iu.test(reviewText(body));
+  const text = reviewText(body);
+  if (hasAffirmativeDataAttribution(text)) return true;
+  return text.split(/\r?\n/u).some((line) => {
+    const normalized = line.trim();
+    return (
+      /^Data found a blocker[.!]?$/iu.test(normalized) ||
+      /^Data (?:requested changes|cannot approve|can not approve|did not approve)[.!]?$/iu.test(normalized) ||
+      /^Data:\s+\S/u.test(normalized) ||
+      /^Reviewed by Data[.!]?$/iu.test(normalized) ||
+      /^Changes requested by Data[.!]?$/iu.test(normalized)
+    );
+  });
 }
 
 function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
@@ -724,10 +741,7 @@ export function collectPaginatedReviewGateConnection(
       }
       throw error;
     }
-    if (
-      pullRequest &&
-      page.pullRequest.headRefOid !== pullRequest.headRefOid
-    ) {
+    if (pullRequest && !samePullRequestReviewGateMetadata(page.pullRequest, pullRequest)) {
       throw createReviewGateRevisionChangedError(pullRequest.number);
     }
     pullRequest ??= page.pullRequest;
@@ -753,10 +767,7 @@ export function mergeReviewGateConnections(
   comments: PullRequestReviewGateConnection,
   reviews: PullRequestReviewGateConnection,
 ): PullRequestReviewGateInput {
-  if (
-    comments.pullRequest.number !== reviews.pullRequest.number ||
-    comments.pullRequest.headRefOid !== reviews.pullRequest.headRefOid
-  ) {
+  if (!samePullRequestReviewGateMetadata(comments.pullRequest, reviews.pullRequest)) {
     throw createReviewGateRevisionChangedError(comments.pullRequest.number);
   }
   return {
@@ -771,9 +782,23 @@ export function mergeReviewGateConnections(
   };
 }
 
+function samePullRequestReviewGateMetadata(
+  left: PullRequestReviewGateInput,
+  right: PullRequestReviewGateInput,
+): boolean {
+  return (
+    left.number === right.number &&
+    left.title === right.title &&
+    left.state === right.state &&
+    left.isDraft === right.isDraft &&
+    left.mergedAt === right.mergedAt &&
+    left.headRefOid === right.headRefOid
+  );
+}
+
 function createReviewGateRevisionChangedError(pullRequestNumber: number): Error {
   return new Error(
-    `GitHub review data changed revision while fetching PR #${pullRequestNumber}; retry the gate`,
+    `GitHub review data changed revision or metadata while fetching PR #${pullRequestNumber}; retry the gate`,
   );
 }
 
