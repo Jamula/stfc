@@ -5,12 +5,13 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "n
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { parse } from "yaml";
-import { validateAzureTokenConfig } from "../../scripts/azure-token-preflight.ts";
+import { AZURE_TOKEN_CONFIG_KEYS, validateAzureTokenConfig } from "../../scripts/azure-token-preflight.ts";
 
 type Step = {
   name?: string;
   id?: string;
   if?: string;
+  "continue-on-error"?: boolean | string;
   run?: string;
   uses?: string;
   with?: Record<string, unknown>;
@@ -104,6 +105,86 @@ function namedStep(workflow: Workflow, name: string): Step {
   const step = steps(workflow).find((candidate) => candidate.name === name);
   assert.ok(step, `missing workflow step: ${name}`);
   return step;
+}
+
+type AzureTokenKey = (typeof AZURE_TOKEN_CONFIG_KEYS)[number];
+
+const VALID_AZURE_FIXTURES = {
+  AZURE_CLIENT_ID: "11111111-1111-1111-1111-111111111111",
+  AZURE_TENANT_ID: "22222222-2222-2222-2222-222222222222",
+  AZURE_SUBSCRIPTION_ID: "33333333-3333-3333-3333-333333333333",
+  AZURE_TOKEN_STORAGE_ACCOUNT: "teststorage1",
+  AZURE_TOKEN_CONTAINER: "private-token-store",
+  AZURE_TOKEN_BLOB: "fixture/folder with spaces/accounts.json",
+} as const satisfies Record<AzureTokenKey, string>;
+
+const INVALID_AZURE_PLACEHOLDERS = {
+  AZURE_CLIENT_ID: "fake-secret-client-id",
+  AZURE_TENANT_ID: "fake-secret-tenant",
+  AZURE_SUBSCRIPTION_ID: "fake-secret-subscription",
+  AZURE_TOKEN_STORAGE_ACCOUNT: "FakeSecretAcct",
+  AZURE_TOKEN_CONTAINER: "FakeSecretContainer",
+  AZURE_TOKEN_BLOB: `fake-secret-blob-${"x".repeat(1024)}`,
+} as const satisfies Record<AzureTokenKey, string>;
+
+const SECRET_MARKERS = [
+  "fake-secret-client-id",
+  "fake-secret-tenant",
+  "fake-secret-subscription",
+  "FakeSecretAcct",
+  "FakeSecretContainer",
+  "fake-secret-blob-",
+] as const;
+
+function stopsOnFailure(step: Step): boolean {
+  return step["continue-on-error"] == null && (step.if == null || step.if === "");
+}
+
+function discordMonitorOidcPreflightScript(): string {
+  const preflight = namedStep(monitor, "Validate Azure OIDC configuration");
+  const script = (preflight.run ?? "").replace(/\r\n/g, "\n").split("<<'NODE'\n")[1]?.replace(/\nNODE\s*$/, "") ?? "";
+  assert.match(script, /validateAzureTokenConfig/);
+  assert.match(script, /process\.exit\(1\)/);
+  assert.doesNotMatch(script, /\baz\s+storage\b|azure\/login|skill:discord-monitor|\bspawn(?:Sync)?\s*\(/);
+  return script;
+}
+
+function runOidcPreflight(
+  script: string,
+  summaryFile: string,
+  values: Partial<Record<AzureTokenKey, string>>,
+): { status: number | null; stdout: string; stderr: string; summary: string } {
+  writeFileSync(summaryFile, "");
+  const env: NodeJS.ProcessEnv = { ...process.env, GITHUB_STEP_SUMMARY: summaryFile };
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("AZURE_")) delete env[key];
+  }
+  for (const key of AZURE_TOKEN_CONFIG_KEYS) {
+    const value = values[key];
+    if (value !== undefined) env[key] = value;
+  }
+  const res = spawnSync(process.execPath, ["--input-type=module", "-e", script], {
+    env,
+    encoding: "utf8",
+  });
+  return {
+    status: res.status,
+    stdout: res.stdout ?? "",
+    stderr: res.stderr ?? "",
+    summary: readFileSync(summaryFile, "utf8"),
+  };
+}
+
+function listedKeys(stderr: string, kind: "missing" | "invalid"): string[] {
+  const match = new RegExp(`${kind} repository variable\\(s\\): ([^.;]+)`).exec(stderr);
+  if (!match) return [];
+  return (match[1] ?? "").split(", ").filter((name) => name.length > 0);
+}
+
+function assertNoConfiguredValues(output: string, label: string): void {
+  for (const value of [...Object.values(VALID_AZURE_FIXTURES), ...SECRET_MARKERS]) {
+    assert.equal(output.includes(value), false, `${label} must not log configured values`);
+  }
 }
 
 const redeem = loadWorkflow(".github/workflows/redeem.yml");
@@ -371,6 +452,151 @@ describe("automation-state account-token workflow contract", () => {
         : workflowSteps.findIndex((step) => step.run?.includes("npm run skill:discord-monitor"));
       assert.ok(install >= 0 && login > install && download > login && consume > download,
         `${label} must install dependencies before Azure login and download, then consume tokens`);
+    }
+  });
+
+  it("fails closed before Azure credential use and Discord ingestion", () => {
+    assert.doesNotMatch(monitorSource, /^\s{2}schedule:/m);
+    const workflowSteps = steps(monitor);
+    const preflightIndex = workflowSteps.findIndex((step) => step.id === "oidc_preflight");
+    const loginIndex = workflowSteps.findIndex((step) => step.uses?.startsWith("azure/login@"));
+    const downloadIndex = workflowSteps.findIndex((step) => step.name === "Download account tokens");
+    const ingestIndex = workflowSteps.findIndex((step) => step.run?.includes("npm run skill:discord-monitor"));
+    assert.ok(
+      preflightIndex >= 0 && loginIndex > preflightIndex && downloadIndex > loginIndex && ingestIndex > downloadIndex,
+      "OIDC preflight must precede Azure login, token download, and Discord ingestion",
+    );
+
+    const gated = [preflightIndex, loginIndex, downloadIndex, ingestIndex].map((index) => workflowSteps[index]);
+    for (const step of gated) {
+      assert.ok(step);
+      assert.equal(stopsOnFailure(step), true, `${step.name ?? step.run} must not continue after preflight failure`);
+    }
+    const preflight = workflowSteps[preflightIndex];
+    const ingest = workflowSteps[ingestIndex];
+    assert.ok(preflight && ingest);
+    assert.deepEqual(Object.keys(preflight.env ?? {}), [...AZURE_TOKEN_CONFIG_KEYS]);
+    assert.match(String(ingest.env?.DISCORD_BOT_TOKEN), /secrets\.DISCORD_BOT_TOKEN/);
+    for (const step of workflowSteps.slice(0, ingestIndex)) {
+      assert.equal(JSON.stringify(step).includes("DISCORD_BOT_TOKEN"), false);
+    }
+    for (const step of workflowSteps) {
+      if (!step.if?.includes("always()")) continue;
+      const body = `${step.run ?? ""} ${step.uses ?? ""}`;
+      assert.doesNotMatch(body, /azure\/login|az storage blob download|skill:discord-monitor|DISCORD_BOT_TOKEN/);
+    }
+    const job = Object.values(monitor.jobs)[0] as { "continue-on-error"?: boolean | string } | undefined;
+    assert.equal(job?.["continue-on-error"], undefined);
+    discordMonitorOidcPreflightScript();
+  });
+
+  it("names each missing or invalid Azure input and does not log secret placeholders", () => {
+    for (const key of AZURE_TOKEN_CONFIG_KEYS) {
+      for (const missing of [undefined, "", "   "] as const) {
+        assert.deepEqual(
+          validateAzureTokenConfig({ ...VALID_AZURE_FIXTURES, [key]: missing }),
+          { missing: [key], invalid: [] },
+        );
+      }
+      assert.deepEqual(
+        validateAzureTokenConfig({ ...VALID_AZURE_FIXTURES, [key]: INVALID_AZURE_PLACEHOLDERS[key] }),
+        { missing: [], invalid: [key] },
+      );
+    }
+    assert.deepEqual(
+      validateAzureTokenConfig({
+        ...VALID_AZURE_FIXTURES,
+        AZURE_TOKEN_BLOB: "fake-secret-blob-\u0001name",
+      }),
+      { missing: [], invalid: ["AZURE_TOKEN_BLOB"] },
+    );
+    assert.deepEqual(
+      validateAzureTokenConfig({
+        ...VALID_AZURE_FIXTURES,
+        AZURE_CLIENT_ID: "",
+        AZURE_TENANT_ID: INVALID_AZURE_PLACEHOLDERS.AZURE_TENANT_ID,
+      }),
+      { missing: ["AZURE_CLIENT_ID"], invalid: ["AZURE_TENANT_ID"] },
+    );
+
+    const script = discordMonitorOidcPreflightScript();
+    const tempDir = mkdtempSync(path.join(tmpdir(), "stfc-oidc-fail-closed-"));
+    const cases: Array<{
+      label: string;
+      values: Partial<Record<AzureTokenKey, string>>;
+      missing: string[];
+      invalid: string[];
+    }> = [];
+    for (const key of AZURE_TOKEN_CONFIG_KEYS) {
+      const absent: Partial<Record<AzureTokenKey, string>> = { ...VALID_AZURE_FIXTURES };
+      delete absent[key];
+      cases.push({ label: `${key} absent`, values: absent, missing: [key], invalid: [] });
+      cases.push({
+        label: `${key} empty`,
+        values: { ...VALID_AZURE_FIXTURES, [key]: "" },
+        missing: [key],
+        invalid: [],
+      });
+      cases.push({
+        label: `${key} invalid`,
+        values: { ...VALID_AZURE_FIXTURES, [key]: INVALID_AZURE_PLACEHOLDERS[key] },
+        missing: [],
+        invalid: [key],
+      });
+    }
+    cases.push({
+      label: "all absent",
+      values: {},
+      missing: [...AZURE_TOKEN_CONFIG_KEYS],
+      invalid: [],
+    });
+    cases.push({
+      label: "all invalid",
+      values: { ...INVALID_AZURE_PLACEHOLDERS },
+      missing: [],
+      invalid: [...AZURE_TOKEN_CONFIG_KEYS],
+    });
+    cases.push({
+      label: "mixed missing and invalid",
+      values: {
+        ...VALID_AZURE_FIXTURES,
+        AZURE_CLIENT_ID: "",
+        AZURE_TENANT_ID: INVALID_AZURE_PLACEHOLDERS.AZURE_TENANT_ID,
+      },
+      missing: ["AZURE_CLIENT_ID"],
+      invalid: ["AZURE_TENANT_ID"],
+    });
+
+    try {
+      const summaryFile = path.join(tempDir, "summary.md");
+      for (const testCase of cases) {
+        const result = runOidcPreflight(script, summaryFile, testCase.values);
+        assert.equal(result.status, 1, `${testCase.label} must fail closed`);
+        assert.match(result.stderr, /Refusing unauthenticated run or legacy secret fallback/);
+        assert.deepEqual(listedKeys(result.stderr, "missing"), testCase.missing, testCase.label);
+        assert.deepEqual(listedKeys(result.stderr, "invalid"), testCase.invalid, testCase.label);
+        const output = `${result.stdout}${result.stderr}${result.summary}`;
+        assertNoConfiguredValues(output, testCase.label);
+        assert.doesNotMatch(output, /az storage blob download|azure\/login|skill:discord-monitor|DISCORD_BOT_TOKEN/);
+        assert.match(result.summary, /No Discord API calls or store redemptions were attempted/);
+        if (testCase.missing.length > 0) {
+          assert.match(result.summary, /Missing Actions repository variable/);
+          assert.match(result.summary, /Missing Azure OIDC Configuration/);
+        }
+        if (testCase.invalid.length > 0) {
+          assert.match(result.summary, /Invalid Actions repository variable/);
+        }
+        if (testCase.invalid.length > 0 && testCase.missing.length === 0) {
+          assert.match(result.summary, /Invalid Azure OIDC Configuration/);
+        }
+        for (const key of AZURE_TOKEN_CONFIG_KEYS) {
+          const listed = testCase.missing.includes(key) || testCase.invalid.includes(key);
+          if (listed) assert.match(result.summary, new RegExp(`- \`${key}\``));
+          else assert.doesNotMatch(result.summary, new RegExp(`- \`${key}\``));
+        }
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
     }
   });
 
