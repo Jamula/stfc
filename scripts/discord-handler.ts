@@ -569,12 +569,14 @@ function splitMarkdownRow(line: string): string[] {
 }
 
 function cleanRedeemHistoryField(input: string): string {
-  return redactMcpString(input.normalize("NFKC"))
+  const normalized = input
+    .normalize("NFKC")
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001F\u007F]/g, " ")
     .replace(/[@`$<>]/g, "")
     .replace(/\s+/g, " ")
     .trim();
+  return redactMcpString(normalized);
 }
 
 function sanitizeRedeemHistoryField(input: string): string {
@@ -587,7 +589,7 @@ function sanitizeRedeemHistoryField(input: string): string {
 }
 
 function sanitizeRedeemHistoryGifts(input: string): string {
-  const redactedField = redactMcpString(input.normalize("NFKC"));
+  const redactedField = cleanRedeemHistoryField(input);
   return redactedField
     .split(",")
     .map((gift) => sanitizeRedeemHistoryField(gift))

@@ -504,7 +504,7 @@ describe("scripts/discord-handler.ts", () => {
         [
           "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
           "| --- | --- | --- | --- |",
-          "| 2026-12-03 | 03:00 | ｍａｉｎ | ｐｌａｙｅｒ＿ｉｄ＝９９９８８８７７７ |",
+          "| 2026-12-03 | 03:00 | ｍａｉｎ | ｐｌａｙｅｒ＿ｉｄ＝９９９８８８７７７, to`ken=secret-value |",
         ].join("\n"),
       fetchImpl: async (_url, init: any) => {
         postedBody = String(init.body ?? "");
@@ -516,8 +516,9 @@ describe("scripts/discord-handler.ts", () => {
 
     assert.equal(code, 0);
     const content = JSON.parse(postedBody).content as string;
-    assert.doesNotMatch(content, /999888777/);
+    assert.doesNotMatch(content, /999888777|secret-value/);
     assert.match(content, /player_id=\[REDACTED-ID\]/);
+    assert.match(content, /token=\[REDACTED\]/);
   });
 
   it("redacts each numeric-only gift in a comma-separated history field", async () => {
