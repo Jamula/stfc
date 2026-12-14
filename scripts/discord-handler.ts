@@ -569,7 +569,17 @@ function splitMarkdownRow(line: string): string[] {
 }
 
 function sanitizeRedeemHistoryField(input: string): string {
-  return sanitizeLine(sanitizeGiftTitle(input), "unknown", 120).replace(/\|/g, "\\|");
+  const clean = sanitizeGiftTitle(input)
+    .normalize("NFKC")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/[@`$<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 120);
+  return (clean.length > 0 ? clean : "unknown")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|");
 }
 
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
@@ -727,19 +737,23 @@ export async function postDiscordFollowup({
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    // codeql[js/file-access-to-http] - redeem-status content is restricted to a validated four-column history schema, redacted and capped at ten rows; all Discord content is also capped at 2,000 characters at this intended outbound boundary.
     const response = await fetchImpl(url, {
       method: "POST",
       headers: {
         Authorization: `Bot ${botToken}`,
         "Content-Type": "application/json",
       },
+      // codeql[js/file-access-to-http] - Only this intended request-body sink receives file-backed redeem history, after strict four-column/date validation, secret redaction, Markdown escaping, a ten-row limit, and the 2,000-character Discord cap.
       body: JSON.stringify({
         content: safeContent,
         ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}),
       }),
       signal: controller.signal,
     });
+
+    if (response.ok) {
+      return;
+    }
 
     const bodyText: string = await response.text();
     let parsed: Record<string, unknown> | null;
@@ -749,16 +763,12 @@ export async function postDiscordFollowup({
       parsed = null;
     }
 
-    if (!response.ok) {
-      const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
-      const code =
-        parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
-      throw new Error(
-        `Discord POST failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
-      );
-    }
-
-    return parsed;
+    const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
+    const code =
+      parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
+    throw new Error(
+      `Discord POST failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
+    );
   } catch (error: unknown) {
     if (controller.signal.aborted) {
       throw new Error(`Discord POST timed out after ${timeoutMs}ms`);
@@ -2645,6 +2655,7 @@ export async function runCli({
   stderr = process.stderr,
 }: RunCliOptions = {}): Promise<number> {
   let payload: DiscordClientPayload | undefined;
+  let completedResponseText: string | undefined;
   try {
     if (!env["DISCORD_BOT_TOKEN"]) {
       throw new Error("DISCORD_BOT_TOKEN env var not set");
@@ -2670,7 +2681,7 @@ export async function runCli({
     const historyPath = env["REDEEM_HISTORY_PATH"] || "docs/redeem-history.md";
     const r2Config = payload.command === "game-state" ? r2ConfigFromEnv(env) : undefined;
 
-    const responseText = await resolveResponseText({
+    completedResponseText = await resolveResponseText({
       payload,
       repo,
       workflowRef,
@@ -2696,7 +2707,7 @@ export async function runCli({
     await postDiscordFollowup({
       applicationId: payload.application_id,
       interactionToken: payload.interaction_token,
-      content: responseText,
+      content: completedResponseText,
       botToken: env["DISCORD_BOT_TOKEN"],
       fetchImpl,
       allowedMentions: { parse: [] },
@@ -2715,16 +2726,23 @@ export async function runCli({
       payload.interaction_token
     ) {
       try {
+        const deliveryUnconfirmed = completedResponseText !== undefined;
         await postDiscordFollowup({
           applicationId: payload.application_id,
           interactionToken: payload.interaction_token,
-          content: `❌ ${sanitizeLine(
-            message,
-            "command failed",
-            error instanceof R2UploadFailureError || error instanceof R2VerificationFailureError
-              ? 1800
-              : 120,
-          )}`,
+          content: deliveryUnconfirmed
+            ? `⚠️ Command completed, but Discord delivery is unconfirmed: ${sanitizeLine(
+                message,
+                "delivery failed",
+                160,
+              )}\nCheck Actions before retrying; the operation may have completed.\n${completedResponseText}`
+            : `❌ ${sanitizeLine(
+                message,
+                "command failed",
+                error instanceof R2UploadFailureError || error instanceof R2VerificationFailureError
+                  ? 1800
+                  : 120,
+              )}`,
           botToken: env["DISCORD_BOT_TOKEN"],
           fetchImpl,
           allowedMentions: { parse: [] },

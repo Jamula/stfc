@@ -467,7 +467,7 @@ describe("scripts/discord-handler.ts", () => {
           "TOP SECRET FILE CONTENT",
           "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
           "| --- | --- | --- | --- |",
-          `| 2026-12-03 | 03:00 | main | Daily Chest ${fakeToken}, player_id=999888777 |`,
+          `| 2026-12-03 | 03:00 | main | Daily Chest ${fakeToken}, player_id=999888777, path\\name \\| gift |`,
           "| 2026-02-30 | 03:00 | main | invalid date secret |",
           "| not-a-date | 03:00 | main | invalid row secret |",
         ].join("\n"),
@@ -486,6 +486,10 @@ describe("scripts/discord-handler.ts", () => {
     assert.doesNotMatch(content, /abcdefgh|999888777/);
     assert.match(content, /\[REDACTED-JWT\]/);
     assert.match(content, /player_id=\[REDACTED-ID\]/);
+    assert.ok(
+      content.includes("path\\\\name \\| gift"),
+      "redemption-history Markdown must escape backslashes before embedded pipes",
+    );
   });
 
   it("rejects non-successful Discord follow-up POSTs", async () => {
@@ -522,8 +526,8 @@ describe("scripts/discord-handler.ts", () => {
         botToken: "secret",
         timeoutMs: 5,
         fetchImpl: async (_url, init) => ({
-          ok: true,
-          status: 200,
+          ok: false,
+          status: 503,
           text: () => new Promise((_resolve, reject) => {
             init.signal.addEventListener("abort", () => {
               reject(Object.assign(new Error("body read aborted"), { name: "AbortError" }));
@@ -533,6 +537,29 @@ describe("scripts/discord-handler.ts", () => {
       }),
       /Discord POST timed out after 5ms/,
     );
+  });
+
+  it("does not read successful Discord follow-up response bodies", async () => {
+    let bodyReads = 0;
+    const result = await mod.postDiscordFollowup({
+      applicationId: "app",
+      interactionToken: "tok",
+      content: "result",
+      botToken: "secret",
+      timeoutMs: 5,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 204,
+        text: async () => {
+          bodyReads += 1;
+          await new Promise(() => {});
+          return "";
+        },
+      }),
+    });
+
+    assert.equal(result, undefined);
+    assert.equal(bodyReads, 0);
   });
 
   it("bounds Discord follow-up payload content", async () => {
@@ -798,6 +825,61 @@ describe("scripts/discord-handler.ts", () => {
       gitCalls.find((c) => c.args[0] === "push")?.args,
       ["push", "--no-verify", "origin", "HEAD:automation-state"],
     );
+  });
+
+  it("preserves game-state result when follow-up delivery times out", async () => {
+    const mem = createMemFs();
+    const posts: string[] = [];
+    const stderr = makeStdout();
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123\n" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+
+        posts.push(String(init.body ?? ""));
+        if (posts.length === 1) {
+          throw new Error("Discord POST timed out after 30000ms");
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: stderr.stream,
+    });
+
+    assert.equal(code, 1);
+    assert.equal(posts.length, 2);
+    assert.match(posts[0] ?? "", /📁 Saved .*\/data\/discord\/game-state\/2026-06-02\/manifest.json/);
+    assert.match(posts[0] ?? "", /R2 key: 2026-06-02\/064800000-state.png/);
+    assert.match(posts[1] ?? "", /Discord delivery is unconfirmed/);
+    assert.match(posts[1] ?? "", /Check Actions before retrying/);
+    assert.match(posts[1] ?? "", /data\/discord\/game-state\/2026-06-02\/manifest.json/);
+    assert.match(posts[1] ?? "", /R2 key: 2026-06-02\/064800000-state.png/);
+    assert.match(stderr.text(), /Discord POST timed out after 30000ms/);
   });
 
   it("game-state preserves published capture metadata when reservation cleanup fails", async () => {
