@@ -5,14 +5,20 @@ import { z } from "zod";
 
 export const R2_CAPTURE_MAX_BYTES = 20 * 1024 * 1024;
 export const R2_CAPTURE_MAX_BATCH_FILES = 20;
+export const R2_BUCKET_NAME_RE =
+  /^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])$/;
 
 export type R2CaptureClassification = "roster";
+
+export function validateR2BucketName(rawBucket: string): boolean {
+  return R2_BUCKET_NAME_RE.test(rawBucket);
+}
 
 export const R2CaptureMetadataSchema = z
   .object({
     capture_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/),
     object_key: z.string().min(1).max(1024),
-    bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/),
+    bucket: z.string().regex(R2_BUCKET_NAME_RE),
     mime_type: z.enum(["image/png", "image/jpeg", "image/webp"]),
     created_at: z.string().datetime(),
     account: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/).optional(),
@@ -58,7 +64,7 @@ export function validateR2ObjectKey(rawKey: string): boolean {
 const ProducerR2CaptureSchema = z
   .object({
     r2_key: z.string().min(1).max(1024),
-    r2_bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/),
+    r2_bucket: z.string().regex(R2_BUCKET_NAME_RE),
     content_type: z.enum(["image/png", "image/jpeg", "image/webp"]),
     captured_at: z.string().datetime().optional(),
     captured_at_utc: z.string().datetime().optional(),
@@ -76,7 +82,7 @@ const ProducerR2CaptureSchema = z
 const HistoricalMigrationProducerR2CaptureSchema = z
   .object({
     r2_key: z.string().min(1).max(1024),
-    r2_bucket: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9.-]{0,62}$/),
+    r2_bucket: z.string().regex(R2_BUCKET_NAME_RE),
     content_type: z.string().min(1),
     sha256: z.string().regex(/^[a-f0-9]{64}$/),
     migration_source: z.literal("historical-automation-state-git"),
@@ -710,6 +716,11 @@ export async function loadR2CaptureManifest(args: {
         `Unsafe R2 object key '${capture.object_key}' in capture '${capture.capture_id}'.`,
       );
     }
+    if (!validateR2BucketName(capture.bucket)) {
+      throw new R2CaptureError(
+        `Invalid R2 bucket name '${capture.bucket}' in capture '${capture.capture_id}'.`,
+      );
+    }
     if (/^https?:\/\//i.test(capture.object_key)) {
       throw new R2CaptureError(
         `Capture '${capture.capture_id}' exposes a URL instead of an R2 object key.`,
@@ -827,7 +838,7 @@ export function createAuthorizedR2CaptureSource(args: {
       "Authorized R2 access requires STFC_R2_ACCESS_KEY_ID and STFC_R2_SECRET_ACCESS_KEY.",
     );
   }
-  if (!validateR2ObjectKey(args.bucket)) {
+  if (!validateR2BucketName(args.bucket)) {
     throw new R2CaptureAccessError(
       "STFC_GAME_STATE_R2_BUCKET is not a valid R2 bucket name.",
     );
@@ -835,6 +846,11 @@ export function createAuthorizedR2CaptureSource(args: {
 
   return {
     async download(capture: R2CaptureMetadata, outputPath: string): Promise<void> {
+      if (!validateR2BucketName(capture.bucket)) {
+        throw new R2CaptureAccessError(
+          `Capture '${capture.capture_id}' has an invalid R2 bucket name.`,
+        );
+      }
       if (capture.bucket !== args.bucket) {
         throw new R2CaptureAccessError(
           `Capture '${capture.capture_id}' belongs to bucket '${capture.bucket}', not '${args.bucket}'.`,

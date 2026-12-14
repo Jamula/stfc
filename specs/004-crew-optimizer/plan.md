@@ -29,9 +29,10 @@ path and its network scope for v1.5 remain to be implemented and verified.
   `data/crew/knowledge-embeddings.json` (regenerated artifact).
   For gated v1.5 OCR, capture binaries are stored in private Cloudflare R2,
   while metadata, index, and lineage are committed to `automation-state`.
-  The OCR consumer's authorized R2 access path and capture-selection contract
-  remain to be implemented and verified; this plan does not define their
-  mechanics or assume production OCR access to R2.
+  The OCR consumer implements the authorized R2 access and explicit
+  capture-selection/account-association contract in
+  `contracts/capture.contract.md`. Production OCR access and live acceptance
+  evidence remain external gates.
 **Testing**: `node:test` + `tsx` via `tests/index.test.ts` (existing
   pattern). All new test files MUST be imported in `tests/index.test.ts`
   in the same PR; this is non-negotiable. `tests/crew/realdata.test.ts`

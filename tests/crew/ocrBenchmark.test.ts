@@ -181,10 +181,15 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       },
     });
 
-    // 3 owned * 4 fields + 1 unowned * 2 fields = 14 fields
-    assert.equal(perfect.totalFields, 14);
-    assert.equal(perfect.correctFields, 14);
+    // 3 owned * 5 fields + 1 unowned * 2 fields = 17 fields
+    assert.equal(perfect.totalFields, 17);
+    assert.equal(perfect.correctFields, 17);
     assert.equal(perfect.fieldAccuracyPct, 100);
+    assert.deepEqual(perfect.byField.owned, {
+      correct: 4,
+      total: 4,
+      accuracyPct: 100,
+    });
     assert.equal(perfect.rosterDiff.changes.length, 0);
     assert.equal(perfect.mismatches.length, 0);
 
@@ -199,8 +204,8 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         ],
       },
     });
-    assert.equal(duplicateCard.correctFields, 14);
-    assert.equal(duplicateCard.totalFields, 18);
+    assert.equal(duplicateCard.correctFields, 17);
+    assert.equal(duplicateCard.totalFields, 22);
     assert.deepEqual(duplicateCard.extraOfficers, ["kirk (duplicate)"]);
 
     // Now introduce: level error on kirk (low confidence), missing byr-chkelrer,
@@ -232,11 +237,11 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
     assert.deepEqual(noisy.extraOfficers, ["chen"]);
     assert.deepEqual(noisy.unmatchedOfficers, ["GARBAGE OCR"]);
     assert.equal(noisy.lowConfidenceCount, 1);
-    // Expected 14 fields + 4 hallucinated chen fields + 1 unmatched name = 19 total fields.
-    // Correct: kirk (id, rank, promotions = 3), t-pring (4), gorkon (id = 1) => 8/19 = 42.11%.
-    assert.equal(noisy.totalFields, 19);
-    assert.equal(noisy.correctFields, 8);
-    assert.equal(noisy.fieldAccuracyPct, 42.11);
+    // Expected 17 fields + 5 hallucinated chen fields + 1 unmatched name = 23 total fields.
+    // Correct: kirk (4), t-pring (5), gorkon (id only = 1) => 10/23 = 43.48%.
+    assert.equal(noisy.totalFields, 23);
+    assert.equal(noisy.correctFields, 10);
+    assert.equal(noisy.fieldAccuracyPct, 43.48);
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "kirk" && c.change === "changed"));
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "byr-chkelrer" && c.change === "removed"));
     assert.ok(noisy.rosterDiff.changes.some((c) => c.officer_id === "chen" && c.change === "added"));
@@ -258,7 +263,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       repeatedGarbage.mismatches.filter((mismatch) => mismatch.officerId === "GARBAGE OCR").length,
       2,
     );
-    assert.equal(repeatedGarbage.totalFields, 16);
+    assert.equal(repeatedGarbage.totalFields, 19);
   });
 
   it("rejects unknown ground-truth officer IDs loudly", async () => {
@@ -307,9 +312,9 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       },
     });
 
-    assert.equal(score.correctFields, 1);
-    assert.equal(score.totalFields, 4);
-    assert.equal(score.fieldAccuracyPct, 25);
+    assert.equal(score.correctFields, 2);
+    assert.equal(score.totalFields, 5);
+    assert.equal(score.fieldAccuracyPct, 40);
     assert.deepEqual(
       score.mismatches.map((mismatch) => mismatch.field),
       ["level", "rank", "promotions"],
@@ -331,6 +336,49 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
           output: { elapsedMs: 100, officers: [] },
         }),
       /must explicitly set 'promotions'/,
+    );
+
+    const ownershipMismatch = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk", owned: false }],
+      },
+    });
+    assert.equal(ownershipMismatch.correctFields, 1);
+    assert.equal(ownershipMismatch.totalFields, 5);
+    assert.deepEqual(ownershipMismatch.byField.owned, {
+      correct: 0,
+      total: 1,
+      accuracyPct: 0,
+    });
+    assert.ok(
+      ownershipMismatch.mismatches.some(
+        (mismatch) =>
+          mismatch.field === "owned" &&
+          mismatch.expected === true &&
+          mismatch.actual === false,
+      ),
+    );
+
+    const ownershipOmitted = scoreScreenshotSample({
+      sample,
+      database: db,
+      output: {
+        elapsedMs: 100,
+        officers: [{ id: "kirk" }],
+      },
+    });
+    assert.equal(ownershipOmitted.correctFields, 1);
+    assert.equal(ownershipOmitted.totalFields, 5);
+    assert.ok(
+      ownershipOmitted.mismatches.some(
+        (mismatch) =>
+          mismatch.field === "owned" &&
+          mismatch.expected === true &&
+          mismatch.actual === null,
+      ),
     );
 
     const ownershipUnknown = scoreScreenshotSample({
@@ -359,7 +407,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         officers: [{ id: "kirk", owned: true, level: 0, rank: 0, promotions: 0 }],
       },
     });
-    assert.equal(invalidValues.correctFields, 2);
+    assert.equal(invalidValues.correctFields, 3);
     assert.equal(invalidValues.mismatches.length, 2);
     assert.ok(
       invalidValues.rosterDiff.changes.some(
@@ -422,7 +470,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         }),
       );
 
-      // Build a crop adapter with 13 mismatched fields out of 240 (227/240 = 94.58% < 95%).
+      // Build a crop adapter with 16 mismatched fields out of 300 (284/300 = 94.67% < 95%).
       const lowAccPredictions = buildPerfectPredictions(manifest20, {
         adapterId: "crop-low-acc",
         label: "Crop OCR",
@@ -431,7 +479,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
         batchReviewSeconds: 90,
         perShotElapsedMs: 2000,
       });
-      for (let i = 0; i < 13; i++) {
+      for (let i = 0; i < 16; i++) {
         lowAccPredictions.predictions[i]!.officers[0]!.level = 99;
       }
 
