@@ -3,12 +3,10 @@ import { existsSync, readFileSync } from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 
-export const REQUIRED_V15_REVIEWERS = ["Garak", "Kirk", "Picard"] as const;
+export const REQUIRED_V15_REVIEWERS = ["Data"] as const;
 
 export const REVIEWER_LOGIN_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  Garak: ["garak"],
-  Kirk: ["kirk"],
-  Picard: ["picard", "cyrusjamula"],
+  Data: [],
 };
 
 const SHARED_REVIEWER_AUTHORS = new Set(["cyrusjamula", "copilot", "chatgpt-codex-connector"]);
@@ -17,6 +15,7 @@ export interface ReviewComment {
   author?: { login?: string | null } | null;
   body?: string | null;
   state?: string | null;
+  commit?: { oid?: string | null } | null;
   createdAt?: string | null;
   updatedAt?: string | null;
   submittedAt?: string | null;
@@ -28,6 +27,7 @@ export interface PullRequestReviewGateInput {
   state: string;
   isDraft: boolean;
   mergedAt?: string | null;
+  headRefOid?: string | null;
   comments?: readonly ReviewComment[] | null;
   reviews?: readonly ReviewComment[] | null;
 }
@@ -118,6 +118,7 @@ type ReviewVerdict = "APPROVED" | "CHANGES_REQUESTED";
 
 interface ReviewerEvent {
   timestamp: number;
+  revision: string;
   verdict: ReviewVerdict;
   evidence: string;
 }
@@ -139,6 +140,80 @@ function eventTimestamp(comment: ReviewComment): number {
   return Date.parse(candidate);
 }
 
+function isFullGitOid(value: string | null | undefined): value is string {
+  return typeof value === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/iu.test(value);
+}
+
+function reviewText(body: string): string {
+  const visibleLines: string[] = [];
+  let fence: { delimiter: "`" | "~"; length: number } | undefined;
+  const withoutHtmlComments = body.replace(/<!--[\s\S]*?(?:-->|$)/gu, "");
+  for (const line of withoutHtmlComments.split(/\r?\n/u)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    const markerText = marker?.[1];
+    const markerTrailing = marker?.[2] ?? "";
+    if (fence !== undefined) {
+      if (
+        markerText &&
+        (markerText.startsWith("`") ? "`" : "~") === fence.delimiter &&
+        markerText.length >= fence.length &&
+        /^[ \t]*$/u.test(markerTrailing)
+      ) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (markerText) {
+      fence = {
+        delimiter: markerText.startsWith("`") ? "`" : "~",
+        length: markerText.length,
+      };
+      continue;
+    }
+    visibleLines.push(line);
+  }
+  return visibleLines.join("\n");
+}
+
+function reviewedRevision(comment: ReviewComment): string | undefined {
+  const isFormalReview = comment.state !== undefined && comment.state !== null;
+  if (isFormalReview) {
+    return isFullGitOid(comment.commit?.oid)
+      ? comment.commit.oid.toLowerCase()
+      : undefined;
+  }
+  if (isFullGitOid(comment.commit?.oid)) {
+    return comment.commit.oid.toLowerCase();
+  }
+  const match =
+    /^ {0,3}Reviewed revision:\s*`((?:[0-9a-f]{40}|[0-9a-f]{64}))`\s*$/imu.exec(
+      reviewText(comment.body ?? ""),
+    );
+  return match?.[1]?.toLowerCase();
+}
+
+function hasAffirmativeDataAttribution(body: string): boolean {
+  return reviewText(body).split(/\r?\n/u).some((line) => (
+    /^ {0,3}(?:Data independently reviewed (?:this|the) PR|Data approved (?:this|the) PR|Reviewed by Data)[.!]?\s*$/iu
+      .test(line)
+  ));
+}
+
+function hasBlockingDataAttribution(body: string): boolean {
+  const text = reviewText(body);
+  if (hasAffirmativeDataAttribution(text)) return true;
+  return text.split(/\r?\n/u).some((line) => {
+    const normalized = line.trim();
+    return (
+      /^Data found a blocker\b.*$/iu.test(normalized) ||
+      /^Data (?:requested changes|cannot approve|can not approve|did not approve)\b.*$/iu.test(normalized) ||
+      /^Data:\s+\S/u.test(normalized) ||
+      /^Reviewed by Data\b.*$/iu.test(normalized) ||
+      /^Changes requested by Data\b.*$/iu.test(normalized)
+    );
+  });
+}
+
 function messageAttributesReviewer(comment: ReviewComment, reviewer: string): boolean {
   const login = comment.author?.login?.trim().toLowerCase();
   if (!login) return false;
@@ -148,38 +223,64 @@ function messageAttributesReviewer(comment: ReviewComment, reviewer: string): bo
     return true;
   }
 
-  const body = comment.body ?? "";
+  const body = reviewText(comment.body ?? "");
   if (!SHARED_REVIEWER_AUTHORS.has(login)) return false;
+  if (reviewer !== "Data") return false;
 
-  const mentionedRoles = REQUIRED_V15_REVIEWERS.filter((role) =>
-    new RegExp(`(^|[^A-Za-z])${role}([^A-Za-z]|$)`, "iu").test(body),
-  );
-  return mentionedRoles.length === 1 && mentionedRoles[0] === reviewer;
+  const state = comment.state?.trim().toUpperCase();
+  const blockingVerdict =
+    state === "CHANGES_REQUESTED" ||
+    state === "DISMISSED" ||
+    firstNonEmptyLine(body) === "**CHANGES_REQUESTED**";
+  return blockingVerdict
+    ? hasBlockingDataAttribution(body)
+    : hasAffirmativeDataAttribution(body);
 }
 
-function reviewerEvent(comment: ReviewComment, reviewer: string): ReviewerEvent | undefined {
+function reviewerEvent(
+  comment: ReviewComment,
+  reviewer: string,
+  headRefOid: string,
+): ReviewerEvent | undefined {
   if (!messageAttributesReviewer(comment, reviewer)) return undefined;
 
   const timestamp = eventTimestamp(comment);
   if (timestamp < 0) return undefined;
 
-  const body = comment.body ?? "";
+  const body = reviewText(comment.body ?? "");
   const header = firstNonEmptyLine(body);
   const state = comment.state?.trim().toUpperCase();
+  const blockingVerdict =
+    state === "CHANGES_REQUESTED" ||
+    state === "DISMISSED" ||
+    header === "**CHANGES_REQUESTED**";
+  const revision = blockingVerdict ? headRefOid : reviewedRevision(comment);
+  if (revision !== headRefOid) return undefined;
 
   if (state === "CHANGES_REQUESTED" || state === "DISMISSED") {
     return {
       timestamp,
+      revision,
       verdict: "CHANGES_REQUESTED",
       evidence: state === "DISMISSED" ? "DISMISSED review" : "**CHANGES_REQUESTED**",
     };
   }
 
   if (header === "**CHANGES_REQUESTED**") {
-    return { timestamp, verdict: "CHANGES_REQUESTED", evidence: "**CHANGES_REQUESTED**" };
+    return {
+      timestamp,
+      revision,
+      verdict: "CHANGES_REQUESTED",
+      evidence: "**CHANGES_REQUESTED**",
+    };
   }
   if (header === "**APPROVE**" && (!state || state === "APPROVED")) {
-    return { timestamp, verdict: "APPROVED", evidence: "**APPROVE**" };
+    return {
+      timestamp,
+      revision,
+      verdict: "APPROVED",
+      evidence: "**APPROVE**",
+    };
   }
   return undefined;
 }
@@ -188,9 +289,10 @@ function latestReviewerEvent(
   comments: readonly ReviewComment[],
   reviews: readonly ReviewComment[],
   reviewer: string,
+  headRefOid: string,
 ): ReviewerEvent | undefined {
   return [...comments, ...reviews]
-    .map((comment) => reviewerEvent(comment, reviewer))
+    .map((comment) => reviewerEvent(comment, reviewer, headRefOid))
     .filter((event): event is ReviewerEvent => event !== undefined)
     .sort((left, right) => {
       const timestampDifference = right.timestamp - left.timestamp;
@@ -229,20 +331,32 @@ export function evaluatePullRequestReviewGate(
 
   const comments = pullRequest.comments ?? [];
   const reviews = pullRequest.reviews ?? [];
+  const headRefOid = isFullGitOid(pullRequest.headRefOid)
+    ? pullRequest.headRefOid.toLowerCase()
+    : undefined;
+  if (!headRefOid) {
+    reasons.push("pull request has missing or invalid headRefOid revision metadata");
+  }
   const reviewerVerdicts = requiredReviewers.map((reviewer) => {
-    const latest = latestReviewerEvent(comments, reviews, reviewer);
+    const latest = headRefOid
+      ? latestReviewerEvent(comments, reviews, reviewer, headRefOid)
+      : undefined;
     const approved = latest?.verdict === "APPROVED";
     if (!approved) {
       if (latest?.verdict === "CHANGES_REQUESTED") {
         reasons.push(`latest verdict for ${reviewer} is **CHANGES_REQUESTED**`);
       } else {
-        reasons.push(`missing **APPROVE** header from ${reviewer}`);
+        reasons.push(
+          `missing **APPROVE** header from ${reviewer} for PR head revision ${headRefOid ?? "(unknown)"}`,
+        );
       }
     }
     return {
       reviewer,
       approved,
-      ...(approved && latest ? { evidence: latest.evidence } : {}),
+      ...(approved && latest
+        ? { evidence: `${latest.evidence} at revision ${latest.revision}` }
+        : {}),
     };
   });
 
@@ -498,7 +612,7 @@ export function fetchPullRequestReviewGateInput(
     const nodeFields =
       connection === "comments"
         ? "body createdAt updatedAt author { login }"
-        : "body submittedAt updatedAt state author { login }";
+        : "body submittedAt updatedAt state commit { oid } author { login }";
     const args = [
       "api",
       "graphql",
@@ -518,7 +632,7 @@ export function fetchPullRequestReviewGateInput(
         "query($owner:String!,$repo:String!,$number:Int!,$endCursor:String) {" +
         "repository(owner:$owner,name:$repo) {" +
         "pullRequest(number:$number) {" +
-        "number title state isDraft mergedAt " +
+        "number title state isDraft mergedAt headRefOid " +
         `${connection}(first:100,after:$endCursor) {` +
         "pageInfo { hasNextPage endCursor } " +
         `nodes { ${nodeFields} }` +
@@ -545,15 +659,7 @@ export function fetchPullRequestReviewGateInput(
   const reviews = collectPaginatedReviewGateConnection(
     (endCursor) => fetchConnection("reviews", endCursor),
   );
-  return {
-    number: comments.pullRequest.number,
-    title: comments.pullRequest.title,
-    state: comments.pullRequest.state,
-    isDraft: comments.pullRequest.isDraft,
-    mergedAt: comments.pullRequest.mergedAt,
-    comments: comments.nodes,
-    reviews: reviews.nodes,
-  };
+  return mergeReviewGateConnections(comments, reviews);
 }
 
 interface PullRequestReviewGateGraphqlPage {
@@ -579,6 +685,7 @@ function parsePullRequestReviewGateGraphqlPage(
           state?: string;
           isDraft?: boolean;
           mergedAt?: string | null;
+          headRefOid?: string | null;
           comments?: {
             pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
             nodes?: ReviewComment[];
@@ -616,6 +723,7 @@ function parsePullRequestReviewGateGraphqlPage(
       state: pullRequest.state,
       isDraft: pullRequest.isDraft,
       mergedAt: pullRequest.mergedAt,
+      headRefOid: pullRequest.headRefOid,
     },
     pageInfo: {
       hasNextPage: page.pageInfo.hasNextPage,
@@ -645,6 +753,9 @@ export function collectPaginatedReviewGateConnection(
       }
       throw error;
     }
+    if (pullRequest && !samePullRequestReviewGateMetadata(page.pullRequest, pullRequest)) {
+      throw createReviewGateRevisionChangedError(pullRequest.number);
+    }
     pullRequest ??= page.pullRequest;
     nodes.push(...page.nodes);
     if (!page.pageInfo.hasNextPage) {
@@ -657,6 +768,50 @@ export function collectPaginatedReviewGateConnection(
     seenCursors.add(nextCursor);
     endCursor = nextCursor;
   }
+}
+
+interface PullRequestReviewGateConnection {
+  pullRequest: PullRequestReviewGateInput;
+  nodes: readonly ReviewComment[];
+}
+
+export function mergeReviewGateConnections(
+  comments: PullRequestReviewGateConnection,
+  reviews: PullRequestReviewGateConnection,
+): PullRequestReviewGateInput {
+  if (!samePullRequestReviewGateMetadata(comments.pullRequest, reviews.pullRequest)) {
+    throw createReviewGateRevisionChangedError(comments.pullRequest.number);
+  }
+  return {
+    number: comments.pullRequest.number,
+    title: comments.pullRequest.title,
+    state: comments.pullRequest.state,
+    isDraft: comments.pullRequest.isDraft,
+    mergedAt: comments.pullRequest.mergedAt,
+    headRefOid: comments.pullRequest.headRefOid,
+    comments: comments.nodes,
+    reviews: reviews.nodes,
+  };
+}
+
+function samePullRequestReviewGateMetadata(
+  left: PullRequestReviewGateInput,
+  right: PullRequestReviewGateInput,
+): boolean {
+  return (
+    left.number === right.number &&
+    left.title === right.title &&
+    left.state === right.state &&
+    left.isDraft === right.isDraft &&
+    left.mergedAt === right.mergedAt &&
+    left.headRefOid === right.headRefOid
+  );
+}
+
+function createReviewGateRevisionChangedError(pullRequestNumber: number): Error {
+  return new Error(
+    `GitHub review data changed revision or metadata while fetching PR #${pullRequestNumber}; retry the gate`,
+  );
 }
 
 function createReviewGateTruncationError(pullRequestNumber: number): Error {
@@ -676,6 +831,7 @@ export function parsePullRequestReviewGateGraphql(
           state?: string;
           isDraft?: boolean;
           mergedAt?: string | null;
+          headRefOid?: string | null;
           comments?: {
             pageInfo?: { hasNextPage?: boolean };
             nodes?: ReviewComment[];
@@ -714,6 +870,7 @@ export function parsePullRequestReviewGateGraphql(
     state: pullRequest.state,
     isDraft: pullRequest.isDraft,
     mergedAt: pullRequest.mergedAt,
+    headRefOid: pullRequest.headRefOid,
     comments: pullRequest.comments?.nodes ?? [],
     reviews: pullRequest.reviews?.nodes ?? [],
   };
