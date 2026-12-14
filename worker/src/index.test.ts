@@ -398,7 +398,7 @@ describe("stfc-discord-bridge worker", () => {
       vi.useFakeTimers();
       const dispatchSignals: AbortSignal[] = [];
       const fetchMock = vi.fn((url: string, init: RequestInit) => {
-        if (url.includes("api.github.com")) {
+        if (new URL(url).hostname === "api.github.com") {
           dispatchSignals.push(init.signal as AbortSignal);
           return rejectWhenAborted(init);
         }
@@ -455,7 +455,7 @@ describe("stfc-discord-bridge worker", () => {
       vi.useFakeTimers();
       const reportSignals: AbortSignal[] = [];
       const fetchMock = vi.fn((url: string, init: RequestInit) => {
-        if (url.includes("api.github.com")) {
+        if (new URL(url).hostname === "api.github.com") {
           return Promise.resolve(new Response(null, { status: dispatchStatus }));
         }
         reportSignals.push(init.signal as AbortSignal);
