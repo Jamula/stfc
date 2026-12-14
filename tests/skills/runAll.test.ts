@@ -1779,6 +1779,54 @@ describe("runAll", () => {
     );
   });
 
+  it("infrastructure exit 1 prints one concise stdout error without identifiers", async () => {
+    const accountName = "acct-541-do-not-leak";
+    const giftTitle = "Secret Daily Officer Pack 541";
+    const summaryFile = path.join(dir, "infra-stdout-summary.md");
+    const badFake = makeFakeClient({
+      listGifts: async () => {
+        throw new SchemaMismatchError(`unexpected payload for ${giftTitle}`);
+      },
+    });
+
+    const stdout: string[] = [];
+    const originalWrite = process.stdout.write.bind(process.stdout);
+    process.stdout.write = ((chunk: string | Uint8Array) => {
+      stdout.push(typeof chunk === "string" ? chunk : Buffer.from(chunk).toString("utf8"));
+      return true;
+    }) as typeof process.stdout.write;
+
+    let output: Awaited<ReturnType<typeof runAll>>;
+    try {
+      output = await runAll({
+        accounts: [{ name: accountName, token: makeJwt({ exp: 9999999999, sub: "player-541" }) }],
+        clientFactory: () => badFake as unknown as ApiClient,
+        summary: createSummaryWriter(summaryFile),
+        promoCodesPath: emptyPromoFile(),
+      });
+    } finally {
+      process.stdout.write = originalWrite;
+    }
+
+    assert.equal(output.exitCode, 1, "infrastructure errors must stay exit 1");
+    const errorLines = stdout
+      .join("")
+      .split(/\r?\n/)
+      .filter((line) => line.includes("::error::"));
+    assert.equal(errorLines.length, 1, "removing the stdout error must fail this test");
+    assert.equal(
+      errorLines[0],
+      "::error::STFC redemption failed with infrastructure error(s); see the step summary for details.",
+    );
+    assert.doesNotMatch(errorLines[0] ?? "", new RegExp(accountName));
+    assert.doesNotMatch(errorLines[0] ?? "", /player-541|Secret Daily|unexpected payload/);
+    assert.doesNotMatch(stdout.join(""), /::warning::STFC redemption completed with degraded/);
+
+    const summary = fs.readFileSync(summaryFile, "utf8");
+    assert.match(summary, /Infrastructure errors/);
+    assert.match(summary, /gifts\/list schema mismatch/);
+  });
+
   it("gifts/list schema mismatch degrades that account and skips its promo codes", async () => {
     const codeFile = path.join(dir, "promo-schema-mismatch.txt");
     fs.writeFileSync(codeFile, "PROMOCODE\n", "utf8");
