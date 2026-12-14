@@ -897,6 +897,31 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
           "api_key=[REDACTED]\npost_swallowed_accounts=visible",
         forbidden: "swallowed-private-token",
       },
+      {
+        name: "outer-quoted accounts with a sensitive header on the closing line",
+        input: [
+          "STFC_ACCOUNTS='[",
+          "{token: outer-closing-private-token}",
+          "]' client_secret:",
+          "  outer-closing-private-tail",
+          "post_outer_closing=visible",
+        ].join("\n"),
+        expected:
+          "STFC_ACCOUNTS=[REDACTED]\npost_outer_closing=visible",
+        forbidden: "outer-closing-private-tail",
+      },
+      {
+        name: "multiline scalar with a sensitive header on the closing line",
+        input: [
+          'STFC_PASSWORD="multiline-private-first',
+          'multiline-private-last" client_secret:',
+          "  quote-closing-private-tail",
+          "post_quote_closing=visible",
+        ].join("\n"),
+        expected:
+          "STFC_PASSWORD=[REDACTED]\npost_quote_closing=visible",
+        forbidden: "quote-closing-private-tail",
+      },
     ] as const;
 
     for (const testCase of cases) {
@@ -939,6 +964,28 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
       evaluateTcoAlerts(makeHealthySnapshot()),
     );
     assert.doesNotMatch(summary, /many-sibling-private/);
+    assert.ok(summary.includes(`- ${expected}`));
+  });
+
+  it("scans many plain sensitive siblings without rescanning their suffixes", {
+    timeout: 1_000,
+  }, () => {
+    const siblings = Array.from(
+      { length: 300 },
+      () => "api_key=x",
+    ).join(" ");
+    const input =
+      `${siblings}\n` +
+      "post_plain_siblings=visible";
+
+    const expected =
+      "api_key=[REDACTED]\npost_plain_siblings=visible";
+    assert.equal(redactTcoText(input), expected);
+
+    const summary = formatRedactedTcoSummary(
+      makeHealthySnapshot({ notes: [input] }),
+      evaluateTcoAlerts(makeHealthySnapshot()),
+    );
     assert.ok(summary.includes(`- ${expected}`));
   });
 });

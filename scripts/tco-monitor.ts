@@ -188,7 +188,11 @@ function quotedScalarState(value: string): QuotedScalarState {
   return "unclosed";
 }
 
-function findQuotedSensitiveValueEnd(input: string, start: number, header: string): number {
+function findQuotedSensitiveValueEnd(
+  input: string,
+  start: number,
+  header: string,
+): number {
   const quoteStart = start + skipYamlWhitespaceAndProperties(header, 0);
   const quote = input[quoteStart];
   if (quote !== "'" && quote !== '"') return input.length;
@@ -199,7 +203,7 @@ function findQuotedSensitiveValueEnd(input: string, start: number, header: strin
     } else if (quote === '"' && input[index] === "\\" && index + 1 < input.length) {
       index++;
     } else if (input[index] === quote) {
-      return index + 1;
+      return findBalancedValueClosingLineEnd(input, index + 1);
     }
   }
   return input.length;
@@ -225,7 +229,7 @@ function findOuterQuotedStructuredValueEnd(
 
   const outerQuoteStart = skipYamlWhitespaceAndProperties(input, balancedEnd);
   if (input[outerQuoteStart] !== quote) return input.length;
-  return lineEnd(input, outerQuoteStart + 1);
+  return findBalancedValueClosingLineEnd(input, outerQuoteStart + 1);
 }
 
 function findSensitiveBlockEnd(
@@ -247,10 +251,6 @@ function findSensitiveBlockEnd(
 
   let nextLine = headerEnd + 1;
   let lastConsumedEnd = lineEnd(input, start);
-  if (mode === "plain") {
-    const swallowedHeaderEnd = findBalancedValueClosingLineEnd(input, start);
-    if (swallowedHeaderEnd > lastConsumedEnd) return swallowedHeaderEnd;
-  }
 
   while (nextLine < input.length) {
     const nextNewline = input.indexOf("\n", nextLine);
@@ -439,10 +439,7 @@ function findSensitiveValueEnd(input: string, start: number, field: string): num
     return end;
   }
   if (quoteState !== "none") {
-    return findBalancedValueClosingLineEnd(
-      input,
-      findQuotedSensitiveValueEnd(input, start, header),
-    );
+    return findQuotedSensitiveValueEnd(input, start, header);
   }
   const blockEnd = findSensitiveBlockEnd(
     input,
