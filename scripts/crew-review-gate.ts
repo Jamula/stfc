@@ -146,21 +146,31 @@ function isFullGitOid(value: string | null | undefined): value is string {
 
 function reviewText(body: string): string {
   const visibleLines: string[] = [];
-  let fence: "`" | "~" | undefined;
-  for (const line of body.split(/\r?\n/u)) {
-    const marker = /^\s*(`{3,}|~{3,})/u.exec(line)?.[1];
-    if (marker) {
-      const nextFence = marker[0] as "`" | "~";
-      if (fence === undefined) {
-        fence = nextFence;
-        continue;
-      }
-      if (nextFence === fence) {
+  let fence: { delimiter: "`" | "~"; length: number } | undefined;
+  const withoutHtmlComments = body.replace(/<!--[\s\S]*?(?:-->|$)/gu, "");
+  for (const line of withoutHtmlComments.split(/\r?\n/u)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    const markerText = marker?.[1];
+    const markerTrailing = marker?.[2] ?? "";
+    if (fence !== undefined) {
+      if (
+        markerText &&
+        (markerText.startsWith("`") ? "`" : "~") === fence.delimiter &&
+        markerText.length >= fence.length &&
+        /^[ \t]*$/u.test(markerTrailing)
+      ) {
         fence = undefined;
-        continue;
       }
+      continue;
     }
-    if (fence === undefined) visibleLines.push(line);
+    if (markerText) {
+      fence = {
+        delimiter: markerText.startsWith("`") ? "`" : "~",
+        length: markerText.length,
+      };
+      continue;
+    }
+    visibleLines.push(line);
   }
   return visibleLines.join("\n");
 }
@@ -176,17 +186,17 @@ function reviewedRevision(comment: ReviewComment): string | undefined {
     return comment.commit.oid.toLowerCase();
   }
   const match =
-    /^\s*Reviewed revision:\s*`((?:[0-9a-f]{40}|[0-9a-f]{64}))`\s*$/imu.exec(
+    /^ {0,3}Reviewed revision:\s*`((?:[0-9a-f]{40}|[0-9a-f]{64}))`\s*$/imu.exec(
       reviewText(comment.body ?? ""),
     );
   return match?.[1]?.toLowerCase();
 }
 
 function hasAffirmativeDataAttribution(body: string): boolean {
-  return reviewText(body).split(/\r?\n/u).some((line) =>
-    /^(?:Data independently reviewed (?:this|the) PR|Data approved (?:this|the) PR|Reviewed by Data)[.!]?$/iu
-      .test(line.trim()),
-  );
+  return reviewText(body).split(/\r?\n/u).some((line) => (
+    /^ {0,3}(?:Data independently reviewed (?:this|the) PR|Data approved (?:this|the) PR|Reviewed by Data)[.!]?\s*$/iu
+      .test(line)
+  ));
 }
 
 function hasBlockingDataAttribution(body: string): boolean {
@@ -195,11 +205,11 @@ function hasBlockingDataAttribution(body: string): boolean {
   return text.split(/\r?\n/u).some((line) => {
     const normalized = line.trim();
     return (
-      /^Data found a blocker[.!]?$/iu.test(normalized) ||
-      /^Data (?:requested changes|cannot approve|can not approve|did not approve)[.!]?$/iu.test(normalized) ||
+      /^Data found a blocker\b.*$/iu.test(normalized) ||
+      /^Data (?:requested changes|cannot approve|can not approve|did not approve)\b.*$/iu.test(normalized) ||
       /^Data:\s+\S/u.test(normalized) ||
-      /^Reviewed by Data[.!]?$/iu.test(normalized) ||
-      /^Changes requested by Data[.!]?$/iu.test(normalized)
+      /^Reviewed by Data\b.*$/iu.test(normalized) ||
+      /^Changes requested by Data\b.*$/iu.test(normalized)
     );
   });
 }

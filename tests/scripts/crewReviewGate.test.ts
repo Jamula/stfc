@@ -451,6 +451,8 @@ describe("crew review gate", () => {
     for (const blocker of [
       "**CHANGES_REQUESTED**\nReviewed by Data",
       "**CHANGES_REQUESTED**\nData: unresolved issue",
+      "**CHANGES_REQUESTED**\nData requested changes because ownership scoring is incorrect.",
+      "**CHANGES_REQUESTED**\nData found a blocker in ownership scoring.",
     ]) {
       const verdict = evaluatePullRequestReviewGate({
         ...approvedPullRequest(),
@@ -674,6 +676,97 @@ describe("crew review gate", () => {
       ],
     });
     assert.equal(fencedRevision.reviewerVerdicts[0]?.approved, false);
+  });
+
+  it("does not close a longer fenced example with a shorter fence", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: [
+            "**APPROVE**",
+            "Data has not reviewed this PR.",
+            "````markdown",
+            "```",
+            "Data approved this PR.",
+            `Reviewed revision: \`${TEST_REVISION}\``,
+            "````",
+          ].join("\n"),
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+  });
+
+  it("does not derive approval attribution or revision from HTML comments", () => {
+    for (const body of [
+      [
+        "**APPROVE**",
+        "Data has not reviewed this PR.",
+        "<!--",
+        "Data approved this PR.",
+        `Reviewed revision: \`${TEST_REVISION}\``,
+        "-->",
+      ].join("\n"),
+      [
+        "**APPROVE**",
+        "Data approved this PR.",
+        `<!-- Reviewed revision: \`${TEST_REVISION}\` -->`,
+      ].join("\n"),
+    ]) {
+      const verdict = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        comments: [
+          {
+            author: { login: "cyrusjamula" },
+            body,
+            createdAt: "2026-12-06T11:00:00Z",
+          },
+        ],
+      });
+      assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+    }
+  });
+
+  it("does not derive approval evidence from indented code examples", () => {
+    for (const indentation of ["    ", "\t"]) {
+      const verdict = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        comments: [
+          {
+            author: { login: "cyrusjamula" },
+            body: [
+              "**APPROVE**",
+              "Data has not reviewed this PR.",
+              `${indentation}Data approved this PR.`,
+              `${indentation}Reviewed revision: \`${TEST_REVISION}\``,
+            ].join("\n"),
+            createdAt: "2026-12-06T11:00:00Z",
+          },
+        ],
+      });
+      assert.equal(verdict.reviewerVerdicts[0]?.approved, false);
+    }
+  });
+
+  it("accepts approval evidence indented by three spaces", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: [
+            "**APPROVE**",
+            "   Data approved this PR.",
+            `   Reviewed revision: \`${TEST_REVISION}\``,
+          ].join("\n"),
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, true);
   });
 
   it("rejects a shared-author approval containing a negated reviewed-by phrase", () => {
