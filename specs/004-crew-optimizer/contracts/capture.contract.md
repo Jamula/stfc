@@ -30,8 +30,13 @@ workflow MUST bind the roster account, UTC-day batch, full `automation-state`
 metadata revision, and every selected capture during manual dispatch. It MUST
 NOT infer an account or choose screenshots from image content, filenames, or
 Discord notes. `roster-sync.yml` and the roster-sync skill enforce the
-operator's selection approval and fail closed on unlabeled or conflicting
-metadata.
+operator's selection approval and fail closed on conflicting metadata. A
+producer-shaped manifest/lineage record that omits account or classification
+labels is admitted only when the operator has explicitly approved the full
+capture selection and the reconciled source permits that approval path. This
+exception binds the review to the selected metadata revision; it never infers
+an account from the capture. Unlabeled unsupported/conflicting media still
+blocks the batch.
 
 Production capture authorization and evidence remain gated by #158, #241,
 and the separately authorized 20-screenshot POC. Contract implementation

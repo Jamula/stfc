@@ -204,6 +204,11 @@ describe("crew review gate", () => {
     const verdict = evaluatePullRequestReviewGate(approvedPullRequest());
     assert.equal(verdict.ready, true);
     assert.deepEqual(verdict.reviewerVerdicts.map((item) => item.reviewer), ["Data"]);
+    assert.match(verdict.reviewerVerdicts[0]?.evidence ?? "", new RegExp(TEST_REVISION));
+    assert.match(
+      formatReviewGateReport({ ready: true, pullRequests: [verdict] }),
+      new RegExp(TEST_REVISION),
+    );
   });
 
   it("accepts a formal Data approval bound to the current PR head", () => {

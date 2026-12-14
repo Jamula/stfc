@@ -156,10 +156,11 @@ verified. The committed metadata is not the binary source. The operator
 reviews on GitHub mobile, merges → the v1 optimizer re-runs and posts fresh
 recommendations to a Discord `#stfc-recommendations` channel.
 
-The capture-selection and account-association contract, including any
-roster-specific allowlist, remains to be specified in the gated v1.5 work.
-This spec does not define R2 access mechanics or assume that R2 is provisioned
-or production-accessible for OCR.
+The capture-selection and account-association contract is defined in
+`contracts/capture.contract.md`. It requires explicit operator binding of the
+account, UTC-day batch, full metadata revision, and selected captures. This
+spec does not assume production R2 access is provisioned or that a
+roster-specific live allowlist has been configured.
 
 **Why this priority**: This is the entire reason the v1 transport story
 isn't "edit YAML by hand." But it ships only if the OCR POC clears the
@@ -180,8 +181,10 @@ acceptance is the POC measurement table posted to issue #85.
    processes the binary from R2, diffs against
    `data/crew/roster/{account}.yaml`, and opens a PR on
    `roster-sync/{account}-{timestamp}`. Metadata, index, and lineage are
-   lookup/lineage records only; they are not image bytes. The access path
-   and capture/account selection contract remain implementation prerequisites.
+   lookup/lineage records only; they are not image bytes. The implemented
+   access and capture/account selection behavior follows
+   `contracts/capture.contract.md`; live authorization and production evidence
+   remain gated.
 2. **Given** the OCR confidence on a field is below the per-field
    threshold, **When** the PR is opened, **Then** that field is annotated
    with a confidence flag in the PR body so the operator knows where to
@@ -343,8 +346,9 @@ scoping, and rate-limit enforcement.
 - **FR-017**: `roster-sync.yml` MUST use capture metadata, index, and
   lineage committed to `automation-state` to identify applicable capture
   binaries stored in private R2, and process those binaries through an
-  authorized R2 access path. The access path and capture-selection and
-  account-association contract remain to be established in #87/#88.
+  authorized R2 access path. Capture selection and account association follow
+  `contracts/capture.contract.md`; production authorization and live
+  evidence remain separate gates.
   Metadata files are not binary inputs; the workflow MUST NOT treat
   repository folders or Discord CDN URLs as the screenshot source. It MUST
   diff against the current roster YAML and open a PR on

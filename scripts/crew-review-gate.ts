@@ -344,7 +344,9 @@ export function evaluatePullRequestReviewGate(
     return {
       reviewer,
       approved,
-      ...(approved && latest ? { evidence: latest.evidence } : {}),
+      ...(approved && latest
+        ? { evidence: `${latest.evidence} at revision ${latest.revision}` }
+        : {}),
     };
   });
 
