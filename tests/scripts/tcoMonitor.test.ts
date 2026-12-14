@@ -833,6 +833,61 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     }
   });
 
+  it("redacts unindented multiline accounts through outer quotes and swallowed headers", () => {
+    const cases = [
+      {
+        name: "outer-quoted multiline account data",
+        input: [
+          "STFC_ACCOUNTS='[",
+          "{name: 'outer-private-name',",
+          "token:",
+          "outer-private-token",
+          "}",
+          "]'",
+          "post_outer_accounts=visible",
+        ].join("\n"),
+        expected:
+          "STFC_ACCOUNTS=[REDACTED]\npost_outer_accounts=visible",
+        forbidden: "outer-private-token",
+      },
+      {
+        name: "swallowed account header after a plain value",
+        input: [
+          "api_key=x STFC_ACCOUNTS=[",
+          "{",
+          "token:",
+          "swallowed-private-token",
+          "}",
+          "]",
+          "post_swallowed_accounts=visible",
+        ].join("\n"),
+        expected:
+          "api_key=[REDACTED]\npost_swallowed_accounts=visible",
+        forbidden: "swallowed-private-token",
+      },
+    ] as const;
+
+    for (const testCase of cases) {
+      const redacted = redactTcoText(testCase.input);
+      assert.equal(redacted, testCase.expected, testCase.name);
+      assert.doesNotMatch(redacted, new RegExp(testCase.forbidden));
+
+      const summary = formatRedactedTcoSummary(
+        makeHealthySnapshot({ notes: [testCase.input] }),
+        evaluateTcoAlerts(makeHealthySnapshot()),
+      );
+      assert.doesNotMatch(
+        summary,
+        new RegExp(testCase.forbidden),
+        `${testCase.name} must not leak through formatted summaries`,
+      );
+      assert.ok(
+        summary.includes(`- ${testCase.expected}`),
+        `${testCase.name} must preserve following public prose`,
+      );
+    }
+  });
+
   it("scans many structured sensitive siblings without leaking later values", () => {
     const siblings = Array.from(
       { length: 300 },

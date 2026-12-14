@@ -205,6 +205,29 @@ function findQuotedSensitiveValueEnd(input: string, start: number, header: strin
   return input.length;
 }
 
+function findOuterQuotedStructuredValueEnd(
+  input: string,
+  start: number,
+  field: string,
+): number | null {
+  if (!STRUCTURED_FIELD_RE.test(field)) return null;
+
+  const quoteStart = skipYamlWhitespaceAndProperties(input, start);
+  const quote = input[quoteStart];
+  if (quote !== "'" && quote !== '"') return null;
+
+  const collectionStart = skipYamlWhitespaceAndProperties(input, quoteStart + 1);
+  const opening = input[collectionStart];
+  if (opening !== "[" && opening !== "{") return null;
+
+  const balancedEnd = findBalancedSensitiveValueEnd(input, collectionStart);
+  if (balancedEnd === null) return input.length;
+
+  const outerQuoteStart = skipYamlWhitespaceAndProperties(input, balancedEnd);
+  if (input[outerQuoteStart] !== quote) return input.length;
+  return lineEnd(input, outerQuoteStart + 1);
+}
+
 function findSensitiveBlockEnd(
   input: string,
   start: number,
@@ -224,6 +247,10 @@ function findSensitiveBlockEnd(
 
   let nextLine = headerEnd + 1;
   let lastConsumedEnd = lineEnd(input, start);
+  if (mode === "plain") {
+    const swallowedHeaderEnd = findBalancedValueClosingLineEnd(input, start);
+    if (swallowedHeaderEnd > lastConsumedEnd) return swallowedHeaderEnd;
+  }
 
   while (nextLine < input.length) {
     const nextNewline = input.indexOf("\n", nextLine);
@@ -388,6 +415,13 @@ function findBalancedValueClosingLineEnd(
 function findSensitiveValueEnd(input: string, start: number, field: string): number {
   const end = lineEnd(input, start);
   const header = input.slice(start, end);
+  const outerQuotedStructuredEnd = findOuterQuotedStructuredValueEnd(
+    input,
+    start,
+    field,
+  );
+  if (outerQuotedStructuredEnd !== null) return outerQuotedStructuredEnd;
+
   const balancedEnd = STRUCTURED_FIELD_RE.test(field)
     ? findBalancedSensitiveValueEnd(input, start)
     : null;
