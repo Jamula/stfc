@@ -687,6 +687,38 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
           "STFC_ACCOUNTS: [REDACTED]\npost_swallowed_header=visible",
       },
       {
+        name: "sensitive sibling on a multiline quote closing line",
+        input:
+          'STFC_PASSWORD: "first-private-line\nsecond-private-line" client_secret:\n  closing-line-private-secret\npost_quote_sibling=visible',
+        forbidden: "closing-line-private-secret",
+        expected:
+          "STFC_PASSWORD: [REDACTED]\npost_quote_sibling=visible",
+      },
+      {
+        name: "chained sensitive siblings after multiline quotes",
+        input:
+          'STFC_PASSWORD: "first-private-line\nsecond-private-line" client_secret: "nested-private-line\nnested-private-tail" PWA_TOKEN_API_KEY:\n  chained-private-secret\npost_chained_quote=visible',
+        forbidden: "chained-private-secret",
+        expected:
+          "STFC_PASSWORD: [REDACTED]\npost_chained_quote=visible",
+      },
+      {
+        name: "implicit mapping in a YAML flow sequence",
+        input:
+          'STFC_ACCOUNTS: [token: "prefix-with-]\n  implicit-mapping-private-tail"]\npost_implicit_mapping=visible',
+        forbidden: "implicit-mapping-private-tail",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_implicit_mapping=visible",
+      },
+      {
+        name: "redaction marker prefix before a continuation",
+        input:
+          "STFC_PASSWORD: [REDACTED]opaque\n  marker-prefixed-private-tail\npost_marker_prefix=visible",
+        forbidden: "marker-prefixed-private-tail",
+        expected:
+          "STFC_PASSWORD: [REDACTED]\npost_marker_prefix=visible",
+      },
+      {
         name: "completed JSON scalar before an indented sibling",
         input:
           '{"api_key":"closed-json-private",\n  "name":"public-json-name"}',

@@ -199,7 +199,7 @@ function findQuotedSensitiveValueEnd(input: string, start: number, header: strin
     } else if (quote === '"' && input[index] === "\\" && index + 1 < input.length) {
       index++;
     } else if (input[index] === quote) {
-      return lineEnd(input, index + 1);
+      return index + 1;
     }
   }
   return input.length;
@@ -355,8 +355,9 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
       scalarStart = true;
     } else if (
       char === ":" &&
-      frame?.kind === "map" &&
-      frame.expects === "key" &&
+      frame !== undefined &&
+      (frame.kind === "sequence" ||
+        (frame.kind === "map" && frame.expects === "key")) &&
       isMappingSeparator(input, index)
     ) {
       frame.expects = "value";
@@ -434,14 +435,14 @@ function findSensitiveValueEnd(input: string, start: number, field: string): num
     header.trim(),
   );
   const quoteState = quotedScalarState(header);
-  if (
-    quoteState === "closed" ||
-    /^\[REDACTED(?:-[A-Z]+)?\]/.test(header.trim())
-  ) {
+  if (/^\[REDACTED(?:-[A-Z]+)?\]$/.test(header.trim())) {
     return end;
   }
-  if (quoteState === "unclosed") {
-    return findQuotedSensitiveValueEnd(input, start, header);
+  if (quoteState !== "none") {
+    return findBalancedValueClosingLineEnd(
+      input,
+      findQuotedSensitiveValueEnd(input, start, header),
+    );
   }
   const blockEnd = findSensitiveBlockEnd(
     input,
