@@ -492,6 +492,97 @@ describe("scripts/discord-handler.ts", () => {
     );
   });
 
+  it("normalizes fullwidth redeem-history assignments before redaction", async () => {
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-12-03 | 03:00 | ｍａｉｎ | ｐｌａｙｅｒ＿ｉｄ＝９９９８８８７７７ |",
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.doesNotMatch(content, /999888777/);
+    assert.match(content, /player_id=\[REDACTED-ID\]/);
+  });
+
+  it("redacts each numeric-only gift in a comma-separated history field", async () => {
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          `| 2026-12-03 | 03:00 | main | ${"First Claim ".repeat(12)}, 594507174, 890510351, Final Claim |`,
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.doesNotMatch(content, /594507174|890510351/);
+    assert.match(content, /\[REDACTED-ID\], \[REDACTED-ID\], Final Claim/);
+  });
+
+  it("fits complete redeem-history rows below the Discord limit", async () => {
+    let postedBody = "";
+    const historyRows = Array.from({ length: 10 }, (_, index) =>
+      `| 2026-12-${String(index + 1).padStart(2, "0")} | 03:00 | account-${index} | claim-${index}-${"x".repeat(108)}, second-${index}-${"y".repeat(108)} |`,
+    );
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          ...historyRows,
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.ok(content.length <= 2_000);
+    assert.match(content, /… \d+ redemption rows omitted\./);
+    assert.match(content, /\n```\n?$/);
+    const includedRows = content.split("\n").filter((line) => /^\| 2026-/.test(line));
+    assert.ok(includedRows.length > 0 && includedRows.length < historyRows.length);
+    assert.ok(includedRows.every((line) => line.endsWith(" |")));
+  });
+
   it("rejects non-successful Discord follow-up POSTs", async () => {
     const calls: Array<{ url: string; method: string; signal: unknown }> = [];
     await assert.rejects(

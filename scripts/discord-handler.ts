@@ -8,7 +8,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
-import { sanitizeGiftTitle } from "../src/mcp/redact.ts";
+import { redactMcpString, sanitizeGiftTitle } from "../src/mcp/redact.ts";
 import {
   GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
@@ -568,18 +568,30 @@ function splitMarkdownRow(line: string): string[] {
   return cells;
 }
 
-function sanitizeRedeemHistoryField(input: string): string {
-  const clean = sanitizeGiftTitle(input)
-    .normalize("NFKC")
+function cleanRedeemHistoryField(input: string): string {
+  return redactMcpString(input.normalize("NFKC"))
     // eslint-disable-next-line no-control-regex
     .replace(/[\u0000-\u001F\u007F]/g, " ")
     .replace(/[@`$<>]/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120);
+    .trim();
+}
+
+function sanitizeRedeemHistoryField(input: string): string {
+  const clean = sanitizeGiftTitle(
+    redactMcpString(cleanRedeemHistoryField(input)),
+  );
   return (clean.length > 0 ? clean : "unknown")
     .replace(/\\/g, "\\\\")
     .replace(/\|/g, "\\|");
+}
+
+function sanitizeRedeemHistoryGifts(input: string): string {
+  const redactedField = redactMcpString(input.normalize("NFKC"));
+  return redactedField
+    .split(",")
+    .map((gift) => sanitizeRedeemHistoryField(gift))
+    .join(", ");
 }
 
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
@@ -636,19 +648,40 @@ function formatRedeemStatus(historyContent: string, maxLines = 10): string {
     }
 
     rows.push(
-      `| ${dateUtc} | ${timeUtc} | ${sanitizeRedeemHistoryField(account)} | ${sanitizeRedeemHistoryField(gifts)} |`,
+      `| ${dateUtc} | ${timeUtc} | ${sanitizeRedeemHistoryField(account)} | ${sanitizeRedeemHistoryGifts(gifts)} |`,
     );
   }
 
   if (rows.length === 0) return "No redemption history is available yet.";
 
-  return [
+  const header = [
     "Latest redeem history:",
     "```text",
     `| ${REDEEM_HISTORY_HEADER.join(" | ")} |`,
     "| --- | --- | --- | --- |",
-    ...rows,
-    "```",
+  ].join("\n");
+  const closingFence = "```";
+  let visibleRows = rows;
+  let omitted = 0;
+  while (visibleRows.length > 0) {
+    omitted = rows.length - visibleRows.length;
+    const omissionNotice =
+      omitted > 0 ? `… ${omitted} redemption row${omitted === 1 ? "" : "s"} omitted.` : "";
+    const content = [
+      header,
+      ...visibleRows,
+      ...(omissionNotice ? [omissionNotice] : []),
+      closingFence,
+    ].join("\n");
+    if (content.length <= MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH) return content;
+    visibleRows = visibleRows.slice(0, -1);
+  }
+
+  omitted = rows.length;
+  return [
+    header,
+    `… ${omitted} redemption row${omitted === 1 ? "" : "s"} omitted.`,
+    closingFence,
   ].join("\n");
 }
 
