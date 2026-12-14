@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Print one concise stdout error before redeem exit 1 so infrastructure
+  failures are visible in the workflow log, not only the step summary.
+  The line omits tokens, account identifiers, and gift payloads.
+
 ### Documentation
 
 - Document the current product version freeze at `0.1.0` pending verified

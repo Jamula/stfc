@@ -623,7 +623,13 @@ async function finalize(
       log.warn("could not append history:", redactForLog(err));
     }
   }
-  if (exitCode === 0 && report.accounts.some((account) => !account.ok)) {
+  if (exitCode === 1) {
+    // One static annotation. Error text can carry account names or payloads;
+    // those stay in the step summary, not this line.
+    process.stdout.write(
+      "::error::STFC redemption failed with infrastructure error(s); see the step summary for details.\n",
+    );
+  } else if (exitCode === 0 && report.accounts.some((account) => !account.ok)) {
     process.stdout.write(
       `::warning::STFC redemption completed with degraded account(s) (claimed=${formatRunClaimRatio(report)}); see the step summary for outcomes.\n`,
     );
