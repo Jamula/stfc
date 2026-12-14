@@ -632,6 +632,30 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         expected: "STFC_ACCOUNTS: [REDACTED]\npost_escaped_quote=visible",
       },
       {
+        name: "collection opener after a JSON line break",
+        input:
+          '{"STFC_ACCOUNTS":\n  [{"name":"newline-private-name","token":"newline-private-token"}]}\npost_newline_collection=visible',
+        forbidden: "newline-private-token",
+        expected:
+          '{"STFC_ACCOUNTS":[REDACTED]\npost_newline_collection=visible',
+      },
+      {
+        name: "apostrophe in a YAML plain scalar before a quoted token",
+        input:
+          "STFC_ACCOUNTS: [{name: O'Brien, token: 'private}]\nmultiline-private-token'}]\npost_plain_apostrophe=visible",
+        forbidden: "multiline-private-token",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_plain_apostrophe=visible",
+      },
+      {
+        name: "sensitive header on a balanced collection closing line",
+        input:
+          "STFC_ACCOUNTS: [{name: private-closing-name}] client_secret:\n  private-closing-secret\npost_swallowed_header=visible",
+        forbidden: "private-closing-secret",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_swallowed_header=visible",
+      },
+      {
         name: "plain scalar followed by Markdown",
         input: "api_key=private-api-key\n\n## Next heading\n# field note\n",
         forbidden: "private-api-key",
@@ -660,6 +684,20 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `${testCase.name} must not leak ${testCase.forbidden}`,
       );
       assert.equal(output, testCase.expected, testCase.name);
+
+      const summary = formatRedactedTcoSummary(
+        makeHealthySnapshot({ notes: [testCase.input] }),
+        evaluateTcoAlerts(makeHealthySnapshot()),
+      );
+      assert.equal(
+        summary.includes(testCase.forbidden),
+        false,
+        `${testCase.name} must not leak through formatted summaries`,
+      );
+      assert.ok(
+        summary.includes(`- ${testCase.expected}`),
+        `${testCase.name} must retain the same public summary boundary`,
+      );
     }
   });
 });

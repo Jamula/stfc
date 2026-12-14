@@ -201,7 +201,7 @@ function findSensitiveBlockEnd(
 }
 
 function findBalancedSensitiveValueEnd(input: string, start: number): number | null {
-  const leadingWhitespace = /^[ \t]*/.exec(input.slice(start))?.[0].length ?? 0;
+  const leadingWhitespace = /^\s*/.exec(input.slice(start))?.[0].length ?? 0;
   const valueStart = start + leadingWhitespace;
   const opening = input[valueStart];
   if (opening !== "{" && opening !== "[") return null;
@@ -209,10 +209,14 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
   const expectedClosers = opening === "{" ? ["}"] : ["]"];
   let quote: "'" | '"' | null = null;
   let yamlComment = false;
+  let scalarStart = true;
   for (let index = valueStart + 1; index < input.length; index++) {
     const char = input[index];
     if (yamlComment) {
-      if (char === "\n") yamlComment = false;
+      if (char === "\n") {
+        yamlComment = false;
+        scalarStart = true;
+      }
       continue;
     }
     if (quote !== null) {
@@ -228,8 +232,9 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
       continue;
     }
 
-    if (char === "'" || char === '"') {
+    if ((char === "'" || char === '"') && scalarStart) {
       quote = char;
+      scalarStart = false;
     } else if (
       char === "#" &&
       (index === valueStart || /\s/.test(input[index - 1] ?? ""))
@@ -237,17 +242,45 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
       yamlComment = true;
     } else if (char === "{") {
       expectedClosers.push("}");
+      scalarStart = true;
     } else if (char === "[") {
       expectedClosers.push("]");
+      scalarStart = true;
     } else if (char === expectedClosers.at(-1)) {
       expectedClosers.pop();
       if (expectedClosers.length === 0) {
-        return lineEnd(input, index + 1);
+        return findBalancedValueClosingLineEnd(input, index + 1);
       }
+      scalarStart = false;
+    } else if (char === "," || char === ":") {
+      scalarStart = true;
+    } else if (char !== undefined && !/\s/.test(char)) {
+      scalarStart = false;
     }
   }
 
   return input.length;
+}
+
+function findBalancedValueClosingLineEnd(
+  input: string,
+  balancedValueEnd: number,
+): number {
+  const closingLineEnd = lineEnd(input, balancedValueEnd);
+  const matcher = new RegExp(SENSITIVE_FIELD_RE.source, SENSITIVE_FIELD_RE.flags);
+  matcher.lastIndex = balancedValueEnd;
+  let valueEnd = closingLineEnd;
+  let match: RegExpExecArray | null;
+
+  while ((match = matcher.exec(input)) !== null && match.index < closingLineEnd) {
+    const nestedValueStart = match.index + match[0].length;
+    valueEnd = Math.max(
+      valueEnd,
+      findSensitiveValueEnd(input, nestedValueStart, match[0]),
+    );
+  }
+
+  return valueEnd;
 }
 
 function findSensitiveValueEnd(input: string, start: number, field: string): number {
