@@ -139,8 +139,9 @@ to wake it up.
 
 ## Optional: harvest promo codes & tips from Discord
 
-The **`Discord monitor` workflow** (`.github/workflows/discord-monitor.yml`) is entirely
-optional. When enabled, it runs every 4 hours to:
+The **`Discord monitor` workflow** (`.github/workflows/discord-monitor.yml`) is
+entirely optional and manual-only. After Azure OIDC and Discord access are
+configured, dispatch it when you want it to:
 
 - Ingest messages from a curated list of STFC Discord channels
 - Extract candidate promo codes and feed them to the redeemer

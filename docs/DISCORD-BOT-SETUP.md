@@ -140,7 +140,7 @@ Rotate whenever:
 Procedure:
 
 1. **Developer Portal → Bot → Reset Token** — this invalidates the old
-   token immediately, so the next scheduled run will fail until step 2
+   token immediately, so subsequent manual dispatches will fail until step 2
    completes.
 2. `gh secret set DISCORD_BOT_TOKEN` — paste the new value, press
    Ctrl-D.
@@ -168,7 +168,7 @@ No code change or redeploy is required.
 | Health section shows `forbidden_guild` (Discord code `50001`)     | Bot is not a member of the target server                           | Send the server admin the URL from §3.                                                |
 | Health section shows `forbidden_channel` (Discord code `50013`)   | Bot is in the server but lacks per-channel View / Read History     | §3 — admin grants permissions via role or channel override.                           |
 | Health section shows `not_found` (Discord code `10003` / HTTP 404)| Channel ID is wrong, channel was deleted, or bot was never invited | Verify `channelId` in `config/discord-allowlist.json`; re-check the install in §3.    |
-| Health section shows `rate_limited` | Discord returned 429 after the channel's three-retry budget | Honor the reported retry delay; reduce monitored channels or increase the interval. |
+| Health section shows `rate_limited` | Discord returned 429 after the channel's three-retry budget | Honor the reported retry delay; reduce monitored channels or dispatch less frequently. |
 | `StateWriteError` or `DigestWriteError` | Durable state or digest could not be written | Inspect the run error and state-branch persistence; after repair, rerun with authorization so messages are replayed. |
 
 Channel read failures leave the affected channel's cursor unchanged while
