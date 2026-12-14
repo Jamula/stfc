@@ -22,7 +22,7 @@ export const TCO_ALERT_THRESHOLDS = {
   gameStateWarnMb: 100,
   gameStateClearMb: 75,
   actionsCacheWarnBytes: 8_500_000_000,
-  actionsCacheCapBytes: 10_000_000_000,
+  actionsCacheReferenceBytes: 10_000_000_000,
   retainedRunsWarnCount: 1_000,
   azureActualSpendWarnUsd: 1,
   azureForecastSpendWarnUsd: 5,
@@ -135,19 +135,74 @@ function lineEnd(input: string, start: number): number {
       : newline;
 }
 
-function hasUnclosedQuote(value: string): boolean {
-  const quote = value.trimStart()[0];
-  if (quote !== "'" && quote !== '"') return false;
-  for (let index = 1; index < value.length; index++) {
+type QuotedScalarState = "none" | "closed" | "unclosed";
+
+function yamlNodePropertyEnd(
+  input: string,
+  start: number,
+  end = input.length,
+): number | null {
+  const marker = input[start];
+  if (marker !== "&" && marker !== "!") return null;
+
+  let index = start + 1;
+  if (marker === "!" && input[index] === "<") {
+    index++;
+    while (index < end && input[index] !== ">") index++;
+    return index < end ? index + 1 : end;
+  }
+  if (marker === "!" && /["'[{&!]/.test(input[index] ?? "")) return index;
+
+  while (index < end && !/[\s,\[\]{}]/.test(input[index] ?? "")) index++;
+  return index === start + 1 && marker === "&" ? null : index;
+}
+
+function skipYamlWhitespaceAndProperties(input: string, start: number): number {
+  let index = start;
+  while (index < input.length) {
+    const whitespace = /^\s+/.exec(input.slice(index))?.[0].length ?? 0;
+    if (whitespace > 0) {
+      index += whitespace;
+      continue;
+    }
+    const propertyEnd = yamlNodePropertyEnd(input, index);
+    if (propertyEnd === null || propertyEnd === index) break;
+    index = propertyEnd;
+  }
+  return index;
+}
+
+function quotedScalarState(value: string): QuotedScalarState {
+  const valueStart = skipYamlWhitespaceAndProperties(value, 0);
+  const quote = value[valueStart];
+  if (quote !== "'" && quote !== '"') return "none";
+  for (let index = valueStart + 1; index < value.length; index++) {
     if (quote === "'" && value[index] === "'" && value[index + 1] === "'") {
       index++;
     } else if (quote === '"' && value[index] === "\\" && index + 1 < value.length) {
       index++;
     } else if (value[index] === quote) {
-      return false;
+      return "closed";
     }
   }
-  return true;
+  return "unclosed";
+}
+
+function findQuotedSensitiveValueEnd(input: string, start: number, header: string): number {
+  const quoteStart = start + skipYamlWhitespaceAndProperties(header, 0);
+  const quote = input[quoteStart];
+  if (quote !== "'" && quote !== '"') return input.length;
+
+  for (let index = quoteStart + 1; index < input.length; index++) {
+    if (quote === "'" && input[index] === "'" && input[index + 1] === "'") {
+      index++;
+    } else if (quote === '"' && input[index] === "\\" && index + 1 < input.length) {
+      index++;
+    } else if (input[index] === quote) {
+      return lineEnd(input, index + 1);
+    }
+  }
+  return input.length;
 }
 
 function findSensitiveBlockEnd(
@@ -157,7 +212,13 @@ function findSensitiveBlockEnd(
   mode: "block" | "plain",
 ): number | null {
   const lineStart = input.lastIndexOf("\n", start - 1) + 1;
-  const baseIndent = /^[ \t]*/.exec(input.slice(lineStart, start))?.[0].length ?? 0;
+  const fieldStart = start - field.length;
+  const fieldPrefix = input.slice(lineStart, fieldStart);
+  const sequencePrefix = /^[ \t]*-[ \t]+/.exec(fieldPrefix)?.[0];
+  const baseIndent =
+    sequencePrefix !== undefined
+      ? sequencePrefix.length
+      : (/^[ \t]*/.exec(fieldPrefix)?.[0].length ?? 0);
   const headerEnd = input.indexOf("\n", start);
   if (headerEnd === -1) return null;
 
@@ -191,32 +252,36 @@ function findSensitiveBlockEnd(
       }
     }
     if (nextNewline === -1) {
-      return lastConsumedEnd === lineEnd(input, start) && mode === "plain"
-        ? lineEnd(input, start)
-        : input.length;
+      return lastConsumedEnd;
     }
     nextLine = nextNewline + 1;
   }
-  return mode === "plain" ? lastConsumedEnd : input.length;
+  return lastConsumedEnd;
 }
 
 function findBalancedSensitiveValueEnd(input: string, start: number): number | null {
-  const leadingWhitespace = /^\s*/.exec(input.slice(start))?.[0].length ?? 0;
-  const valueStart = start + leadingWhitespace;
+  const valueStart = skipYamlWhitespaceAndProperties(input, start);
   const opening = input[valueStart];
   if (opening !== "{" && opening !== "[") return null;
 
-  const expectedClosers = opening === "{" ? ["}"] : ["]"];
+  const frames: Array<{
+    closer: string;
+    kind: "map" | "sequence";
+    expects: "key" | "value";
+  }> = [
+    {
+      closer: opening === "{" ? "}" : "]",
+      kind: opening === "{" ? "map" : "sequence",
+      expects: opening === "{" ? "key" : "value",
+    },
+  ];
   let quote: "'" | '"' | null = null;
   let yamlComment = false;
   let scalarStart = true;
   for (let index = valueStart + 1; index < input.length; index++) {
     const char = input[index];
     if (yamlComment) {
-      if (char === "\n") {
-        yamlComment = false;
-        scalarStart = true;
-      }
+      if (char === "\n") yamlComment = false;
       continue;
     }
     if (quote !== null) {
@@ -232,27 +297,42 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
       continue;
     }
 
+    const frame = frames.at(-1);
     if ((char === "'" || char === '"') && scalarStart) {
       quote = char;
       scalarStart = false;
+    } else if (scalarStart && (char === "&" || char === "!")) {
+      const propertyEnd = yamlNodePropertyEnd(input, index);
+      if (propertyEnd !== null) index = propertyEnd - 1;
     } else if (
       char === "#" &&
       (index === valueStart || /\s/.test(input[index - 1] ?? ""))
     ) {
       yamlComment = true;
     } else if (char === "{") {
-      expectedClosers.push("}");
+      frames.push({ closer: "}", kind: "map", expects: "key" });
       scalarStart = true;
     } else if (char === "[") {
-      expectedClosers.push("]");
+      frames.push({ closer: "]", kind: "sequence", expects: "value" });
       scalarStart = true;
-    } else if (char === expectedClosers.at(-1)) {
-      expectedClosers.pop();
-      if (expectedClosers.length === 0) {
-        return findBalancedValueClosingLineEnd(input, index + 1);
+    } else if (char === frame?.closer) {
+      frames.pop();
+      if (frames.length === 0) {
+        return index + 1;
       }
       scalarStart = false;
-    } else if (char === "," || char === ":") {
+    } else if (char === ",") {
+      if (frame !== undefined) {
+        frame.expects = frame.kind === "map" ? "key" : "value";
+      }
+      scalarStart = true;
+    } else if (
+      char === ":" &&
+      frame?.kind === "map" &&
+      frame.expects === "key" &&
+      isMappingSeparator(input, index)
+    ) {
+      frame.expects = "value";
       scalarStart = true;
     } else if (char !== undefined && !/\s/.test(char)) {
       scalarStart = false;
@@ -262,22 +342,44 @@ function findBalancedSensitiveValueEnd(input: string, start: number): number | n
   return input.length;
 }
 
+function isMappingSeparator(input: string, colon: number): boolean {
+  const next = input[colon + 1];
+  return (
+    next === undefined ||
+    /\s/.test(next) ||
+    "\"'[{&!#,.]}".includes(next)
+  );
+}
+
 function findBalancedValueClosingLineEnd(
   input: string,
   balancedValueEnd: number,
 ): number {
-  const closingLineEnd = lineEnd(input, balancedValueEnd);
   const matcher = new RegExp(SENSITIVE_FIELD_RE.source, SENSITIVE_FIELD_RE.flags);
-  matcher.lastIndex = balancedValueEnd;
+  let scanStart = balancedValueEnd;
+  let closingLineEnd = lineEnd(input, balancedValueEnd);
   let valueEnd = closingLineEnd;
-  let match: RegExpExecArray | null;
 
-  while ((match = matcher.exec(input)) !== null && match.index < closingLineEnd) {
+  while (scanStart < input.length) {
+    matcher.lastIndex = scanStart;
+    const match = matcher.exec(input);
+    if (match === null || match.index >= closingLineEnd) break;
     const nestedValueStart = match.index + match[0].length;
+    const nestedBalancedEnd = STRUCTURED_FIELD_RE.test(match[0])
+      ? findBalancedSensitiveValueEnd(input, nestedValueStart)
+      : null;
+    if (nestedBalancedEnd !== null) {
+      scanStart = nestedBalancedEnd;
+      closingLineEnd = lineEnd(input, scanStart);
+      valueEnd = Math.max(valueEnd, closingLineEnd);
+      continue;
+    }
+
     valueEnd = Math.max(
       valueEnd,
       findSensitiveValueEnd(input, nestedValueStart, match[0]),
     );
+    scanStart = nestedValueStart;
   }
 
   return valueEnd;
@@ -289,17 +391,29 @@ function findSensitiveValueEnd(input: string, start: number, field: string): num
   const balancedEnd = STRUCTURED_FIELD_RE.test(field)
     ? findBalancedSensitiveValueEnd(input, start)
     : null;
-  if (balancedEnd !== null) return balancedEnd;
+  if (balancedEnd !== null) {
+    return findBalancedValueClosingLineEnd(input, balancedEnd);
+  }
 
   const isEmptyOrComment = /^(?:#.*)?$/.test(header.trim());
   const isBlock = /^[|>](?:(?:[1-9][+-]?)|(?:[+-][1-9]?))?[ \t]*(?:#.*)?$/.test(
     header.trim(),
   );
+  const quoteState = quotedScalarState(header);
+  if (
+    quoteState === "closed" ||
+    /^\[REDACTED(?:-[A-Z]+)?\]/.test(header.trim())
+  ) {
+    return end;
+  }
+  if (quoteState === "unclosed") {
+    return findQuotedSensitiveValueEnd(input, start, header);
+  }
   const blockEnd = findSensitiveBlockEnd(
     input,
     start,
     field,
-    isBlock || isEmptyOrComment || hasUnclosedQuote(header) ? "block" : "plain",
+    isBlock || isEmptyOrComment ? "block" : "plain",
   );
   return blockEnd ?? end;
 }
@@ -336,7 +450,10 @@ function redactSensitiveFields(input: string): string {
 
   while ((match = matcher.exec(input)) !== null) {
     const valueStart = match.index + match[0].length;
-    const valueEnd = findSensitiveValueEnd(input, valueStart, match[0]);
+    const valueEnd = Math.max(
+      findSensitiveValueEnd(input, valueStart, match[0]),
+      findBalancedValueClosingLineEnd(input, valueStart),
+    );
     output += input.slice(cursor, valueStart);
     output += "[REDACTED]";
     cursor = valueEnd;
@@ -437,7 +554,8 @@ export function evaluateTcoAlerts(snapshot: TcoTelemetrySnapshot): TcoAlertEvalu
       observed: formatGb(snapshot.actionsCacheBytes),
       threshold: formatGb(TCO_ALERT_THRESHOLDS.actionsCacheWarnBytes),
       severity: "warning",
-      remediation: "Prune stale branch caches with `gh cache delete` before hitting the 10 GB LRU cap.",
+      remediation:
+        "Verify the repository's effective cache allowance, eviction policy, and billing treatment. If cleanup is warranted, request owner approval before pruning only stale branch caches with `gh cache delete`.",
     });
   }
 
@@ -536,8 +654,8 @@ export function formatRedactedTcoSummary(
     "",
     `- **Captured at:** ${snapshot.capturedAt}`,
     `- **Repository visibility:** ${snapshot.repoVisibility}`,
-    `- **Overall status:** ${evaluation.status === "ok" ? "OK (within configured caps)" : `WARNING (${evaluation.alerts.length} threshold(s) reached)`}`,
-    `- **Actions cache:** ${snapshot.actionsCacheBytes === null ? "unknown" : `${formatGb(snapshot.actionsCacheBytes)} / ${formatGb(TCO_ALERT_THRESHOLDS.actionsCacheCapBytes)}`}`,
+    `- **Overall status:** ${evaluation.status === "ok" ? "OK (no configured warning thresholds reached)" : `WARNING (${evaluation.alerts.length} threshold(s) reached)`}`,
+    `- **Actions cache:** ${snapshot.actionsCacheBytes === null ? "usage unknown" : `${formatGb(snapshot.actionsCacheBytes)} measured`}; configured warning threshold ${formatGb(TCO_ALERT_THRESHOLDS.actionsCacheWarnBytes)}; ${formatGb(TCO_ALERT_THRESHOLDS.actionsCacheReferenceBytes)} local reference threshold; effective cache allowance, eviction policy, and billing treatment unknown`,
     `- **Retained workflow runs:** ${snapshot.retainedRunsCount === null ? "unknown" : String(snapshot.retainedRunsCount)}`,
     `- **automation-state game-state:** ${snapshot.gameStateSizeMb === null ? "unknown" : `${snapshot.gameStateSizeMb} MB / ${TCO_ALERT_THRESHOLDS.gameStateWarnMb} MB`}`,
   ];

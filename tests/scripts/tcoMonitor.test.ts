@@ -230,6 +230,37 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
     );
     assert.match(azureSpendAlert?.remediation ?? "", /10-minute OTP session/i);
     assert.doesNotMatch(azureSpendAlert?.remediation ?? "", /verify Container Apps minReplicas=0/i);
+
+    const cacheAlert = evaluation.alerts.find(
+      (alert) => alert.metric === "active_caches_size_in_bytes",
+    );
+    assert.match(cacheAlert?.remediation ?? "", /effective cache allowance/i);
+    assert.match(cacheAlert?.remediation ?? "", /eviction policy/i);
+    assert.match(cacheAlert?.remediation ?? "", /billing treatment/i);
+    assert.match(cacheAlert?.remediation ?? "", /request owner approval/i);
+    assert.doesNotMatch(cacheAlert?.remediation ?? "", /LRU cap/i);
+  });
+
+  it("renders measured cache usage separately from warning and reference thresholds", () => {
+    const snapshot = makeHealthySnapshot({
+      actionsCacheBytes: 10_800_000_000,
+    });
+    const evaluation = evaluateTcoAlerts(snapshot);
+    const summary = formatRedactedTcoSummary(snapshot, evaluation);
+
+    assert.match(summary, /Actions cache:.*10\.80 GB measured/i);
+    assert.match(summary, /configured warning threshold 8\.50 GB/i);
+    assert.match(summary, /10\.00 GB local reference threshold/i);
+    assert.match(
+      summary,
+      /effective cache allowance, eviction policy, and billing treatment unknown/i,
+    );
+    assert.match(
+      summary,
+      /Verify the repository's effective cache allowance, eviction policy, and billing treatment\..*request owner approval/i,
+    );
+    assert.doesNotMatch(summary, /10\.80 GB\s*\/\s*10\.00 GB/i);
+    assert.doesNotMatch(summary, /LRU cap/i);
   });
 
   it("redacts Azure/GitHub/Cloudflare billing identifiers, credentials, and private STFC game details", () => {
@@ -656,6 +687,107 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
           "STFC_ACCOUNTS: [REDACTED]\npost_swallowed_header=visible",
       },
       {
+        name: "completed JSON scalar before an indented sibling",
+        input:
+          '{"api_key":"closed-json-private",\n  "name":"public-json-name"}',
+        forbidden: "closed-json-private",
+        expected:
+          '{"api_key":[REDACTED]\n  "name":"public-json-name"}',
+      },
+      {
+        name: "sequence-item scalar before an aligned sibling",
+        input:
+          "- api_key: sequence-item-private\n  name: public-sequence-name\npost_sequence_sibling=visible",
+        forbidden: "sequence-item-private",
+        expected:
+          "- api_key: [REDACTED]\n  name: public-sequence-name\npost_sequence_sibling=visible",
+      },
+      {
+        name: "sequence-item scalar with a same-line sensitive sibling",
+        input:
+          "- api_key: primary-sequence-private client_secret:\n    nested-sequence-private\n  name: public-sequence-sibling\npost_sequence_nested=visible",
+        forbidden: "nested-sequence-private",
+        expected:
+          "- api_key: [REDACTED]\n  name: public-sequence-sibling\npost_sequence_nested=visible",
+      },
+      {
+        name: "completed block before a final public heading",
+        input:
+          "api_key: |\n  completed-block-private\n# Public completed heading",
+        forbidden: "completed-block-private",
+        expected:
+          "api_key: [REDACTED]\n# Public completed heading",
+      },
+      {
+        name: "empty value before a final public heading",
+        input: "client_secret:\n# Public empty heading",
+        forbidden: "client_secret:\n",
+        expected: "client_secret:[REDACTED]\n# Public empty heading",
+      },
+      {
+        name: "unclosed-quote comments remain conservative",
+        input:
+          'api_key: "unclosed-quote-private\n# still private at end of input',
+        forbidden: "still private at end of input",
+        expected: "api_key: [REDACTED]",
+      },
+      {
+        name: "anchored multiline quoted scalar",
+        input:
+          'STFC_PASSWORD: &password "anchored-private\nanchored-private-tail"\npost_anchored_quote=visible',
+        forbidden: "anchored-private-tail",
+        expected:
+          "STFC_PASSWORD: [REDACTED]\npost_anchored_quote=visible",
+      },
+      {
+        name: "tagged multiline quoted scalar",
+        input:
+          "STFC_PASSWORD: !secret \"tagged-private\ntagged-private-tail\"\npost_tagged_quote=visible",
+        forbidden: "tagged-private-tail",
+        expected:
+          "STFC_PASSWORD: [REDACTED]\npost_tagged_quote=visible",
+      },
+      {
+        name: "anchor before a quoted collection scalar",
+        input:
+          'STFC_ACCOUNTS: [{name: &account "anchored-collection-private}]\nanchored-collection-tail"}]\npost_anchored_collection=visible',
+        forbidden: "anchored-collection-tail",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_anchored_collection=visible",
+      },
+      {
+        name: "tag before a quoted collection scalar",
+        input:
+          "STFC_ACCOUNTS: [{name: !!str \"tagged-collection-private}]\ntagged-collection-tail\"}]\npost_tagged_collection=visible",
+        forbidden: "tagged-collection-tail",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_tagged_collection=visible",
+      },
+      {
+        name: "colon inside a YAML plain collection value",
+        input:
+          'STFC_ACCOUNTS: [{note: scheme:"plain-colon-private\nplain-colon-private-tail"}]\npost_plain_colon=visible',
+        forbidden: "plain-colon-private-tail",
+        expected:
+          "STFC_ACCOUNTS: [REDACTED]\npost_plain_colon=visible",
+      },
+      {
+        name: "plain YAML sibling before multiline structured value",
+        input:
+          'api_key=plain-yaml-private STFC_ACCOUNTS={\n  "token": "nested-yaml-private"\n}\npost_yaml_sibling=visible',
+        forbidden: "nested-yaml-private",
+        expected:
+          "api_key=[REDACTED]\npost_yaml_sibling=visible",
+      },
+      {
+        name: "plain JSON sibling before multiline structured value",
+        input:
+          '{"api_key":"plain-json-private","STFC_ACCOUNTS":{\n"token":"nested-json-private"\n}}\npost_json_sibling=visible',
+        forbidden: "nested-json-private",
+        expected:
+          '{"api_key":[REDACTED]\npost_json_sibling=visible',
+      },
+      {
         name: "plain scalar followed by Markdown",
         input: "api_key=private-api-key\n\n## Next heading\n# field note\n",
         forbidden: "private-api-key",
@@ -699,5 +831,27 @@ describe("TCO monitoring helper and repository invariants (#455)", () => {
         `${testCase.name} must retain the same public summary boundary`,
       );
     }
+  });
+
+  it("scans many structured sensitive siblings without leaking later values", () => {
+    const siblings = Array.from(
+      { length: 300 },
+      (_, index) => `STFC_ACCOUNT_REFRESH_${index}={}`,
+    ).join(" ");
+    const input =
+      `${siblings} STFC_ACCOUNTS={\n` +
+      '"token":"many-sibling-private"}\n' +
+      "post_many_siblings=visible";
+
+    const expected =
+      "STFC_ACCOUNT_REFRESH_0=[REDACTED]\npost_many_siblings=visible";
+    assert.equal(redactTcoText(input), expected);
+
+    const summary = formatRedactedTcoSummary(
+      makeHealthySnapshot({ notes: [input] }),
+      evaluateTcoAlerts(makeHealthySnapshot()),
+    );
+    assert.doesNotMatch(summary, /many-sibling-private/);
+    assert.ok(summary.includes(`- ${expected}`));
   });
 });
