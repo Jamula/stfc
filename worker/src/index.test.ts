@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as ed from "@noble/ed25519";
 import { createHash } from "node:crypto";
 import worker, { type Env } from "./index.js";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction";
 
 const handler = await import("../../scripts/discord-handler.ts");
 
@@ -36,6 +37,21 @@ function makeMockCtx() {
     waitUntil: vi.fn(),
     passThroughOnException: vi.fn(),
   };
+}
+
+function rejectWhenAborted(init: RequestInit): Promise<Response> {
+  return new Promise((_resolve, reject) => {
+    const signal = init.signal;
+    if (!signal) {
+      reject(new Error("missing abort signal"));
+      return;
+    }
+    signal.addEventListener(
+      "abort",
+      () => reject(new DOMException("request aborted", "AbortError")),
+      { once: true },
+    );
+  });
 }
 
 async function buildRequest(
@@ -81,6 +97,7 @@ async function buildRequest(
 
 describe("stfc-discord-bridge worker", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -228,6 +245,7 @@ describe("stfc-discord-bridge worker", () => {
     const [url, init] = (fetchMock as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.github.com/repos/Jamula/stfc/dispatches");
     expect(init.method).toBe("POST");
+    expect(init.signal).toBeInstanceOf(AbortSignal);
     expect((init.headers as Record<string, string>)["Authorization"]).toBe("Bearer test-gh-token");
     expect((init.headers as Record<string, string>)["User-Agent"]).toBe("stfc-discord-bridge");
 
@@ -267,7 +285,7 @@ describe("stfc-discord-bridge worker", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("updates the original interaction when GH dispatch responds with 5xx", async () => {
+  it("posts a separate follow-up when a GH 5xx dispatch is ambiguous", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -291,9 +309,9 @@ describe("stfc-discord-bridge worker", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const [followupUrl, followupInit] = fetchMock.mock.calls[1] as [string, RequestInit];
     expect(followupUrl).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-xyz/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-xyz",
     );
-    expect(followupInit.method).toBe("PATCH");
+    expect(followupInit.method).toBe("POST");
     expect(JSON.parse(followupInit.body as string)).toMatchObject({
       content: expect.stringContaining("GitHub dispatch could not be confirmed"),
       allowed_mentions: { parse: [] },
@@ -302,7 +320,7 @@ describe("stfc-discord-bridge worker", () => {
     warnSpy.mockRestore();
   });
 
-  it("updates the original interaction when GH dispatch throws", async () => {
+  it("posts a separate follow-up when GH dispatch throws", async () => {
     const fetchMock = vi.fn()
       .mockRejectedValueOnce(new TypeError("network unavailable"))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -321,9 +339,257 @@ describe("stfc-discord-bridge worker", () => {
     await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-network/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-network",
+    );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("POST");
+  });
+
+  it("updates the original interaction after a confirmed GH 4xx rejection", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 422 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "interaction-token-rejected",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    const response = await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+
+    expect(response.status).toBe(200);
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(
+      "https://discord.com/api/v10/webhooks/app-id-123/interaction-token-rejected/messages/@original",
+    );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("PATCH");
+    expect(JSON.parse(
+      (fetchMock.mock.calls[1]?.[1] as RequestInit).body as string,
+    ).content).toContain("GitHub dispatch was rejected (HTTP 422)");
+  });
+
+  it("retries an original-interaction update that races acknowledgement", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 422 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "interaction-token-ack-race",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+    await (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0];
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(fetchMock.mock.calls[2]?.[0]);
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit).method).toBe("PATCH");
+  });
+
+  it.each(["generic", "game-state"] as const)(
+    "aborts a stalled %s GitHub dispatch and reports the ambiguity",
+    async (route) => {
+      vi.useFakeTimers();
+      const dispatchSignals: AbortSignal[] = [];
+      const fetchMock = vi.fn((url: string, init: RequestInit) => {
+        if (new URL(url).hostname === "api.github.com") {
+          dispatchSignals.push(init.signal as AbortSignal);
+          return rejectWhenAborted(init);
+        }
+        return Promise.resolve(new Response(null, { status: 204 }));
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const body = route === "game-state"
+        ? makeGameStateBody()
+        : {
+            type: 2,
+            token: "timeout-token",
+            application_id: "app-id-123",
+            data: { name: "crew", options: [] },
+          };
+      const env = route === "game-state" ? gameStateEnv : testEnv;
+      const req = await buildRequest(body);
+      const ctx = makeMockCtx();
+      const response = await worker.fetch(req, env, ctx as unknown as ExecutionContext);
+      const pending = (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Promise<void>;
+
+      expect(await response.json()).toEqual({ type: 5 });
+      expect(dispatchSignals).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(dispatchSignals[0]?.aborted).toBe(false);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBeUndefined();
+
+      expect(dispatchSignals[0]?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const reportInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
+      expect(reportInit.method).toBe("POST");
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        `https://discord.com/api/v10/webhooks/app-id-123/${
+          route === "game-state" ? "gs-token" : "timeout-token"
+        }`,
+      );
+      expect(JSON.parse(reportInit.body as string).content).toContain(
+        DISPATCH_UNCONFIRMED_PREFIX,
+      );
+      expect(JSON.parse(reportInit.body as string).content).toContain(
+        "The handler may have started",
+      );
+    },
+  );
+
+  it.each([
+    ["PATCH", 422],
+    ["POST", 503],
+  ] as const)(
+    "bounds a stalled Discord %s report",
+    async (method, dispatchStatus) => {
+      vi.useFakeTimers();
+      const reportSignals: AbortSignal[] = [];
+      const fetchMock = vi.fn((url: string, init: RequestInit) => {
+        if (new URL(url).hostname === "api.github.com") {
+          return Promise.resolve(new Response(null, { status: dispatchStatus }));
+        }
+        reportSignals.push(init.signal as AbortSignal);
+        return rejectWhenAborted(init);
+      });
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("fetch", fetchMock);
+
+      const req = await buildRequest({
+        type: 2,
+        token: `report-timeout-${method}`,
+        application_id: "app-id-123",
+        data: { name: "crew", options: [] },
+      });
+      const ctx = makeMockCtx();
+      await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+      const pending = (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Promise<void>;
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(reportSignals).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(reportSignals[0]?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await expect(pending).resolves.toBeUndefined();
+
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        `https://discord.com/api/v10/webhooks/app-id-123/report-timeout-${method}${
+          method === "PATCH" ? "/messages/@original" : ""
+        }`,
+      );
+      expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe(method);
+      expect(reportSignals[0]?.aborted).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      warnSpy.mockRestore();
+    },
+  );
+
+  it("retries an ambiguous follow-up after an acknowledgement 404", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const req = await buildRequest({
+      type: 2,
+      token: "follow-up-ack-race",
+      application_id: "app-id-123",
+      data: { name: "crew", options: [] },
+    });
+    const ctx = makeMockCtx();
+    await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+    const pending = (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Promise<void>;
+    await vi.runAllTimersAsync();
+    await expect(pending).resolves.toBeUndefined();
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1]?.[0]).toBe(fetchMock.mock.calls[2]?.[0]);
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit).method).toBe("POST");
+    expect((fetchMock.mock.calls[2]?.[1] as RequestInit).body).toBe(
+      (fetchMock.mock.calls[1]?.[1] as RequestInit).body,
     );
   });
+
+  it.each([
+    ["PATCH", 422],
+    ["POST", 503],
+  ] as const)(
+    "stops a repeated-404 Discord %s after three reports",
+    async (method, dispatchStatus) => {
+      vi.useFakeTimers();
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(null, { status: dispatchStatus }))
+        .mockResolvedValue(new Response(null, { status: 404 }));
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("fetch", fetchMock);
+
+      const req = await buildRequest({
+        type: 2,
+        token: `repeated-404-${method}`,
+        application_id: "app-id-123",
+        data: { name: "crew", options: [] },
+      });
+      const ctx = makeMockCtx();
+      await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+      const pending = (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0]?.[0] as Promise<void>;
+
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toBeUndefined();
+
+      expect(fetchMock).toHaveBeenCalledTimes(4);
+      const reportCalls = fetchMock.mock.calls.slice(1);
+      expect(reportCalls).toHaveLength(3);
+      expect(reportCalls.every((call) =>
+        (call[1] as RequestInit).method === method,
+      )).toBe(true);
+      expect(new Set(reportCalls.map((call) => call[0])).size).toBe(1);
+      expect(new Set(reportCalls.map((call) =>
+        (call[1] as RequestInit).body,
+      )).size).toBe(1);
+      warnSpy.mockRestore();
+    },
+  );
+
+  it.each([
+    ["PATCH", 422],
+    ["POST", 503],
+  ] as const)(
+    "settles after a non-404 Discord %s failure",
+    async (method, dispatchStatus) => {
+      const fetchMock = vi.fn()
+        .mockResolvedValueOnce(new Response(null, { status: dispatchStatus }))
+        .mockResolvedValueOnce(new Response(null, { status: 500 }));
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("fetch", fetchMock);
+
+      const req = await buildRequest({
+        type: 2,
+        token: `report-500-${method}`,
+        application_id: "app-id-123",
+        data: { name: "crew", options: [] },
+      });
+      const ctx = makeMockCtx();
+      await worker.fetch(req, testEnv, ctx as unknown as ExecutionContext);
+      await expect(
+        (ctx.waitUntil as ReturnType<typeof vi.fn>).mock.calls[0][0],
+      ).resolves.toBeUndefined();
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe(method);
+      warnSpy.mockRestore();
+    },
+  );
 
   it("unknown interaction type returns 400", async () => {
     const req = await buildRequest({ type: 99 });
@@ -380,6 +646,7 @@ function makeGameStateBody(opts: {
 
 describe("/game-state command", () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
   });
 
@@ -388,6 +655,7 @@ describe("/game-state command", () => {
     const r2Objects = new Map<string, Buffer>();
     const gitCalls: Array<{ args: string[]; stdin?: string }> = [];
     const files = new Map<string, Buffer | string>();
+    const discordCalls: Array<{ url: string; method: string | undefined; body: string }> = [];
     let discordPatch = "";
     let dispatchedPayload: Record<string, unknown> | undefined;
 
@@ -514,12 +782,8 @@ describe("/game-state command", () => {
           return { ok: true, status: 200, text: async () => "" };
         }
         if (parsed.hostname === "discord.com") {
-          const clientPayload = (dispatchedPayload as { client_payload: Record<string, string> }).client_payload;
-          expect(init.method).toBe("PATCH");
-          expect(url).toBe(
-            `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}/messages/@original`,
-          );
           discordPatch = typeof init.body === "string" ? init.body : "";
+          discordCalls.push({ url, method: init.method, body: discordPatch });
           return { ok: true, status: 200, text: async () => "{}" };
         }
         throw new Error(`unexpected URL: ${url}`);
@@ -529,6 +793,13 @@ describe("/game-state command", () => {
     });
 
     expect(code).toBe(0);
+    const clientPayload = (
+      dispatchedPayload as { client_payload: Record<string, string> }
+    ).client_payload;
+    expect(discordCalls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(discordCalls.map(({ url }) => url)).toEqual([
+      `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}`,
+    ]);
     expect(r2Objects.size).toBe(1);
 
     const [r2Location, retrievedBytes] = [...r2Objects.entries()][0];
@@ -609,7 +880,7 @@ describe("/game-state command", () => {
     });
   });
 
-  it("updates the original interaction when /game-state dispatch fails", async () => {
+  it("posts a separate follow-up when /game-state dispatch is ambiguous", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(new Response(null, { status: 204 }));
@@ -624,8 +895,9 @@ describe("/game-state command", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1]?.[0]).toBe(
-      "https://discord.com/api/v10/webhooks/app-id-123/gs-token/messages/@original",
+      "https://discord.com/api/v10/webhooks/app-id-123/gs-token",
     );
+    expect((fetchMock.mock.calls[1]?.[1] as RequestInit).method).toBe("POST");
     expect(JSON.parse((fetchMock.mock.calls[1]?.[1] as RequestInit).body as string)).toMatchObject({
       content: expect.stringContaining("GitHub dispatch could not be confirmed"),
       allowed_mentions: { parse: [] },

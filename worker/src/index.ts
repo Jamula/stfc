@@ -19,6 +19,7 @@
 
 import * as ed from "@noble/ed25519";
 import { validateDiscordCdnUrl } from "../../shared/discord-cdn";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction";
 
 export interface Env {
   DISCORD_PUBLIC_KEY: string;
@@ -59,8 +60,22 @@ interface DiscordInteraction {
 
 const HEX_PATTERN = /^[0-9a-fA-F]+$/;
 const DISCORD_API_BASE = "https://discord.com/api/v10";
+const GITHUB_DISPATCH_TIMEOUT_MS = 8_000;
+const DISCORD_FAILURE_REPORT_TIMEOUT_MS = 2_000;
+const DISCORD_FAILURE_REPORT_ATTEMPTS = 3;
+const DISCORD_FAILURE_REPORT_RETRY_MS = 100;
 let checkedPublicKey: string | undefined;
 let checkedPublicKeyValid = false;
+
+class GitHubDispatchError extends Error {
+  readonly status: number;
+
+  constructor(status: number) {
+    super(`HTTP ${status}`);
+    this.name = "GitHubDispatchError";
+    this.status = status;
+  }
+}
 
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
@@ -220,64 +235,72 @@ async function dispatchGameStateToGitHub(
   attachment: DiscordAttachment,
   note: string,
 ): Promise<void> {
-  const response = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      "User-Agent": "stfc-discord-bridge",
-    },
-    body: JSON.stringify({
-      event_type: "discord-command",
-      client_payload: {
-        command: "game-state",
-        options: interaction.data?.options ?? [],
-        channel_id: interaction.channel_id,
-        guild_id: interaction.guild_id,
-        member: interaction.member?.user?.id,
-        uploader_handle: interaction.member?.user?.username,
-        interaction_token: interaction.token,
-        application_id: interaction.application_id,
-        attachment: {
-          url: attachment.url,
-          filename: attachment.filename,
-          content_type: attachment.content_type,
-          size: attachment.size,
-        },
-        note,
+  const response = await fetchWithTimeout(
+    `https://api.github.com/repos/${env.GH_REPO}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "stfc-discord-bridge",
       },
-    }),
-  });
+      body: JSON.stringify({
+        event_type: "discord-command",
+        client_payload: {
+          command: "game-state",
+          options: interaction.data?.options ?? [],
+          channel_id: interaction.channel_id,
+          guild_id: interaction.guild_id,
+          member: interaction.member?.user?.id,
+          uploader_handle: interaction.member?.user?.username,
+          interaction_token: interaction.token,
+          application_id: interaction.application_id,
+          attachment: {
+            url: attachment.url,
+            filename: attachment.filename,
+            content_type: attachment.content_type,
+            size: attachment.size,
+          },
+          note,
+        },
+      }),
+    },
+    GITHUB_DISPATCH_TIMEOUT_MS,
+  );
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    throw new GitHubDispatchError(response.status);
   }
 }
 
 async function dispatchToGitHub(env: Env, interaction: DiscordInteraction): Promise<void> {
-  const response = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      "User-Agent": "stfc-discord-bridge",
-    },
-    body: JSON.stringify({
-      event_type: "discord-command",
-      client_payload: {
-        command: interaction.data?.name,
-        options: interaction.data?.options ?? [],
-        channel_id: interaction.channel_id,
-        guild_id: interaction.guild_id,
-        member: interaction.member?.user?.id,
-        interaction_token: interaction.token,
-        application_id: interaction.application_id,
+  const response = await fetchWithTimeout(
+    `https://api.github.com/repos/${env.GH_REPO}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "stfc-discord-bridge",
       },
-    }),
-  });
+      body: JSON.stringify({
+        event_type: "discord-command",
+        client_payload: {
+          command: interaction.data?.name,
+          options: interaction.data?.options ?? [],
+          channel_id: interaction.channel_id,
+          guild_id: interaction.guild_id,
+          member: interaction.member?.user?.id,
+          interaction_token: interaction.token,
+          application_id: interaction.application_id,
+        },
+      }),
+    },
+    GITHUB_DISPATCH_TIMEOUT_MS,
+  );
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status}`);
+    throw new GitHubDispatchError(response.status);
   }
 }
 
@@ -288,47 +311,89 @@ async function dispatchAndReportFailure(
   try {
     await dispatch;
   } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    const status = message.match(/^HTTP (\d+)$/)?.[1];
+    const status = error instanceof GitHubDispatchError ? error.status : undefined;
     console.warn(
-      status
+      status !== undefined
         ? `gh dispatch failed: ${status}`
         : `gh dispatch threw: ${error instanceof Error ? error.name : "UnknownError"}`,
     );
-    await patchOriginalInteraction(
+    const confirmedRejection = status !== undefined && status >= 400 && status < 500;
+    if (confirmedRejection) {
+      await reportDispatchFailure(
+        interaction,
+        `❌ GitHub dispatch was rejected (HTTP ${status}). The handler did not start; check Actions before retrying.`,
+        "original",
+      );
+      return;
+    }
+    await reportDispatchFailure(
       interaction,
-      "❌ GitHub dispatch could not be confirmed. The handler may not have started; check Actions before retrying.",
+      `${DISPATCH_UNCONFIRMED_PREFIX} The handler may have started; check Actions before retrying.`,
+      "follow-up",
     );
   }
 }
 
-async function patchOriginalInteraction(
+async function reportDispatchFailure(
   interaction: DiscordInteraction,
   content: string,
+  target: "original" | "follow-up",
 ): Promise<void> {
   const applicationId = encodeURIComponent(interaction.application_id);
   const interactionToken = encodeURIComponent(interaction.token);
-  try {
-    const response = await fetch(
-      `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}/messages/@original`,
-      {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
+  const baseUrl = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const url = target === "original" ? `${baseUrl}/messages/@original` : baseUrl;
+  const method = target === "original" ? "PATCH" : "POST";
+
+  for (let attempt = 1; attempt <= DISCORD_FAILURE_REPORT_ATTEMPTS; attempt += 1) {
+    try {
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            content,
+            allowed_mentions: { parse: [] },
+          }),
         },
-        body: JSON.stringify({
-          content,
-          allowed_mentions: { parse: [] },
-        }),
-      },
-    );
-    if (!response.ok) {
-      console.warn(`discord dispatch-failure follow-up failed: ${response.status}`);
+        DISCORD_FAILURE_REPORT_TIMEOUT_MS,
+      );
+      if (response.ok) {
+        return;
+      }
+      if (response.status === 404 && attempt < DISCORD_FAILURE_REPORT_ATTEMPTS) {
+        await new Promise(resolve =>
+          setTimeout(resolve, DISCORD_FAILURE_REPORT_RETRY_MS * attempt),
+        );
+        continue;
+      }
+      console.warn(`discord dispatch-failure ${target} failed: ${response.status}`);
+      return;
+    } catch (error: unknown) {
+      console.warn(
+        `discord dispatch-failure ${target} threw: ${
+          error instanceof Error ? error.name : "UnknownError"
+        }`,
+      );
+      return;
     }
-  } catch (error: unknown) {
-    console.warn(
-      `discord dispatch-failure follow-up threw: ${error instanceof Error ? error.name : "UnknownError"}`,
-    );
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

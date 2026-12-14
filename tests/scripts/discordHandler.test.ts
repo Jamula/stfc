@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -331,7 +332,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(index.files[0].verification, "retrieved-byte-match");
   });
 
-  it("redeem-status command reads history and patches Discord", async () => {
+  it("redeem-status command reads history and posts to Discord", async () => {
     const stdout = makeStdout();
     const stderr = makeStdout();
     let postedBody = "";
@@ -341,11 +342,11 @@ describe("scripts/discord-handler.ts", () => {
       env: baseEnv({ command: "redeem-status", interaction_token: "tok", application_id: "app" }),
       readFileImpl: async () => [
         "# Redeem history",
-        "| Date | Gift |",
-        "| --- | --- |",
-        "| newest | chest |",
-        "| older | chest |",
-        "| oldest | chest |",
+        "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+        "| --- | --- | --- | --- |",
+        "| 2026-12-03 | 03:00 | main | newest chest |",
+        "| 2026-12-02 | 03:00 | main | older chest |",
+        "| 2026-12-01 | 03:00 | main | oldest chest |",
       ].join("\n"),
       runGh: async () => "",
       runGit: async (args) => {
@@ -366,11 +367,346 @@ describe("scripts/discord-handler.ts", () => {
 
     assert.equal(code, 0, stderr.text());
     assert.match(postedBody, /Latest redeem history:/);
-    assert.match(postedBody, /newest/);
-    assert.ok(postedBody.indexOf("newest") < postedBody.indexOf("oldest"));
+    assert.match(postedBody, /newest chest/);
+    assert.ok(postedBody.indexOf("newest chest") < postedBody.indexOf("oldest chest"));
     // /redeem-status may only be exempted from the shared writer lock if it never writes
     // automation-state itself — prove it here instead of just asserting it.
     assert.deepEqual(gitCalls, [], "redeem-status must not touch git at all");
+  });
+
+  it("always posts handler success without preflight lookup races", async () => {
+    const lookupScenarios = [
+      {
+        name: "failed lookup",
+        response: async () => {
+          throw new Error("original lookup failed");
+        },
+      },
+      {
+        name: "malformed lookup",
+        response: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => "not json",
+        }),
+      },
+      {
+        name: "marker-bearing lookup",
+        response: async () => ({
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({ content: `${DISPATCH_UNCONFIRMED_PREFIX} check Actions first.` }),
+        }),
+      },
+      {
+        name: "marker-bearing error lookup",
+        response: async () => ({
+          ok: false,
+          status: 503,
+          text: async () =>
+            JSON.stringify({
+              message: `${DISPATCH_UNCONFIRMED_PREFIX} temporarily unavailable`,
+            }),
+        }),
+      },
+    ];
+
+    for (const scenario of lookupScenarios) {
+      const discordCalls: Array<{ url: string; method: string; body: string }> = [];
+      const code = await mod.runCli({
+        env: baseEnv({
+          command: "redeem-status",
+          interaction_token: "tok",
+          application_id: "app",
+        }),
+        readFileImpl: async () =>
+          [
+            "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+            "| --- | --- | --- | --- |",
+            "| 2026-12-03 | 03:00 | main | newest chest |",
+          ].join("\n"),
+        runGit: async () => "",
+        fetchImpl: async (url: string, init: any) => {
+          discordCalls.push({
+            url,
+            method: init.method,
+            body: String(init.body ?? ""),
+          });
+          if (init.method === "GET") {
+            return await scenario.response();
+          }
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        stdout: makeStdout().stream,
+        stderr: makeStdout().stream,
+      });
+
+      assert.equal(code, 0, scenario.name);
+      assert.deepEqual(discordCalls.map((call) => call.method), ["POST"], scenario.name);
+      assert.equal(
+        discordCalls[0]?.url,
+        "https://discord.com/api/v10/webhooks/app/tok",
+        scenario.name,
+      );
+      assert.match(discordCalls[0]?.body ?? "", /Latest redeem history/, scenario.name);
+    }
+  });
+
+  it("allowlists and redacts redeem-history rows before posting", async () => {
+    const fakeToken = "abcdefgh.abcdefgh.12345678";
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "TOP SECRET FILE CONTENT",
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          `| 2026-12-03 | 03:00 | main | Daily Chest ${fakeToken}, player_id=999888777, path\\name \\| gift |`,
+          "| 2026-02-30 | 03:00 | main | invalid date secret |",
+          "| not-a-date | 03:00 | main | invalid row secret |",
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.match(content, /Daily Chest/);
+    assert.doesNotMatch(content, /TOP SECRET|invalid date secret|invalid row secret/);
+    assert.doesNotMatch(content, /abcdefgh|999888777/);
+    assert.match(content, /\[REDACTED-JWT\]/);
+    assert.match(content, /player_id=\[REDACTED-ID\]/);
+    assert.ok(
+      content.includes("path\\\\name \\| gift"),
+      "redemption-history Markdown must escape backslashes before embedded pipes",
+    );
+  });
+
+  it("normalizes fullwidth redeem-history assignments before redaction", async () => {
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-12-03 | 03:00 | ｍａｉｎ | ｐｌａｙｅｒ＿ｉｄ＝９９９８８８７７７, to`ken=secret-value |",
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.doesNotMatch(content, /999888777|secret-value/);
+    assert.match(content, /player_id=\[REDACTED-ID\]/);
+    assert.match(content, /token=\[REDACTED\]/);
+  });
+
+  it("redacts each numeric-only gift in a comma-separated history field", async () => {
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          `| 2026-12-03 | 03:00 | main | ${"First Claim ".repeat(12)}, 594507174, 890510351, Final Claim |`,
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.doesNotMatch(content, /594507174|890510351/);
+    assert.match(content, /\[REDACTED-ID\], \[REDACTED-ID\], Final Claim/);
+  });
+
+  it("fits complete redeem-history rows below the Discord limit", async () => {
+    let postedBody = "";
+    const historyRows = Array.from({ length: 10 }, (_, index) =>
+      `| 2026-12-${String(index + 1).padStart(2, "0")} | 03:00 | account-${index} | claim-${index}-${"x".repeat(108)}, second-${index}-${"y".repeat(108)} |`,
+    );
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          ...historyRows,
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.ok(content.length <= 2_000);
+    assert.match(content, /… \d+ redemption rows omitted\./);
+    assert.match(content, /\n```\n?$/);
+    const includedRows = content.split("\n").filter((line) => /^\| 2026-/.test(line));
+    assert.ok(includedRows.length > 0 && includedRows.length < historyRows.length);
+    assert.ok(includedRows.every((line) => line.endsWith(" |")));
+  });
+
+  it("rejects non-successful Discord follow-up POSTs", async () => {
+    const calls: Array<{ url: string; method: string; signal: unknown }> = [];
+    await assert.rejects(
+      mod.postDiscordFollowup({
+        applicationId: "app",
+        interactionToken: "tok",
+        content: "result",
+        botToken: "secret",
+        fetchImpl: async (url, init) => {
+          calls.push({ url, method: init.method, signal: init.signal });
+          return {
+            ok: false,
+            status: 503,
+            text: async () => JSON.stringify({ message: "temporarily unavailable", code: 13 }),
+          };
+        },
+      }),
+      /Discord POST failed: status=503 code=13 message=temporarily unavailable/,
+    );
+
+    assert.deepEqual(calls.map(({ method }) => method), ["POST"]);
+    assert.equal(calls[0]?.url, "https://discord.com/api/v10/webhooks/app/tok");
+    assert.ok(calls[0]?.signal instanceof AbortSignal);
+  });
+
+  it("bounds Discord follow-up response body reads", async () => {
+    await assert.rejects(
+      mod.postDiscordFollowup({
+        applicationId: "app",
+        interactionToken: "tok",
+        content: "result",
+        botToken: "secret",
+        timeoutMs: 5,
+        fetchImpl: async (_url, init) => ({
+          ok: false,
+          status: 503,
+          text: () => new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => {
+              reject(Object.assign(new Error("body read aborted"), { name: "AbortError" }));
+            }, { once: true });
+          }),
+        }),
+      }),
+      /Discord POST timed out after 5ms/,
+    );
+  });
+
+  it("does not read successful Discord follow-up response bodies", async () => {
+    let bodyReads = 0;
+    const result = await mod.postDiscordFollowup({
+      applicationId: "app",
+      interactionToken: "tok",
+      content: "result",
+      botToken: "secret",
+      timeoutMs: 5,
+      fetchImpl: async () => ({
+        ok: true,
+        status: 204,
+        text: async () => {
+          bodyReads += 1;
+          await new Promise(() => {});
+          return "";
+        },
+      }),
+    });
+
+    assert.equal(result, undefined);
+    assert.equal(bodyReads, 0);
+  });
+
+  it("bounds Discord follow-up payload content", async () => {
+    let postedBody = "";
+    await mod.postDiscordFollowup({
+      applicationId: "app",
+      interactionToken: "tok",
+      content: "x".repeat(2_001),
+      botToken: "secret",
+      fetchImpl: async (_url, init) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+    });
+
+    assert.equal((JSON.parse(postedBody).content as string).length, 2_000);
+  });
+
+  it("sends a separate failure report after an ambiguous follow-up rejection", async () => {
+    const posts: Array<{ url: string; body: string }> = [];
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-12-03 | 03:00 | main | newest chest |",
+        ].join("\n"),
+      runGit: async () => "",
+      fetchImpl: async (url: string, init: any) => {
+        assert.equal(init.method, "POST");
+        posts.push({ url, body: String(init.body ?? "") });
+        if (posts.length === 1) {
+          throw Object.assign(new Error("connection lost after accepting request"), {
+            name: "AbortError",
+          });
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts.map(({ url: postUrl }) => postUrl), [
+      "https://discord.com/api/v10/webhooks/app/tok",
+      "https://discord.com/api/v10/webhooks/app/tok",
+    ]);
+    assert.match(posts[0]?.body ?? "", /Latest redeem history/);
+    assert.match(posts[1]?.body ?? "", /connection lost after accepting request/);
   });
 
   it("trigger-redeem command invokes gh and posts run id/link", async () => {
@@ -581,6 +917,233 @@ describe("scripts/discord-handler.ts", () => {
       gitCalls.find((c) => c.args[0] === "push")?.args,
       ["push", "--no-verify", "origin", "HEAD:automation-state"],
     );
+  });
+
+  it("preserves game-state result when follow-up delivery times out", async () => {
+    const mem = createMemFs();
+    const posts: string[] = [];
+    const stderr = makeStdout();
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123\n" : "",
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          return {
+            ok: true,
+            status: 200,
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+
+        posts.push(String(init.body ?? ""));
+        if (posts.length === 1) {
+          throw new Error("Discord POST timed out after 30000ms");
+        }
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: stderr.stream,
+    });
+
+    assert.equal(code, 1);
+    assert.equal(posts.length, 2);
+    assert.match(posts[0] ?? "", /📁 Saved .*\/data\/discord\/game-state\/2026-06-02\/manifest.json/);
+    assert.match(posts[0] ?? "", /R2 key: 2026-06-02\/064800000-state.png/);
+    assert.match(posts[1] ?? "", /Discord delivery is unconfirmed/);
+    assert.match(posts[1] ?? "", /Check Actions before retrying/);
+    assert.match(posts[1] ?? "", /data\/discord\/game-state\/2026-06-02\/manifest.json/);
+    assert.match(posts[1] ?? "", /R2 key: 2026-06-02\/064800000-state.png/);
+    assert.match(stderr.text(), /Discord POST timed out after 30000ms/);
+  });
+
+  it("game-state preserves published capture metadata when reservation cleanup fails", async () => {
+    const mem = createMemFs();
+    const r2Methods: string[] = [];
+    const gitCalls: string[][] = [];
+    let discordPatch = "";
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: mem.readFile,
+      writeFileImpl: mem.writeFile,
+      mkdirImpl: mem.mkdir,
+      renameImpl: mem.rename,
+      rmImpl: mem.rm,
+      runGit: async (args) => {
+        gitCalls.push(args);
+        return args[0] === "rev-parse" ? "abc123\n" : "";
+      },
+      runArtifactHygieneImpl: async () => {},
+      persistPrePutReservationImpl: async () => "reservation",
+      clearPostOutcomeReservationImpl: async () => {
+        throw new Error("reservation clear rejected");
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({
+              "content-length": "5",
+              "content-type": "image/png",
+            }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: 200, text: async () => "" };
+        }
+        if (init.method === "GET") {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ content: "" }),
+          };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET"]);
+    assert.equal(gitCalls.some((args) => args[0] === "commit"), true);
+    assert.equal(gitCalls.some((args) => args[0] === "push"), true);
+    assert.equal(
+      mem.files.has("data/discord/game-state/2026-06-02/manifest.json"),
+      true,
+    );
+    assert.equal(
+      mem.files.has(
+        "data/discord/game-state/2026-06-02/064800000-state.png.lineage.json",
+      ),
+      true,
+    );
+    assert.match(
+      discordPatch,
+      /R2 capture published at stfc-game-state\/2026-06-02\/064800000-state\.png/,
+    );
+    assert.match(discordPatch, /reservation cleanup failed: reservation clear rejected/);
+    assert.match(discordPatch, /manifest: data\/discord\/game-state\/2026-06-02\/manifest.json/);
+    assert.match(discordPatch, /reconciliation required/);
+  });
+
+  it("game-state reports reservation cleanup failure after a rejected PUT", async () => {
+    for (const scenario of [
+      {
+        status: 403,
+        body: "upload denied",
+        uploadError: /upload error: R2 upload failed: status 403 upload denied/,
+      },
+      {
+        status: 412,
+        body: "Precondition Failed",
+        uploadError: /upload error: R2 upload rejected existing object at stfc-game-state\/2026-06-02\/064800000-state\.png/,
+      },
+    ]) {
+      const mem = createMemFs();
+      const r2Methods: string[] = [];
+      const gitCalls: string[][] = [];
+      let discordPatch = "";
+
+      const code = await mod.runCli({
+        env: baseEnv(gameStatePayload()),
+        nowFn: () => new Date("2026-06-02T06:48:00Z"),
+        readFileImpl: mem.readFile,
+        writeFileImpl: mem.writeFile,
+        mkdirImpl: mem.mkdir,
+        renameImpl: mem.rename,
+        rmImpl: mem.rm,
+        runGit: async (args) => {
+          gitCalls.push(args);
+          return "";
+        },
+        runArtifactHygieneImpl: async () => {},
+        persistPrePutReservationImpl: async () => "reservation",
+        clearPostOutcomeReservationImpl: async () => {
+          throw new Error("reservation clear rejected");
+        },
+        fetchImpl: async (url: string, init: any) => {
+          if (isHost(url, "cdn.discordapp.com")) {
+            return {
+              ok: true,
+              status: 200,
+              url,
+              headers: createHeaders({
+                "content-length": "5",
+                "content-type": "image/png",
+              }),
+              arrayBuffer: async () => Buffer.from("abcde"),
+              text: async () => "",
+            };
+          }
+          if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+            r2Methods.push(init.method);
+            return {
+              ok: false,
+              status: scenario.status,
+              text: async () => scenario.body,
+            };
+          }
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({ content: "" }),
+            };
+          }
+          discordPatch = String(init.body ?? "");
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        stdout: makeStdout().stream,
+        stderr: makeStdout().stream,
+      });
+
+      assert.equal(code, 1);
+      assert.deepEqual(r2Methods, ["PUT"]);
+      assert.equal(mem.files.size, 0);
+      assert.equal(gitCalls.some((args) => args[0] === "commit"), false);
+      assert.match(
+        discordPatch,
+        /R2 upload failed for target stfc-game-state\/2026-06-02\/064800000-state\.png/,
+      );
+      assert.match(discordPatch, /reservation cleanup failed: reservation clear rejected/);
+      assert.match(discordPatch, scenario.uploadError);
+      assert.match(discordPatch, /reconciliation required/);
+      assert.doesNotMatch(discordPatch, /without a confirmed object/);
+    }
   });
 
   it("reloads daily metadata after pre-upload reservation recovery", async () => {
@@ -807,7 +1370,14 @@ describe("scripts/discord-handler.ts", () => {
     const gitCalls: string[][] = [];
 
     const code = await mod.runCli({
-      env: baseEnv(gameStatePayload()),
+      env: baseEnv(gameStatePayload({
+        attachment: {
+          url: "https://cdn.discordapp.com/attachments/1/2/test.png",
+          filename: `${"long".repeat(25)}.png`,
+          size: 5,
+          content_type: "image/png",
+        },
+      })),
       nowFn: () => new Date("2026-06-02T06:48:00Z"),
       readFileImpl: createMemFs().readFile,
       writeFileImpl: async () => {},
@@ -854,6 +1424,8 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(gitCalls, []);
     assert.match(discordPatch, /R2 verification failed: retrieved object SHA-256 mismatch/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
+    assert.doesNotMatch(discordPatch, /cleanup:/);
   });
 
   it("game-state rejects R2 size mismatches and cleans up the uploaded object", async () => {
@@ -903,6 +1475,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: retrieved object size mismatch/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
   });
 
   it("game-state handles GET 404 and cleanup of a missing R2 object", async () => {
@@ -947,6 +1520,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
     assert.match(discordPatch, /R2 verification failed: status 404/);
     assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.doesNotMatch(discordPatch, /cleanup: DELETE attempt may remove/);
   });
 
   it("game-state preserves an R2 object and records a reservation after GET timeout", async () => {
@@ -1058,6 +1632,7 @@ describe("scripts/discord-handler.ts", () => {
     const mem = createMemFs();
     let discordPatch = "";
     const r2Methods: string[] = [];
+    let reservationClears = 0;
 
     const code = await mod.runCli({
       env: baseEnv(gameStatePayload()),
@@ -1069,6 +1644,11 @@ describe("scripts/discord-handler.ts", () => {
       rmImpl: mem.rm,
       runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
       runArtifactHygieneImpl: async () => {},
+      persistPrePutReservationImpl: async () => "reservation",
+      clearPostOutcomeReservationImpl: async () => {
+        reservationClears += 1;
+        return "cleared";
+      },
       fetchImpl: async (url: string, init: any) => {
         if (isHost(url, "cdn.discordapp.com")) {
           return {
@@ -1105,6 +1685,64 @@ describe("scripts/discord-handler.ts", () => {
     assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
     assert.match(discordPatch, /cleanup status: succeeded/);
     assert.equal(mem.files.size, 0);
+    assert.equal(reservationClears, 1);
+  });
+
+  it("game-state reports failed reservation cleanup after confirmed R2 deletion", async () => {
+    let discordPatch = "";
+    const r2Methods: string[] = [];
+
+    const code = await mod.runCli({
+      env: baseEnv(gameStatePayload()),
+      nowFn: () => new Date("2026-06-02T06:48:00Z"),
+      readFileImpl: createMemFs().readFile,
+      writeFileImpl: async () => {},
+      mkdirImpl: async () => {},
+      renameImpl: async () => {},
+      rmImpl: async () => {},
+      runGit: async (args) => args[0] === "rev-parse" ? "abc123" : "",
+      runArtifactHygieneImpl: async () => {},
+      persistPrePutReservationImpl: async () => "reservation",
+      clearPostOutcomeReservationImpl: async () => {
+        throw new Error("reservation push rejected");
+      },
+      fetchImpl: async (url: string, init: any) => {
+        if (isHost(url, "cdn.discordapp.com")) {
+          return {
+            ok: true,
+            status: 200,
+            url,
+            headers: createHeaders({ "content-length": "5", "content-type": "image/png" }),
+            arrayBuffer: async () => Buffer.from("abcde"),
+            text: async () => "",
+          };
+        }
+        if (isHost(url, "account123.r2.cloudflarestorage.com")) {
+          r2Methods.push(init.method);
+          if (init.method === "GET") {
+            return {
+              ok: true,
+              status: 200,
+              arrayBuffer: async () => Buffer.from("xxxxx"),
+              text: async () => "",
+            };
+          }
+          return { ok: true, status: init.method === "DELETE" ? 204 : 200, text: async () => "" };
+        }
+        discordPatch = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 1);
+    assert.deepEqual(r2Methods, ["PUT", "GET", "DELETE"]);
+    assert.match(discordPatch, /stfc-game-state\/2026-06-02\/064800000-state\.png/);
+    assert.match(discordPatch, /cleanup status: succeeded/);
+    assert.match(discordPatch, /reservation cleanup failed: reservation push rejected/);
+    assert.match(discordPatch, /verification error: R2 verification failed/);
+    assert.doesNotMatch(discordPatch, /cleanup: pending/);
   });
 
   it("game-state blocks uploads while a preserved R2 reservation exists", async () => {
@@ -1952,6 +2590,7 @@ describe("scripts/discord-handler.ts", () => {
     delete env.CLOUDFLARE_R2_SECRET_ACCESS_KEY;
     const gitCalls: string[] = [];
     const fetchedHosts: string[] = [];
+    const discordMethods: string[] = [];
     let discordPatch = "";
 
     const code = await mod.runCli({
@@ -1963,6 +2602,7 @@ describe("scripts/discord-handler.ts", () => {
       },
       fetchImpl: async (url: string, init: any) => {
         fetchedHosts.push(new URL(url).hostname);
+        discordMethods.push(init.method);
         discordPatch = String(init.body ?? "");
         return { ok: true, status: 200, text: async () => "{}" };
       },
@@ -1973,6 +2613,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(code, 1);
     assert.deepEqual(gitCalls, []);
     assert.deepEqual(fetchedHosts, ["discord.com"]);
+    assert.deepEqual(discordMethods, ["POST"]);
     assert.match(discordPatch, /❌ Missing required R2 env var\(s\): CLOUDFLARE_R2_SECRET_ACCESS_KEY/);
   });
 
@@ -3095,7 +3736,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(gitCalls, [], "a case-variant command must never reach git");
   });
 
-  it("Discord PATCH 5xx causes non-zero exit", async () => {
+  it("Discord POST 5xx causes non-zero exit", async () => {
     const code = await mod.runCli({
       env: baseEnv({ command: "redeem-status", interaction_token: "tok", application_id: "app" }),
       readFileImpl: async () => "line1",
@@ -3134,7 +3775,16 @@ describe("scripts/discord-handler.ts", () => {
     const tmpDir = mkdtempSync(path.join(tmpdir(), "stfc-discord-status-"));
     try {
       const historyPath = path.join(tmpDir, "redeem-history.md");
-      writeFileSync(historyPath, "| 2026-11-25 | Main | Claimed 2 gifts |\n", "utf8");
+      writeFileSync(
+        historyPath,
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-11-25 | 03:00 | Main | Claimed 2 gifts |",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
 
       const text = await mod.resolveResponseText({
         payload: {

@@ -8,6 +8,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
+import { redactMcpString, sanitizeGiftTitle } from "../src/mcp/redact.ts";
 import {
   GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
@@ -342,6 +343,15 @@ const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const MAX_DAILY_BYTES = 100 * 1024 * 1024;
 const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
+const DISCORD_FOLLOWUP_TIMEOUT_MS = 30_000;
+const MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH = 2_000;
+const MAX_REDEEM_HISTORY_SOURCE_LENGTH = 256 * 1024;
+const REDEEM_HISTORY_HEADER = [
+  "Date (UTC)",
+  "Time (UTC)",
+  "Account",
+  "Gifts claimed",
+] as const;
 
 class R2UploadFailureError extends Error {}
 export class R2ExistingObjectError extends R2UploadFailureError {}
@@ -369,7 +379,7 @@ function combineReservationPublicationError(
   key: string,
   cleanupOutcome: string,
 ): R2VerificationFailureError {
-  const original = errorText(originalError, "unknown", 240);
+  const original = errorTextWithoutCleanupDirective(originalError, "unknown", 240);
   const reservation = errorText(reservationError, "unknown", 240);
   return new R2VerificationFailureError(
     `R2 recovery: possibly remaining at ${bucket}/${key}; cleanup status: ${cleanupOutcome}; reservation publication failed: ${reservation}; reconciliation required; save/push error: ${original}`,
@@ -381,6 +391,11 @@ function combineReservationPublicationError(
     },
   );
 }
+
+function withoutCleanupDirective(message: string): string {
+  return message.replace(/;\s*cleanup:\s*[^;]+$/i, "");
+}
+
 function validatePayload(payload: unknown): asserts payload is ValidatedDiscordPayload {
   if (!payload || typeof payload !== "object") {
     throw new Error("client_payload must be a JSON object");
@@ -469,6 +484,19 @@ function errorText(input: unknown, fallback = "unknown", maxLength = 240): strin
   return sanitizeLine(raw, fallback, maxLength);
 }
 
+function errorTextWithoutCleanupDirective(
+  input: unknown,
+  fallback = "unknown",
+  maxLength = 240,
+): string {
+  const raw = input instanceof Error
+    ? input.message
+    : typeof input === "string"
+      ? input
+      : fallback;
+  return errorText(withoutCleanupDirective(raw), fallback, maxLength);
+}
+
 function gitErrorText(input: unknown, fallback = "unknown", maxLength = 240): string {
   const raw = input instanceof Error
     ? input.message
@@ -520,32 +548,143 @@ function validateCdnUrl(rawUrl: string): URL {
   return validateDiscordCdnUrl(rawUrl);
 }
 
+function splitMarkdownRow(line: string): string[] {
+  const inner = line.slice(1, -1);
+  const cells: string[] = [];
+  let current = "";
+  for (let index = 0; index < inner.length; index += 1) {
+    const character = inner[index]!;
+    if (character === "\\" && inner[index + 1] === "|") {
+      current += "|";
+      index += 1;
+    } else if (character === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += character;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function cleanRedeemHistoryField(input: string): string {
+  const normalized = input
+    .normalize("NFKC")
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001F\u007F]/g, " ")
+    .replace(/[@`$<>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return redactMcpString(normalized);
+}
+
+function sanitizeRedeemHistoryField(input: string): string {
+  const clean = sanitizeGiftTitle(
+    redactMcpString(cleanRedeemHistoryField(input)),
+  );
+  return (clean.length > 0 ? clean : "unknown")
+    .replace(/\\/g, "\\\\")
+    .replace(/\|/g, "\\|");
+}
+
+function sanitizeRedeemHistoryGifts(input: string): string {
+  const redactedField = cleanRedeemHistoryField(input);
+  return redactedField
+    .split(",")
+    .map((gift) => sanitizeRedeemHistoryField(gift))
+    .join(", ");
+}
+
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
   const lines = historyContent
+    .slice(0, MAX_REDEEM_HISTORY_SOURCE_LENGTH)
     .split(/\r?\n/)
-    .map((line) => line.trimEnd())
+    .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  if (lines.length === 0) {
-    return "No redemption history is available yet.";
+  const tableDivider = lines.findIndex((line) =>
+    /^\|\s*-{3,}\s*(?:\|\s*-{3,}\s*){3}\|$/.test(line),
+  );
+  if (tableDivider < 1) return "No valid redemption history is available yet.";
+
+  const headerLine = lines[tableDivider - 1]!;
+  const headerCells =
+    headerLine.startsWith("|") && headerLine.endsWith("|")
+      ? splitMarkdownRow(headerLine)
+      : [];
+  if (
+    headerCells.length !== REDEEM_HISTORY_HEADER.length ||
+    headerCells.some(
+      (cell, index) => cell.toLowerCase() !== REDEEM_HISTORY_HEADER[index]!.toLowerCase(),
+    )
+  ) {
+    return "No valid redemption history is available yet.";
   }
 
-  const tableStart = lines.findIndex((line) => line.startsWith("|") && line.endsWith("|"));
-  const tableHeader = tableStart >= 0 ? lines[tableStart] : undefined;
-  const tableDivider = tableStart >= 0 ? lines[tableStart + 1] : undefined;
-  const selected =
-    tableHeader !== undefined && tableDivider?.startsWith("|")
-      ? [
-          tableHeader,
-          tableDivider,
-          ...lines
-            .slice(tableStart + 2)
-            .filter((line) => line.startsWith("|"))
-            .slice(0, maxLines),
-        ]
-      : lines.slice(0, maxLines);
+  const rowLimit = Math.max(0, Math.min(10, Math.trunc(maxLines)));
+  const rows: string[] = [];
+  for (const line of lines.slice(tableDivider + 1)) {
+    if (rows.length >= rowLimit) break;
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
 
-  return ["Latest redeem history:", "```text", ...selected, "```"].join("\n");
+    const cells = splitMarkdownRow(line);
+    if (cells.length !== 4) continue;
+    const [dateUtc, timeUtc, account, gifts] = cells as [string, string, string, string];
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateUtc) ||
+      !/^\d{2}:\d{2}$/.test(timeUtc) ||
+      account.length === 0 ||
+      gifts.length === 0
+    ) {
+      continue;
+    }
+
+    const timestamp = `${dateUtc}T${timeUtc}:00.000Z`;
+    const timestampMs = Date.parse(timestamp);
+    if (
+      !Number.isFinite(timestampMs) ||
+      new Date(timestampMs).toISOString().slice(0, 16) !== timestamp.slice(0, 16)
+    ) {
+      continue;
+    }
+
+    rows.push(
+      `| ${dateUtc} | ${timeUtc} | ${sanitizeRedeemHistoryField(account)} | ${sanitizeRedeemHistoryGifts(gifts)} |`,
+    );
+  }
+
+  if (rows.length === 0) return "No redemption history is available yet.";
+
+  const header = [
+    "Latest redeem history:",
+    "```text",
+    `| ${REDEEM_HISTORY_HEADER.join(" | ")} |`,
+    "| --- | --- | --- | --- |",
+  ].join("\n");
+  const closingFence = "```";
+  let visibleRows = rows;
+  let omitted = 0;
+  while (visibleRows.length > 0) {
+    omitted = rows.length - visibleRows.length;
+    const omissionNotice =
+      omitted > 0 ? `… ${omitted} redemption row${omitted === 1 ? "" : "s"} omitted.` : "";
+    const content = [
+      header,
+      ...visibleRows,
+      ...(omissionNotice ? [omissionNotice] : []),
+      closingFence,
+    ].join("\n");
+    if (content.length <= MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH) return content;
+    visibleRows = visibleRows.slice(0, -1);
+  }
+
+  omitted = rows.length;
+  return [
+    header,
+    `… ${omitted} redemption row${omitted === 1 ? "" : "s"} omitted.`,
+    closingFence,
+  ].join("\n");
 }
 
 async function triggerRedeemWorkflow({
@@ -609,13 +748,14 @@ async function triggerRedeemWorkflow({
   throw new Error("Redeem workflow dispatch succeeded, but run ID was not discoverable yet");
 }
 
-async function postDiscordFollowup({
+export async function postDiscordFollowup({
   applicationId,
   interactionToken,
   content,
   botToken,
   fetchImpl = fetch,
   allowedMentions,
+  timeoutMs = DISCORD_FOLLOWUP_TIMEOUT_MS,
 }: {
   applicationId: string;
   interactionToken: string;
@@ -623,32 +763,55 @@ async function postDiscordFollowup({
   botToken: string;
   fetchImpl?: DiscordFetchImpl;
   allowedMentions?: Record<string, unknown>;
+  timeoutMs?: number;
 }): Promise<unknown> {
-  const url = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}/messages/@original`;
-  const response = await fetchImpl(url, {
-    method: "PATCH",
-    headers: {
-      Authorization: `Bot ${botToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ content, ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}) }),
-  });
-
-  const bodyText: string = await response.text();
-  let parsed: Record<string, unknown> | null;
+  const url = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const safeContent = content
+    .replace(/\u0000/g, "")
+    .slice(0, MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH);
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : null;
-  } catch {
-    parsed = null;
-  }
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        "Content-Type": "application/json",
+      },
+      // codeql[js/file-access-to-http] - Only this intended request-body sink receives file-backed redeem history, after strict four-column/date validation, secret redaction, Markdown escaping, a ten-row limit, and the 2,000-character Discord cap.
+      body: JSON.stringify({
+        content: safeContent,
+        ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}),
+      }),
+      signal: controller.signal,
+    });
 
-  if (!response.ok) {
+    if (response.ok) {
+      return;
+    }
+
+    const bodyText: string = await response.text();
+    let parsed: Record<string, unknown> | null;
+    try {
+      parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
+    }
+
     const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
-    const code = parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
-    throw new Error(`Discord PATCH failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`);
+    const code =
+      parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
+    throw new Error(
+      `Discord POST failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
+    );
+  } catch (error: unknown) {
+    if (controller.signal.aborted) {
+      throw new Error(`Discord POST timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-
-  return parsed;
 }
 
 async function downloadDiscordAttachment({
@@ -1924,16 +2087,27 @@ async function handleGameStateCommand({
     if (preUploadReservationPublished) {
       const uploadMessage = uploadError instanceof Error ? uploadError.message : String(uploadError);
       if (!/outcome uncertain|possible object at/i.test(uploadMessage)) {
-        await clearPostOutcomeReservationImpl({
-          r2Key,
-          ref,
-          runGit,
-          readFileImpl,
-          writeFileImpl,
-          renameImpl,
-          runArtifactHygieneImpl,
-          reconcileAutomationStateImpl,
-        });
+        try {
+          await clearPostOutcomeReservationImpl({
+            r2Key,
+            ref,
+            runGit,
+            readFileImpl,
+            writeFileImpl,
+            renameImpl,
+            runArtifactHygieneImpl,
+            reconcileAutomationStateImpl,
+          });
+        } catch (cleanupError: unknown) {
+          throw new R2VerificationFailureError(
+            `R2 upload failed for target ${r2Config.bucket}/${r2Key}; reservation cleanup failed: ${errorText(cleanupError, "cleanup failed", 240)}; reconciliation required; upload error: ${errorText(uploadError, "upload failed", 240)}`,
+            {
+              recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+              cleanupOutcome: "failed",
+              cause: new AggregateError([uploadError, cleanupError]),
+            },
+          );
+        }
       }
     }
     throw uploadError;
@@ -2012,6 +2186,7 @@ async function handleGameStateCommand({
         },
       );
     }
+    const verificationFailure = errorTextWithoutCleanupDirective(error, "unknown", 240);
     try {
       await deleteR2Object({
         config: r2Config,
@@ -2020,8 +2195,6 @@ async function handleGameStateCommand({
         now: nowFn(),
       });
     } catch (cleanupError: unknown) {
-      const verificationFailure =
-        errorText(error, "unknown", 240);
       const cleanupFailure =
         errorText(cleanupError, "unknown", 240);
       try {
@@ -2086,19 +2259,30 @@ async function handleGameStateCommand({
       );
     }
     if (preUploadReservationPublished) {
-      await clearPostOutcomeReservationImpl({
-        r2Key,
-        ref,
-        runGit,
-        readFileImpl,
-        writeFileImpl,
-        renameImpl,
-        runArtifactHygieneImpl,
-        reconcileAutomationStateImpl,
-      });
+      try {
+        await clearPostOutcomeReservationImpl({
+          r2Key,
+          ref,
+          runGit,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+          runArtifactHygieneImpl,
+          reconcileAutomationStateImpl,
+        });
+      } catch (reservationError: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reservation cleanup failed: ${errorText(reservationError, "cleanup failed", 240)}; reconciliation required; verification error: ${verificationFailure}`,
+          {
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "succeeded",
+            cause: new AggregateError([error, reservationError]),
+          },
+        );
+      }
     }
     throw new R2VerificationFailureError(
-      `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation: complete; verification error: ${errorText(error, "unknown", 240)}`,
+      `R2 recovery: object location ${r2Config.bucket}/${r2Key}; cleanup status: succeeded; reconciliation: complete; verification error: ${verificationFailure}`,
       {
         recoveryLocation: `${r2Config.bucket}/${r2Key}`,
         cleanupOutcome: "succeeded",
@@ -2196,16 +2380,28 @@ async function handleGameStateCommand({
     }
     commitPushed = true;
     if (preUploadReservationPublished) {
-      await clearPostOutcomeReservationImpl({
-        r2Key,
-        ref,
-        runGit,
-        readFileImpl,
-        writeFileImpl,
-        renameImpl,
-        runArtifactHygieneImpl,
-        reconcileAutomationStateImpl,
-      });
+      try {
+        await clearPostOutcomeReservationImpl({
+          r2Key,
+          ref,
+          runGit,
+          readFileImpl,
+          writeFileImpl,
+          renameImpl,
+          runArtifactHygieneImpl,
+          reconcileAutomationStateImpl,
+        });
+      } catch (reservationError: unknown) {
+        throw new R2VerificationFailureError(
+          `R2 capture published at ${r2Config.bucket}/${r2Key}, but reservation cleanup failed: ${errorText(reservationError, "cleanup failed", 240)}; reconciliation required; manifest: ${manifestPath}`,
+          {
+            preserveObject: true,
+            recoveryLocation: `${r2Config.bucket}/${r2Key}`,
+            cleanupOutcome: "not attempted",
+            cause: reservationError,
+          },
+        );
+      }
     }
   } catch (error: unknown) {
     if (
@@ -2494,6 +2690,7 @@ export async function runCli({
   stderr = process.stderr,
 }: RunCliOptions = {}): Promise<number> {
   let payload: DiscordClientPayload | undefined;
+  let completedResponseText: string | undefined;
   try {
     if (!env["DISCORD_BOT_TOKEN"]) {
       throw new Error("DISCORD_BOT_TOKEN env var not set");
@@ -2519,7 +2716,7 @@ export async function runCli({
     const historyPath = env["REDEEM_HISTORY_PATH"] || "docs/redeem-history.md";
     const r2Config = payload.command === "game-state" ? r2ConfigFromEnv(env) : undefined;
 
-    const responseText = await resolveResponseText({
+    completedResponseText = await resolveResponseText({
       payload,
       repo,
       workflowRef,
@@ -2545,7 +2742,7 @@ export async function runCli({
     await postDiscordFollowup({
       applicationId: payload.application_id,
       interactionToken: payload.interaction_token,
-      content: responseText,
+      content: completedResponseText,
       botToken: env["DISCORD_BOT_TOKEN"],
       fetchImpl,
       allowedMentions: { parse: [] },
@@ -2564,16 +2761,23 @@ export async function runCli({
       payload.interaction_token
     ) {
       try {
+        const deliveryUnconfirmed = completedResponseText !== undefined;
         await postDiscordFollowup({
           applicationId: payload.application_id,
           interactionToken: payload.interaction_token,
-          content: `❌ ${sanitizeLine(
-            message,
-            "command failed",
-            error instanceof R2UploadFailureError || error instanceof R2VerificationFailureError
-              ? 1800
-              : 120,
-          )}`,
+          content: deliveryUnconfirmed
+            ? `⚠️ Command completed, but Discord delivery is unconfirmed: ${sanitizeLine(
+                message,
+                "delivery failed",
+                160,
+              )}\nCheck Actions before retrying; the operation may have completed.\n${completedResponseText}`
+            : `❌ ${sanitizeLine(
+                message,
+                "command failed",
+                error instanceof R2UploadFailureError || error instanceof R2VerificationFailureError
+                  ? 1800
+                  : 120,
+              )}`,
           botToken: env["DISCORD_BOT_TOKEN"],
           fetchImpl,
           allowedMentions: { parse: [] },

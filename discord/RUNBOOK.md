@@ -427,8 +427,8 @@ This streams live logs from the Worker. When you invoke a slash command in Disco
 - No routine success log is required; the Worker returns the deferred response and
   dispatches silently after verification.
 - `gh dispatch failed: <status>` or `gh dispatch threw: <error-name>` if the
-  GitHub dispatch fails. The Worker then best-effort edits the original
-  interaction with a retry/check-Actions message.
+  GitHub dispatch fails. The Worker then best-effort reports a confirmed
+  rejection or an explicit unconfirmed-dispatch marker.
 - `discord dispatch-failure follow-up failed: <status>` or
   `discord dispatch-failure follow-up threw: <error-name>` if that recovery
   message could not be delivered.
@@ -459,11 +459,15 @@ Use Discord's slash-command picker to attach one file and optionally add a capti
 The `file` option is required; `note` is optional and is truncated to 200 characters by the Worker. The handler sanitizes and truncates the persisted note to 120 characters. The command is registered with `default_member_permissions: "8"` (Administrator) as Discord's default command permission. Server administrators can override that permission for other users or roles; the Worker checks the guild allowlist, not the invoking user's permissions. Both the Worker and the handler fail closed unless the server's guild ID is in `ALLOWED_GUILD_IDS`. The attachment URL must use `cdn.discordapp.com` or `media.discordapp.net`; the handler downloads it without a Bot authorization header. Although the command description advertises images and videos, the current Worker and handler do not enforce a MIME-type allowlist.
 
 The Worker acknowledges the interaction, then dispatches it to GitHub Actions.
-If that dispatch returns an error or throws, the Worker edits the original
-Discord interaction with a best-effort message asking the operator to check
-Actions before retrying; no handler success or upload should be inferred from
-the initial deferred acknowledgement. For new captures, the handler uploads the
-binary to private Cloudflare R2 and commits only metadata on the
+The dispatch request has an 8-second deadline. A confirmed GitHub 4xx
+rejection updates the original Discord interaction, with a short bounded retry
+for the acknowledgement race. A timeout, network exception, or 5xx response is
+ambiguous, so the Worker writes a stable unconfirmed-dispatch marker through
+the interaction webhook. If the handler still runs, it reads that marker and
+posts its manifest or failure as a separate follow-up instead of replacing the
+warning. Both Discord reports are best-effort. No handler success or upload
+should be inferred from the initial deferred acknowledgement.
+For new captures, the handler uploads the binary to private Cloudflare R2 and commits only metadata on the
 `automation-state` branch (not `main`). The successful reply links to the daily
 manifest at the saved commit and includes the object's R2 key:
 
@@ -546,6 +550,10 @@ Do not run a live upload or change R2 configuration unless the repository owner 
 7. A failed unauthorized guild dispatch and a metadata/push or R2 failure result, if those paths are included in the operator acceptance run.
 
 Keep the evidence in an issue artifact or approved operational record rather than committing the uploaded media or private credentials to git. No simulated-only result closes production acceptance.
+Unit tests, local fakes, dry-run handler calls, source inspection, and GitHub
+CI on the source branch are code verification only; none prove production
+Worker deployment, Discord command registration, R2 provisioning/access,
+workflow execution, byte durability, or the live follow-up response.
 
 **Size limits and alerts**
 
