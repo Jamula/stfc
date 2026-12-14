@@ -8,6 +8,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
+import { sanitizeGiftTitle } from "../src/mcp/redact.ts";
 import {
   GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
@@ -343,6 +344,14 @@ const MAX_DAILY_BYTES = 100 * 1024 * 1024;
 const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
 const DISCORD_FOLLOWUP_TIMEOUT_MS = 30_000;
+const MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH = 2_000;
+const MAX_REDEEM_HISTORY_SOURCE_LENGTH = 256 * 1024;
+const REDEEM_HISTORY_HEADER = [
+  "Date (UTC)",
+  "Time (UTC)",
+  "Account",
+  "Gifts claimed",
+] as const;
 
 class R2UploadFailureError extends Error {}
 export class R2ExistingObjectError extends R2UploadFailureError {}
@@ -539,32 +548,98 @@ function validateCdnUrl(rawUrl: string): URL {
   return validateDiscordCdnUrl(rawUrl);
 }
 
+function splitMarkdownRow(line: string): string[] {
+  const inner = line.slice(1, -1);
+  const cells: string[] = [];
+  let current = "";
+  for (let index = 0; index < inner.length; index += 1) {
+    const character = inner[index]!;
+    if (character === "\\" && inner[index + 1] === "|") {
+      current += "|";
+      index += 1;
+    } else if (character === "|") {
+      cells.push(current.trim());
+      current = "";
+    } else {
+      current += character;
+    }
+  }
+  cells.push(current.trim());
+  return cells;
+}
+
+function sanitizeRedeemHistoryField(input: string): string {
+  return sanitizeLine(sanitizeGiftTitle(input), "unknown", 120).replace(/\|/g, "\\|");
+}
+
 function formatRedeemStatus(historyContent: string, maxLines = 10): string {
   const lines = historyContent
+    .slice(0, MAX_REDEEM_HISTORY_SOURCE_LENGTH)
     .split(/\r?\n/)
-    .map((line) => line.trimEnd())
+    .map((line) => line.trim())
     .filter((line) => line.length > 0);
 
-  if (lines.length === 0) {
-    return "No redemption history is available yet.";
+  const tableDivider = lines.findIndex((line) =>
+    /^\|\s*-{3,}\s*(?:\|\s*-{3,}\s*){3}\|$/.test(line),
+  );
+  if (tableDivider < 1) return "No valid redemption history is available yet.";
+
+  const headerLine = lines[tableDivider - 1]!;
+  const headerCells =
+    headerLine.startsWith("|") && headerLine.endsWith("|")
+      ? splitMarkdownRow(headerLine)
+      : [];
+  if (
+    headerCells.length !== REDEEM_HISTORY_HEADER.length ||
+    headerCells.some(
+      (cell, index) => cell.toLowerCase() !== REDEEM_HISTORY_HEADER[index]!.toLowerCase(),
+    )
+  ) {
+    return "No valid redemption history is available yet.";
   }
 
-  const tableStart = lines.findIndex((line) => line.startsWith("|") && line.endsWith("|"));
-  const tableHeader = tableStart >= 0 ? lines[tableStart] : undefined;
-  const tableDivider = tableStart >= 0 ? lines[tableStart + 1] : undefined;
-  const selected =
-    tableHeader !== undefined && tableDivider?.startsWith("|")
-      ? [
-          tableHeader,
-          tableDivider,
-          ...lines
-            .slice(tableStart + 2)
-            .filter((line) => line.startsWith("|"))
-            .slice(0, maxLines),
-        ]
-      : lines.slice(0, maxLines);
+  const rowLimit = Math.max(0, Math.min(10, Math.trunc(maxLines)));
+  const rows: string[] = [];
+  for (const line of lines.slice(tableDivider + 1)) {
+    if (rows.length >= rowLimit) break;
+    if (!line.startsWith("|") || !line.endsWith("|")) continue;
 
-  return ["Latest redeem history:", "```text", ...selected, "```"].join("\n");
+    const cells = splitMarkdownRow(line);
+    if (cells.length !== 4) continue;
+    const [dateUtc, timeUtc, account, gifts] = cells as [string, string, string, string];
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateUtc) ||
+      !/^\d{2}:\d{2}$/.test(timeUtc) ||
+      account.length === 0 ||
+      gifts.length === 0
+    ) {
+      continue;
+    }
+
+    const timestamp = `${dateUtc}T${timeUtc}:00.000Z`;
+    const timestampMs = Date.parse(timestamp);
+    if (
+      !Number.isFinite(timestampMs) ||
+      new Date(timestampMs).toISOString().slice(0, 16) !== timestamp.slice(0, 16)
+    ) {
+      continue;
+    }
+
+    rows.push(
+      `| ${dateUtc} | ${timeUtc} | ${sanitizeRedeemHistoryField(account)} | ${sanitizeRedeemHistoryField(gifts)} |`,
+    );
+  }
+
+  if (rows.length === 0) return "No redemption history is available yet.";
+
+  return [
+    "Latest redeem history:",
+    "```text",
+    `| ${REDEEM_HISTORY_HEADER.join(" | ")} |`,
+    "| --- | --- | --- | --- |",
+    ...rows,
+    "```",
+  ].join("\n");
 }
 
 async function triggerRedeemWorkflow({
@@ -646,9 +721,13 @@ export async function postDiscordFollowup({
   timeoutMs?: number;
 }): Promise<unknown> {
   const url = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const safeContent = content
+    .replace(/\u0000/g, "")
+    .slice(0, MAX_DISCORD_FOLLOWUP_CONTENT_LENGTH);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
+    // codeql[js/file-access-to-http] - redeem-status content is restricted to a validated four-column history schema, redacted and capped at ten rows; all Discord content is also capped at 2,000 characters at this intended outbound boundary.
     const response = await fetchImpl(url, {
       method: "POST",
       headers: {
@@ -656,7 +735,7 @@ export async function postDiscordFollowup({
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        content,
+        content: safeContent,
         ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}),
       }),
       signal: controller.signal,

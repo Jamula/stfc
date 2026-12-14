@@ -655,6 +655,7 @@ describe("/game-state command", () => {
     const r2Objects = new Map<string, Buffer>();
     const gitCalls: Array<{ args: string[]; stdin?: string }> = [];
     const files = new Map<string, Buffer | string>();
+    const discordCalls: Array<{ url: string; method: string | undefined; body: string }> = [];
     let discordPatch = "";
     let dispatchedPayload: Record<string, unknown> | undefined;
 
@@ -781,12 +782,8 @@ describe("/game-state command", () => {
           return { ok: true, status: 200, text: async () => "" };
         }
         if (parsed.hostname === "discord.com") {
-          const clientPayload = (dispatchedPayload as { client_payload: Record<string, string> }).client_payload;
-          expect(init.method).toBe("POST");
-          expect(url).toBe(
-            `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}`,
-          );
           discordPatch = typeof init.body === "string" ? init.body : "";
+          discordCalls.push({ url, method: init.method, body: discordPatch });
           return { ok: true, status: 200, text: async () => "{}" };
         }
         throw new Error(`unexpected URL: ${url}`);
@@ -796,6 +793,13 @@ describe("/game-state command", () => {
     });
 
     expect(code).toBe(0);
+    const clientPayload = (
+      dispatchedPayload as { client_payload: Record<string, string> }
+    ).client_payload;
+    expect(discordCalls.map(({ method }) => method)).toEqual(["POST"]);
+    expect(discordCalls.map(({ url }) => url)).toEqual([
+      `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}`,
+    ]);
     expect(r2Objects.size).toBe(1);
 
     const [r2Location, retrievedBytes] = [...r2Objects.entries()][0];

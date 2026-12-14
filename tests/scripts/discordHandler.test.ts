@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 import { tmpdir } from "node:os";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -341,11 +342,11 @@ describe("scripts/discord-handler.ts", () => {
       env: baseEnv({ command: "redeem-status", interaction_token: "tok", application_id: "app" }),
       readFileImpl: async () => [
         "# Redeem history",
-        "| Date | Gift |",
-        "| --- | --- |",
-        "| newest | chest |",
-        "| older | chest |",
-        "| oldest | chest |",
+        "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+        "| --- | --- | --- | --- |",
+        "| 2026-12-03 | 03:00 | main | newest chest |",
+        "| 2026-12-02 | 03:00 | main | older chest |",
+        "| 2026-12-01 | 03:00 | main | oldest chest |",
       ].join("\n"),
       runGh: async () => "",
       runGit: async (args) => {
@@ -366,15 +367,52 @@ describe("scripts/discord-handler.ts", () => {
 
     assert.equal(code, 0, stderr.text());
     assert.match(postedBody, /Latest redeem history:/);
-    assert.match(postedBody, /newest/);
-    assert.ok(postedBody.indexOf("newest") < postedBody.indexOf("oldest"));
+    assert.match(postedBody, /newest chest/);
+    assert.ok(postedBody.indexOf("newest chest") < postedBody.indexOf("oldest chest"));
     // /redeem-status may only be exempted from the shared writer lock if it never writes
     // automation-state itself — prove it here instead of just asserting it.
     assert.deepEqual(gitCalls, [], "redeem-status must not touch git at all");
   });
 
   it("always posts handler success without preflight lookup races", async () => {
-    for (const scenario of ["lookup rejection", "invalid content", "stale original"]) {
+    const lookupScenarios = [
+      {
+        name: "failed lookup",
+        response: async () => {
+          throw new Error("original lookup failed");
+        },
+      },
+      {
+        name: "malformed lookup",
+        response: async () => ({
+          ok: true,
+          status: 200,
+          text: async () => "not json",
+        }),
+      },
+      {
+        name: "marker-bearing lookup",
+        response: async () => ({
+          ok: true,
+          status: 200,
+          text: async () =>
+            JSON.stringify({ content: `${DISPATCH_UNCONFIRMED_PREFIX} check Actions first.` }),
+        }),
+      },
+      {
+        name: "marker-bearing error lookup",
+        response: async () => ({
+          ok: false,
+          status: 503,
+          text: async () =>
+            JSON.stringify({
+              message: `${DISPATCH_UNCONFIRMED_PREFIX} temporarily unavailable`,
+            }),
+        }),
+      },
+    ];
+
+    for (const scenario of lookupScenarios) {
       const discordCalls: Array<{ url: string; method: string; body: string }> = [];
       const code = await mod.runCli({
         env: baseEnv({
@@ -382,37 +420,72 @@ describe("scripts/discord-handler.ts", () => {
           interaction_token: "tok",
           application_id: "app",
         }),
-        readFileImpl: async () => "# Redeem history\n| newest | chest |",
+        readFileImpl: async () =>
+          [
+            "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+            "| --- | --- | --- | --- |",
+            "| 2026-12-03 | 03:00 | main | newest chest |",
+          ].join("\n"),
         runGit: async () => "",
         fetchImpl: async (url: string, init: any) => {
-          if (init.method === "GET") {
-            if (scenario === "lookup rejection") throw new Error("original lookup failed");
-            return {
-              ok: true,
-              status: 200,
-              text: async () => scenario === "invalid content" ? "not json" : JSON.stringify({ content: "" }),
-            };
-          }
           discordCalls.push({
             url,
             method: init.method,
             body: String(init.body ?? ""),
           });
+          if (init.method === "GET") {
+            return await scenario.response();
+          }
           return { ok: true, status: 200, text: async () => "{}" };
         },
         stdout: makeStdout().stream,
         stderr: makeStdout().stream,
       });
 
-      assert.equal(code, 0, scenario);
-      assert.deepEqual(discordCalls.map((call) => call.method), ["POST"], scenario);
+      assert.equal(code, 0, scenario.name);
+      assert.deepEqual(discordCalls.map((call) => call.method), ["POST"], scenario.name);
       assert.equal(
         discordCalls[0]?.url,
         "https://discord.com/api/v10/webhooks/app/tok",
-        scenario,
+        scenario.name,
       );
-      assert.match(discordCalls[0]?.body ?? "", /Latest redeem history/, scenario);
+      assert.match(discordCalls[0]?.body ?? "", /Latest redeem history/, scenario.name);
     }
+  });
+
+  it("allowlists and redacts redeem-history rows before posting", async () => {
+    const fakeToken = "abcdefgh.abcdefgh.12345678";
+    let postedBody = "";
+    const code = await mod.runCli({
+      env: baseEnv({
+        command: "redeem-status",
+        interaction_token: "tok",
+        application_id: "app",
+      }),
+      readFileImpl: async () =>
+        [
+          "TOP SECRET FILE CONTENT",
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          `| 2026-12-03 | 03:00 | main | Daily Chest ${fakeToken}, player_id=999888777 |`,
+          "| 2026-02-30 | 03:00 | main | invalid date secret |",
+          "| not-a-date | 03:00 | main | invalid row secret |",
+        ].join("\n"),
+      fetchImpl: async (_url, init: any) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+      stdout: makeStdout().stream,
+      stderr: makeStdout().stream,
+    });
+
+    assert.equal(code, 0);
+    const content = JSON.parse(postedBody).content as string;
+    assert.match(content, /Daily Chest/);
+    assert.doesNotMatch(content, /TOP SECRET|invalid date secret|invalid row secret/);
+    assert.doesNotMatch(content, /abcdefgh|999888777/);
+    assert.match(content, /\[REDACTED-JWT\]/);
+    assert.match(content, /player_id=\[REDACTED-ID\]/);
   });
 
   it("rejects non-successful Discord follow-up POSTs", async () => {
@@ -462,6 +535,22 @@ describe("scripts/discord-handler.ts", () => {
     );
   });
 
+  it("bounds Discord follow-up payload content", async () => {
+    let postedBody = "";
+    await mod.postDiscordFollowup({
+      applicationId: "app",
+      interactionToken: "tok",
+      content: "x".repeat(2_001),
+      botToken: "secret",
+      fetchImpl: async (_url, init) => {
+        postedBody = String(init.body ?? "");
+        return { ok: true, status: 200, text: async () => "{}" };
+      },
+    });
+
+    assert.equal((JSON.parse(postedBody).content as string).length, 2_000);
+  });
+
   it("sends a separate failure report after an ambiguous follow-up rejection", async () => {
     const posts: Array<{ url: string; body: string }> = [];
     const code = await mod.runCli({
@@ -470,7 +559,12 @@ describe("scripts/discord-handler.ts", () => {
         interaction_token: "tok",
         application_id: "app",
       }),
-      readFileImpl: async () => "# Redeem history\n| newest | chest |",
+      readFileImpl: async () =>
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-12-03 | 03:00 | main | newest chest |",
+        ].join("\n"),
       runGit: async () => "",
       fetchImpl: async (url: string, init: any) => {
         assert.equal(init.method, "POST");
@@ -3507,7 +3601,16 @@ describe("scripts/discord-handler.ts", () => {
     const tmpDir = mkdtempSync(path.join(tmpdir(), "stfc-discord-status-"));
     try {
       const historyPath = path.join(tmpDir, "redeem-history.md");
-      writeFileSync(historyPath, "| 2026-11-25 | Main | Claimed 2 gifts |\n", "utf8");
+      writeFileSync(
+        historyPath,
+        [
+          "| Date (UTC) | Time (UTC) | Account | Gifts claimed |",
+          "| --- | --- | --- | --- |",
+          "| 2026-11-25 | 03:00 | Main | Claimed 2 gifts |",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
 
       const text = await mod.resolveResponseText({
         payload: {
