@@ -185,7 +185,7 @@ const scheduled = [
   },
 ] as const;
 
-describe("automation-state scheduled workflow contract", () => {
+describe("automation-state account-token workflow contract", () => {
   it("keeps the Discord monitor manual-only until Azure OIDC is configured", () => {
     assert.match(monitorSource, /^\s{2}workflow_dispatch:/m);
     assert.doesNotMatch(monitorSource, /^\s{2}schedule:/m);
@@ -203,7 +203,7 @@ describe("automation-state scheduled workflow contract", () => {
     assert.deepEqual(result, { missing: [], invalid: [] });
   });
 
-  it("documents the canonical token store and each scheduled workflow's fallback boundary", () => {
+  it("documents the canonical token store and each account-token workflow's fallback boundary", () => {
     const redeemRow = tokenStoreDocs.split(/\r?\n/).find(
       (line) => line.startsWith("| `redeem.yml` |"),
     );
@@ -227,7 +227,7 @@ describe("automation-state scheduled workflow contract", () => {
     );
     assert.match(
       readme,
-      /canonical hosted account-token source\s+for both scheduled workflows is private Azure Blob Storage through GitHub OIDC/i,
+      /canonical hosted account-token source\s+for scheduled redemption and the manual Discord monitor is private Azure Blob\s+Storage through GitHub OIDC/i,
     );
     assert.doesNotMatch(
       readme,
@@ -482,7 +482,7 @@ describe("automation-state scheduled workflow contract", () => {
     );
   });
 
-  it("both scheduled workflows merge main promo seeds with operational state", () => {
+  it("account-token workflows merge main promo seeds with operational state", () => {
     for (const workflow of [redeem, monitor]) {
       const restore = namedStep(
         workflow,
@@ -698,7 +698,7 @@ describe("shared stfc-gift-redeemer writer queue contract", () => {
     }
   });
 
-  it("the scheduled writers declare byte-identical group and queue values", () => {
+  it("the account-token writers declare byte-identical group and queue values", () => {
     const scheduledWriters: Array<[string, Workflow]> = [
       ["redeem.yml", redeem],
       ["discord-monitor.yml", monitor],

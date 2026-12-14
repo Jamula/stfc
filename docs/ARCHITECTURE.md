@@ -91,7 +91,7 @@ flowchart LR
 | Subsystem | Lives in | Triggered by | Owns |
 |---|---|---|---|
 | **Gift Redeemer** | `src/skills/runAll.ts`, `src/api/`, `src/lib/` | `redeem.yml` (`*/10 * * * *`) | STFC web-store API claims, exit-code semantics, `automation-state` history/cache updates |
-| **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Future authenticated SWA gateway (`/api/token-session/*`); local `npm run recover-auth` today | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay; no Azure resource is currently provisioned |
+| **Token Store & Browser Relay** | `pwa-token-api/`, `pwa-browser/` | Future authenticated SWA gateway (`/api/token-session/*`); local `.env` recovery with `npm run recover-auth` today | ETag-conditioned Azure Blob `accounts.json` updates, live gift-endpoint validation, isolated Playwright login/OTP relay; no Azure resource is currently provisioned |
 | **Discord Monitor** | `src/discord/`, `src/digest/` | Manual `discord-monitor.yml` until Azure OIDC is configured | Configured-channel ingest, promo codes, digests, `!crew` commands |
 | **Crew Optimizer & RAG** | `src/crew/`, `src/skills/` | Local CLI and Discord monitor | Roster, optimization scoring, progression, local embedding RAG |
 | **Roster Screenshot Sync** | `src/crew/ocr.ts`, `src/crew/r2Capture.ts`, `src/skills/rosterSync.ts` | Manual `roster-sync.yml` | R2-backed OCR extraction, roster diff/overwrite, and draft-only PR creation |
@@ -104,8 +104,9 @@ flowchart LR
 The `0.1.0` repository baseline contains six deployable runtime surfaces across
 GitHub Actions, Azure, and Cloudflare, using the orphan `automation-state` Git
 branch as its mutable operational store. The `2026-12-11` TCO audit found the
-SWA, Blob, and Container App surfaces unprovisioned; local token recovery is the
-active zero-cost path. Candidate simplification work tracked under `#453`
+SWA, Blob, and Container App surfaces unprovisioned; local token recovery for
+the CLI is the active zero-cost path, but it does not update a hosted token
+source. Candidate simplification work tracked under `#453`
 (read-only companion MCP server) and `#455` (hosting/CI/token-service TCO
 consolidation) evaluates collapsing those boundaries into a single edge or
 `.NET LTS` host with managed state — **proposed roadmap architecture only, not
