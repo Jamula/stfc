@@ -782,9 +782,9 @@ describe("/game-state command", () => {
         }
         if (parsed.hostname === "discord.com") {
           const clientPayload = (dispatchedPayload as { client_payload: Record<string, string> }).client_payload;
-          expect(init.method).toBe("PATCH");
+          expect(init.method).toBe("POST");
           expect(url).toBe(
-            `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}/messages/@original`,
+            `https://discord.com/api/v10/webhooks/${clientPayload.application_id}/${clientPayload.interaction_token}`,
           );
           discordPatch = typeof init.body === "string" ? init.body : "";
           return { ok: true, status: 200, text: async () => "{}" };

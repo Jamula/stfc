@@ -8,7 +8,6 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
-import { DISPATCH_UNCONFIRMED_PREFIX } from "../shared/discord-interaction.ts";
 import {
   GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
@@ -343,6 +342,7 @@ const MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024;
 const MAX_DAILY_BYTES = 100 * 1024 * 1024;
 const MAX_DAILY_FILES = 20;
 const R2_REQUEST_TIMEOUT_MS = 30_000;
+const DISCORD_FOLLOWUP_TIMEOUT_MS = 30_000;
 
 class R2UploadFailureError extends Error {}
 export class R2ExistingObjectError extends R2UploadFailureError {}
@@ -628,13 +628,14 @@ async function triggerRedeemWorkflow({
   throw new Error("Redeem workflow dispatch succeeded, but run ID was not discoverable yet");
 }
 
-async function postDiscordFollowup({
+export async function postDiscordFollowup({
   applicationId,
   interactionToken,
   content,
   botToken,
   fetchImpl = fetch,
   allowedMentions,
+  timeoutMs = DISCORD_FOLLOWUP_TIMEOUT_MS,
 }: {
   applicationId: string;
   interactionToken: string;
@@ -642,57 +643,51 @@ async function postDiscordFollowup({
   botToken: string;
   fetchImpl?: DiscordFetchImpl;
   allowedMentions?: Record<string, unknown>;
+  timeoutMs?: number;
 }): Promise<unknown> {
-  const webhookUrl = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
-  const originalUrl = `${webhookUrl}/messages/@original`;
-  let sendAsSeparateFollowup = false;
+  const url = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const originalResponse = await fetchImpl(originalUrl, {
-      method: "GET",
-      headers: { Authorization: `Bot ${botToken}` },
+    const response = await fetchImpl(url, {
+      method: "POST",
+      headers: {
+        Authorization: `Bot ${botToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        content,
+        ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}),
+      }),
+      signal: controller.signal,
     });
-    if (originalResponse.ok) {
-      const original = await originalResponse.text();
-      const parsedOriginal: unknown = original ? JSON.parse(original) : null;
-      sendAsSeparateFollowup =
-        !!parsedOriginal &&
-        typeof parsedOriginal === "object" &&
-        "content" in parsedOriginal &&
-        typeof parsedOriginal.content === "string" &&
-        parsedOriginal.content.startsWith(DISPATCH_UNCONFIRMED_PREFIX);
+
+    const bodyText: string = await response.text();
+    let parsed: Record<string, unknown> | null;
+    try {
+      parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : null;
+    } catch {
+      parsed = null;
     }
-  } catch {
-    sendAsSeparateFollowup = false;
+
+    if (!response.ok) {
+      const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
+      const code =
+        parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
+      throw new Error(
+        `Discord POST failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
+      );
+    }
+
+    return parsed;
+  } catch (error: unknown) {
+    if (controller.signal.aborted) {
+      throw new Error(`Discord POST timed out after ${timeoutMs}ms`);
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
   }
-
-  const url = sendAsSeparateFollowup ? webhookUrl : originalUrl;
-  const method = sendAsSeparateFollowup ? "POST" : "PATCH";
-  const response = await fetchImpl(url, {
-    method,
-    headers: {
-      Authorization: `Bot ${botToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ content, ...(allowedMentions ? { allowed_mentions: allowedMentions } : {}) }),
-  });
-
-  const bodyText: string = await response.text();
-  let parsed: Record<string, unknown> | null;
-  try {
-    parsed = bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : null;
-  } catch {
-    parsed = null;
-  }
-
-  if (!response.ok) {
-    const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
-    const code = parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
-    throw new Error(
-      `Discord ${method} failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
-    );
-  }
-
-  return parsed;
 }
 
 async function downloadDiscordAttachment({

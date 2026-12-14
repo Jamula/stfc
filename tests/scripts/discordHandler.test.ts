@@ -5,7 +5,6 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
 import { tmpdir } from "node:os";
-import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -332,7 +331,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.equal(index.files[0].verification, "retrieved-byte-match");
   });
 
-  it("redeem-status command reads history and patches Discord", async () => {
+  it("redeem-status command reads history and posts to Discord", async () => {
     const stdout = makeStdout();
     const stderr = makeStdout();
     let postedBody = "";
@@ -374,8 +373,97 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(gitCalls, [], "redeem-status must not touch git at all");
   });
 
-  it("posts handler success separately after an unconfirmed-dispatch warning", async () => {
-    const discordCalls: Array<{ url: string; method: string; body: string }> = [];
+  it("always posts handler success without preflight lookup races", async () => {
+    for (const scenario of ["lookup rejection", "invalid content", "stale original"]) {
+      const discordCalls: Array<{ url: string; method: string; body: string }> = [];
+      const code = await mod.runCli({
+        env: baseEnv({
+          command: "redeem-status",
+          interaction_token: "tok",
+          application_id: "app",
+        }),
+        readFileImpl: async () => "# Redeem history\n| newest | chest |",
+        runGit: async () => "",
+        fetchImpl: async (url: string, init: any) => {
+          if (init.method === "GET") {
+            if (scenario === "lookup rejection") throw new Error("original lookup failed");
+            return {
+              ok: true,
+              status: 200,
+              text: async () => scenario === "invalid content" ? "not json" : JSON.stringify({ content: "" }),
+            };
+          }
+          discordCalls.push({
+            url,
+            method: init.method,
+            body: String(init.body ?? ""),
+          });
+          return { ok: true, status: 200, text: async () => "{}" };
+        },
+        stdout: makeStdout().stream,
+        stderr: makeStdout().stream,
+      });
+
+      assert.equal(code, 0, scenario);
+      assert.deepEqual(discordCalls.map((call) => call.method), ["POST"], scenario);
+      assert.equal(
+        discordCalls[0]?.url,
+        "https://discord.com/api/v10/webhooks/app/tok",
+        scenario,
+      );
+      assert.match(discordCalls[0]?.body ?? "", /Latest redeem history/, scenario);
+    }
+  });
+
+  it("rejects non-successful Discord follow-up POSTs", async () => {
+    const calls: Array<{ url: string; method: string; signal: unknown }> = [];
+    await assert.rejects(
+      mod.postDiscordFollowup({
+        applicationId: "app",
+        interactionToken: "tok",
+        content: "result",
+        botToken: "secret",
+        fetchImpl: async (url, init) => {
+          calls.push({ url, method: init.method, signal: init.signal });
+          return {
+            ok: false,
+            status: 503,
+            text: async () => JSON.stringify({ message: "temporarily unavailable", code: 13 }),
+          };
+        },
+      }),
+      /Discord POST failed: status=503 code=13 message=temporarily unavailable/,
+    );
+
+    assert.deepEqual(calls.map(({ method }) => method), ["POST"]);
+    assert.equal(calls[0]?.url, "https://discord.com/api/v10/webhooks/app/tok");
+    assert.ok(calls[0]?.signal instanceof AbortSignal);
+  });
+
+  it("bounds Discord follow-up response body reads", async () => {
+    await assert.rejects(
+      mod.postDiscordFollowup({
+        applicationId: "app",
+        interactionToken: "tok",
+        content: "result",
+        botToken: "secret",
+        timeoutMs: 5,
+        fetchImpl: async (_url, init) => ({
+          ok: true,
+          status: 200,
+          text: () => new Promise((_resolve, reject) => {
+            init.signal.addEventListener("abort", () => {
+              reject(Object.assign(new Error("body read aborted"), { name: "AbortError" }));
+            }, { once: true });
+          }),
+        }),
+      }),
+      /Discord POST timed out after 5ms/,
+    );
+  });
+
+  it("sends a separate failure report after an ambiguous follow-up rejection", async () => {
+    const posts: Array<{ url: string; body: string }> = [];
     const code = await mod.runCli({
       env: baseEnv({
         command: "redeem-status",
@@ -385,33 +473,27 @@ describe("scripts/discord-handler.ts", () => {
       readFileImpl: async () => "# Redeem history\n| newest | chest |",
       runGit: async () => "",
       fetchImpl: async (url: string, init: any) => {
-        if (init.method === "GET") {
-          return {
-            ok: true,
-            status: 200,
-            text: async () => JSON.stringify({
-              content: `${DISPATCH_UNCONFIRMED_PREFIX} check Actions before retrying.`,
-            }),
-          };
+        assert.equal(init.method, "POST");
+        posts.push({ url, body: String(init.body ?? "") });
+        if (posts.length === 1) {
+          throw Object.assign(new Error("connection lost after accepting request"), {
+            name: "AbortError",
+          });
         }
-        discordCalls.push({
-          url,
-          method: init.method,
-          body: String(init.body ?? ""),
-        });
         return { ok: true, status: 200, text: async () => "{}" };
       },
       stdout: makeStdout().stream,
       stderr: makeStdout().stream,
     });
 
-    assert.equal(code, 0);
-    assert.deepEqual(discordCalls.map((call) => call.method), ["POST"]);
-    assert.equal(
-      discordCalls[0]?.url,
+    assert.equal(code, 1);
+    assert.equal(posts.length, 2);
+    assert.deepEqual(posts.map(({ url: postUrl }) => postUrl), [
       "https://discord.com/api/v10/webhooks/app/tok",
-    );
-    assert.match(discordCalls[0]?.body ?? "", /Latest redeem history/);
+      "https://discord.com/api/v10/webhooks/app/tok",
+    ]);
+    assert.match(posts[0]?.body ?? "", /Latest redeem history/);
+    assert.match(posts[1]?.body ?? "", /connection lost after accepting request/);
   });
 
   it("trigger-redeem command invokes gh and posts run id/link", async () => {
@@ -2262,8 +2344,8 @@ describe("scripts/discord-handler.ts", () => {
 
     assert.equal(code, 1);
     assert.deepEqual(gitCalls, []);
-    assert.deepEqual(fetchedHosts, ["discord.com", "discord.com"]);
-    assert.deepEqual(discordMethods, ["GET", "PATCH"]);
+    assert.deepEqual(fetchedHosts, ["discord.com"]);
+    assert.deepEqual(discordMethods, ["POST"]);
     assert.match(discordPatch, /❌ Missing required R2 env var\(s\): CLOUDFLARE_R2_SECRET_ACCESS_KEY/);
   });
 
@@ -3386,7 +3468,7 @@ describe("scripts/discord-handler.ts", () => {
     assert.deepEqual(gitCalls, [], "a case-variant command must never reach git");
   });
 
-  it("Discord PATCH 5xx causes non-zero exit", async () => {
+  it("Discord POST 5xx causes non-zero exit", async () => {
     const code = await mod.runCli({
       env: baseEnv({ command: "redeem-status", interaction_token: "tok", application_id: "app" }),
       readFileImpl: async () => "line1",

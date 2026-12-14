@@ -25,6 +25,7 @@ test("deploy-cloudflare-worker.yml: pinning tests", async (t) => {
       [
         "worker/**",
         "shared/discord-cdn.ts",
+        "shared/discord-interaction.ts",
         ".github/workflows/deploy-cloudflare-worker.yml",
       ],
       "push trigger includes worker and shared CDN path filters"
