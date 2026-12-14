@@ -5,9 +5,10 @@ to GitHub Actions via `repository_dispatch`. It contains no capture or command
 business logic: it verifies the Ed25519 signature, validates the interaction
 envelope, defers the response, and fires the dispatch. Command handling runs in
 GitHub Actions. A confirmed 4xx dispatch rejection updates the original Discord
-interaction. A timeout, network exception, or 5xx response creates a separate
-follow-up so a handler that may already have succeeded cannot have its result
-overwritten.
+interaction. A timeout, network exception, or 5xx response writes an explicit
+unconfirmed-status marker through the interaction webhook. If the handler later
+completes, it detects that marker and sends its result as a separate message
+instead of overwriting the warning.
 
 ## How it works
 
@@ -22,7 +23,8 @@ Discord API  ──POST──►  Cloudflare Worker (this)
                     3. ctx.waitUntil(GH dispatch)
                                 │
                 rejected 4xx → PATCH original interaction
-                ambiguous failure → POST separate follow-up
+                ambiguous failure → marker on original response
+                handler result → separate follow-up after marker
                                 │
                                 ▼
                     GitHub Actions (repository_dispatch: discord-command)
@@ -171,7 +173,7 @@ Tests cover:
 - Corrupted Ed25519 signature → 401
 - APPLICATION_COMMAND (type 2) → deferred type 5 + correct GH dispatch payload
 - Confirmed GH 4xx rejections → original interaction updated with bounded 404 retry
-- Ambiguous GH 5xx failures and exceptions → separate follow-up posted
+- Ambiguous GH 5xx failures and exceptions → durable interaction marker posted
 - Dispatch and Discord reporting requests use bounded deadlines
 - `/game-state` allowlist, CDN attachment, note, and payload validation
 - Unknown interaction type → 400

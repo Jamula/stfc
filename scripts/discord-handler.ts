@@ -8,6 +8,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { validateDiscordCdnUrl } from "../shared/discord-cdn.ts";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../shared/discord-interaction.ts";
 import {
   GameStatePersistedManifestEntrySchema,
   GameStateManifestEntrySchema,
@@ -369,7 +370,7 @@ function combineReservationPublicationError(
   key: string,
   cleanupOutcome: string,
 ): R2VerificationFailureError {
-  const original = withoutCleanupDirective(errorText(originalError, "unknown", 240));
+  const original = errorTextWithoutCleanupDirective(originalError, "unknown", 240);
   const reservation = errorText(reservationError, "unknown", 240);
   return new R2VerificationFailureError(
     `R2 recovery: possibly remaining at ${bucket}/${key}; cleanup status: ${cleanupOutcome}; reservation publication failed: ${reservation}; reconciliation required; save/push error: ${original}`,
@@ -472,6 +473,19 @@ function errorText(input: unknown, fallback = "unknown", maxLength = 240): strin
       ? input
       : fallback;
   return sanitizeLine(raw, fallback, maxLength);
+}
+
+function errorTextWithoutCleanupDirective(
+  input: unknown,
+  fallback = "unknown",
+  maxLength = 240,
+): string {
+  const raw = input instanceof Error
+    ? input.message
+    : typeof input === "string"
+      ? input
+      : fallback;
+  return errorText(withoutCleanupDirective(raw), fallback, maxLength);
 }
 
 function gitErrorText(input: unknown, fallback = "unknown", maxLength = 240): string {
@@ -629,9 +643,32 @@ async function postDiscordFollowup({
   fetchImpl?: DiscordFetchImpl;
   allowedMentions?: Record<string, unknown>;
 }): Promise<unknown> {
-  const url = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}/messages/@original`;
+  const webhookUrl = `${DISCORD_API_BASE}/webhooks/${applicationId}/${interactionToken}`;
+  const originalUrl = `${webhookUrl}/messages/@original`;
+  let sendAsSeparateFollowup = false;
+  try {
+    const originalResponse = await fetchImpl(originalUrl, {
+      method: "GET",
+      headers: { Authorization: `Bot ${botToken}` },
+    });
+    if (originalResponse.ok) {
+      const original = await originalResponse.text();
+      const parsedOriginal: unknown = original ? JSON.parse(original) : null;
+      sendAsSeparateFollowup =
+        !!parsedOriginal &&
+        typeof parsedOriginal === "object" &&
+        "content" in parsedOriginal &&
+        typeof parsedOriginal.content === "string" &&
+        parsedOriginal.content.startsWith(DISPATCH_UNCONFIRMED_PREFIX);
+    }
+  } catch {
+    sendAsSeparateFollowup = false;
+  }
+
+  const url = sendAsSeparateFollowup ? webhookUrl : originalUrl;
+  const method = sendAsSeparateFollowup ? "POST" : "PATCH";
   const response = await fetchImpl(url, {
-    method: "PATCH",
+    method,
     headers: {
       Authorization: `Bot ${botToken}`,
       "Content-Type": "application/json",
@@ -650,7 +687,9 @@ async function postDiscordFollowup({
   if (!response.ok) {
     const message = parsed && typeof parsed["message"] === "string" ? parsed["message"] : bodyText;
     const code = parsed && typeof parsed["code"] !== "undefined" ? ` code=${String(parsed["code"])}` : "";
-    throw new Error(`Discord PATCH failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`);
+    throw new Error(
+      `Discord ${method} failed: status=${response.status}${code} message=${String(message).slice(0, 300)}`,
+    );
   }
 
   return parsed;
@@ -1942,10 +1981,10 @@ async function handleGameStateCommand({
           });
         } catch (cleanupError: unknown) {
           throw new R2VerificationFailureError(
-            `R2 upload failed without a confirmed object at ${r2Config.bucket}/${r2Key}; reservation cleanup failed: ${errorText(cleanupError, "cleanup failed", 240)}; reconciliation required; upload error: ${errorText(uploadError, "upload failed", 240)}`,
+            `R2 upload failed for target ${r2Config.bucket}/${r2Key}; reservation cleanup failed: ${errorText(cleanupError, "cleanup failed", 240)}; reconciliation required; upload error: ${errorText(uploadError, "upload failed", 240)}`,
             {
               recoveryLocation: `${r2Config.bucket}/${r2Key}`,
-              cleanupOutcome: "not attempted",
+              cleanupOutcome: "failed",
               cause: new AggregateError([uploadError, cleanupError]),
             },
           );
@@ -2028,9 +2067,7 @@ async function handleGameStateCommand({
         },
       );
     }
-    const verificationFailure = withoutCleanupDirective(
-      errorText(error, "unknown", 240),
-    );
+    const verificationFailure = errorTextWithoutCleanupDirective(error, "unknown", 240);
     try {
       await deleteR2Object({
         config: r2Config,

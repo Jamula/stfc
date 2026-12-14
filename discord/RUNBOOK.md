@@ -427,8 +427,8 @@ This streams live logs from the Worker. When you invoke a slash command in Disco
 - No routine success log is required; the Worker returns the deferred response and
   dispatches silently after verification.
 - `gh dispatch failed: <status>` or `gh dispatch threw: <error-name>` if the
-  GitHub dispatch fails. The Worker then best-effort edits the original
-  interaction with a retry/check-Actions message.
+  GitHub dispatch fails. The Worker then best-effort reports a confirmed
+  rejection or an explicit unconfirmed-dispatch marker.
 - `discord dispatch-failure follow-up failed: <status>` or
   `discord dispatch-failure follow-up threw: <error-name>` if that recovery
   message could not be delivered.
@@ -462,10 +462,11 @@ The Worker acknowledges the interaction, then dispatches it to GitHub Actions.
 The dispatch request has an 8-second deadline. A confirmed GitHub 4xx
 rejection updates the original Discord interaction, with a short bounded retry
 for the acknowledgement race. A timeout, network exception, or 5xx response is
-ambiguous, so the Worker posts a separate follow-up message instead; that
-prevents a late warning from overwriting a manifest link produced by a handler
-that actually completed. Both Discord reports are best-effort. No handler
-success or upload should be inferred from the initial deferred acknowledgement.
+ambiguous, so the Worker writes a stable unconfirmed-dispatch marker through
+the interaction webhook. If the handler still runs, it reads that marker and
+posts its manifest or failure as a separate follow-up instead of replacing the
+warning. Both Discord reports are best-effort. No handler success or upload
+should be inferred from the initial deferred acknowledgement.
 For new captures, the handler uploads the binary to private Cloudflare R2 and commits only metadata on the
 `automation-state` branch (not `main`). The successful reply links to the daily
 manifest at the saved commit and includes the object's R2 key:

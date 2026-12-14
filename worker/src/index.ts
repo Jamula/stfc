@@ -19,6 +19,7 @@
 
 import * as ed from "@noble/ed25519";
 import { validateDiscordCdnUrl } from "../../shared/discord-cdn";
+import { DISPATCH_UNCONFIRMED_PREFIX } from "../../shared/discord-interaction";
 
 export interface Env {
   DISCORD_PUBLIC_KEY: string;
@@ -234,64 +235,70 @@ async function dispatchGameStateToGitHub(
   attachment: DiscordAttachment,
   note: string,
 ): Promise<void> {
-  const response = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      "User-Agent": "stfc-discord-bridge",
-    },
-    body: JSON.stringify({
-      event_type: "discord-command",
-      client_payload: {
-        command: "game-state",
-        options: interaction.data?.options ?? [],
-        channel_id: interaction.channel_id,
-        guild_id: interaction.guild_id,
-        member: interaction.member?.user?.id,
-        uploader_handle: interaction.member?.user?.username,
-        interaction_token: interaction.token,
-        application_id: interaction.application_id,
-        attachment: {
-          url: attachment.url,
-          filename: attachment.filename,
-          content_type: attachment.content_type,
-          size: attachment.size,
-        },
-        note,
+  const response = await fetchWithTimeout(
+    `https://api.github.com/repos/${env.GH_REPO}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "stfc-discord-bridge",
       },
-    }),
-    signal: AbortSignal.timeout(GITHUB_DISPATCH_TIMEOUT_MS),
-  });
+      body: JSON.stringify({
+        event_type: "discord-command",
+        client_payload: {
+          command: "game-state",
+          options: interaction.data?.options ?? [],
+          channel_id: interaction.channel_id,
+          guild_id: interaction.guild_id,
+          member: interaction.member?.user?.id,
+          uploader_handle: interaction.member?.user?.username,
+          interaction_token: interaction.token,
+          application_id: interaction.application_id,
+          attachment: {
+            url: attachment.url,
+            filename: attachment.filename,
+            content_type: attachment.content_type,
+            size: attachment.size,
+          },
+          note,
+        },
+      }),
+    },
+    GITHUB_DISPATCH_TIMEOUT_MS,
+  );
   if (!response.ok) {
     throw new GitHubDispatchError(response.status);
   }
 }
 
 async function dispatchToGitHub(env: Env, interaction: DiscordInteraction): Promise<void> {
-  const response = await fetch(`https://api.github.com/repos/${env.GH_REPO}/dispatches`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      "User-Agent": "stfc-discord-bridge",
-    },
-    body: JSON.stringify({
-      event_type: "discord-command",
-      client_payload: {
-        command: interaction.data?.name,
-        options: interaction.data?.options ?? [],
-        channel_id: interaction.channel_id,
-        guild_id: interaction.guild_id,
-        member: interaction.member?.user?.id,
-        interaction_token: interaction.token,
-        application_id: interaction.application_id,
+  const response = await fetchWithTimeout(
+    `https://api.github.com/repos/${env.GH_REPO}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GH_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "Content-Type": "application/json",
+        "User-Agent": "stfc-discord-bridge",
       },
-    }),
-    signal: AbortSignal.timeout(GITHUB_DISPATCH_TIMEOUT_MS),
-  });
+      body: JSON.stringify({
+        event_type: "discord-command",
+        client_payload: {
+          command: interaction.data?.name,
+          options: interaction.data?.options ?? [],
+          channel_id: interaction.channel_id,
+          guild_id: interaction.guild_id,
+          member: interaction.member?.user?.id,
+          interaction_token: interaction.token,
+          application_id: interaction.application_id,
+        },
+      }),
+    },
+    GITHUB_DISPATCH_TIMEOUT_MS,
+  );
   if (!response.ok) {
     throw new GitHubDispatchError(response.status);
   }
@@ -321,7 +328,7 @@ async function dispatchAndReportFailure(
     }
     await reportDispatchFailure(
       interaction,
-      "⚠️ GitHub dispatch could not be confirmed. The handler may have started; check Actions before retrying.",
+      `${DISPATCH_UNCONFIRMED_PREFIX} The handler may have started; check Actions before retrying.`,
       "follow-up",
     );
   }
@@ -340,17 +347,20 @@ async function reportDispatchFailure(
 
   for (let attempt = 1; attempt <= DISCORD_FAILURE_REPORT_ATTEMPTS; attempt += 1) {
     try {
-      const response = await fetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
+      const response = await fetchWithTimeout(
+        url,
+        {
+          method,
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            content,
+            allowed_mentions: { parse: [] },
+          }),
         },
-        body: JSON.stringify({
-          content,
-          allowed_mentions: { parse: [] },
-        }),
-        signal: AbortSignal.timeout(DISCORD_FAILURE_REPORT_TIMEOUT_MS),
-      });
+        DISCORD_FAILURE_REPORT_TIMEOUT_MS,
+      );
       if (response.ok) {
         return;
       }
@@ -370,6 +380,20 @@ async function reportDispatchFailure(
       );
       return;
     }
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timeout);
   }
 }
 

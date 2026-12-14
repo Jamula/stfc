@@ -716,9 +716,10 @@ dispatches the command through `repository_dispatch` under an 8-second
 deadline. A confirmed GitHub 4xx rejection best-effort patches the original
 interaction; that update retries the short acknowledgement-availability 404
 window. A timeout, network exception, or GitHub 5xx response is ambiguous: the
-Worker posts a separate Discord follow-up instead of editing the original
-message, so a handler that already succeeded cannot have its manifest link
-overwritten. Discord reporting uses bounded requests and intentionally remains
+Worker writes an explicit unconfirmed-dispatch marker through the interaction
+webhook. If the handler later runs, it reads that original response and sends
+its manifest or failure as a separate follow-up instead of overwriting the
+warning. Discord reporting uses bounded requests and intentionally remains
 best-effort, while the original deferred response still proves only that the
 Worker accepted the interaction, not that the handler or storage write ran.
 
