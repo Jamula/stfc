@@ -1,7 +1,7 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -39,7 +39,6 @@ function cliPath(dir: string, name: string): string {
 function installPublishedCli(bin: string): void {
   const gitExe = cliPath(bin, "git");
   const ghExe = cliPath(bin, "gh");
-  if (existsSync(gitExe) && existsSync(ghExe)) return;
   mkdirSync(bin, { recursive: true });
   if (process.platform === "win32") {
     installWindowsCli(bin, gitExe);
@@ -54,8 +53,7 @@ function installPublishedCli(bin: string): void {
 
 function installNodeCli(bin: string, destination: string, role: "git" | "gh"): void {
   const script = path.join(bin, "fake-cli.js");
-  if (!existsSync(script)) {
-    writeFileSync(script, [
+  writeFileSync(script, [
       "const role = String(process.env.FAKE_ROLE || \"\").toLowerCase();",
       "function finish() {",
       "  process.stderr.write(\"fake-cli\\n\");",
@@ -74,7 +72,6 @@ function installNodeCli(bin: string, destination: string, role: "git" | "gh"): v
       "}",
       "",
     ].join("\n"));
-  }
   writeFileSync(destination, [
     "#!/bin/sh",
     `export FAKE_ROLE=${role}`,
@@ -106,10 +103,10 @@ function installWindowsCli(bin: string, gitExe: string): void {
     "",
   ].join("\n"));
   const compiler = path.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
-  if (!existsSync(compiler)) {
+  const compiled = spawnSync(compiler, ["/nologo", `/out:${gitExe}`, source], { encoding: "utf8" });
+  if (compiled.error) {
     throw new Error("Windows fake CLI needs the built-in Framework csc.exe, not the .NET SDK");
   }
-  const compiled = spawnSync(compiler, ["/nologo", `/out:${gitExe}`, source], { encoding: "utf8" });
   if (compiled.status !== 0) {
     throw new Error(compiled.stdout || compiled.stderr || "csc failed");
   }
