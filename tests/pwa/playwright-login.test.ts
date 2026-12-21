@@ -114,7 +114,12 @@ describe("Playwright login factory", { concurrency: 1 }, () => {
       await session.close();
       assert.match(events.join("\n"), /launch:\{"headless":true/);
       assert.match(events.join("\n"), /no-sandbox/);
-      assert.match(events.join("\n"), /home.startrekfleetcommand.com\/store/);
+      const storeGoto = events.find((event) => event.startsWith("goto:"));
+      assert.ok(storeGoto);
+      const storeUrl = new URL(storeGoto.slice("goto:".length, storeGoto.lastIndexOf(":{")));
+      assert.equal(storeUrl.protocol, "https:");
+      assert.equal(storeUrl.hostname, "home.startrekfleetcommand.com");
+      assert.equal(storeUrl.pathname, "/store");
       assert.match(events.join("\n"), /begin:owner@example.com/);
       assert.match(events.join("\n"), /button:has-text\("Verify"\)/);
       assert.match(events.join("\n"), /fill:123456/);

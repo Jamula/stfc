@@ -81,7 +81,8 @@ describe("github raw remaining branches", () => {
 
   it("rejects a raw response with no body and a directory error status", async () => {
     globalThis.fetch = (async (url) => {
-      if (String(url).includes("raw.githubusercontent.com")) {
+      const href = url instanceof Request ? url.url : String(url);
+      if (new URL(href).hostname === "raw.githubusercontent.com") {
         return new Response(null, { status: 200 });
       }
       return new Response("nope", { status: 500, statusText: "Boom" });

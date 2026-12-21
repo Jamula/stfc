@@ -82,6 +82,23 @@ function isHost(rawUrl: string, hostname: string): boolean {
   return new URL(rawUrl).hostname === hostname;
 }
 
+function urlsIn(text: string): URL[] {
+  const urls: URL[] = [];
+  for (const scheme of ["https://", "http://"]) {
+    let from = 0;
+    while (from < text.length) {
+      const start = text.indexOf(scheme, from);
+      if (start < 0) break;
+      let end = start + scheme.length;
+      while (end < text.length && !" \t\r\n\"'<>".includes(text[end] ?? "")) end += 1;
+      const token = text.slice(start, end).replace(/[),.;]+$/g, "");
+      if (URL.canParse(token)) urls.push(new URL(token));
+      from = start + scheme.length;
+    }
+  }
+  return urls;
+}
+
 function createMemFs(initial: Record<string, string> = {}) {
   const files = new Map<string, Buffer | string>();
   for (const [key, value] of Object.entries(initial)) files.set(key, value);
@@ -470,7 +487,11 @@ describe("discord-handler coverage gaps", { concurrency: 1 }, () => {
     });
     assert.equal(code, 0);
     assert.match(posted, /run ID 42/);
-    assert.match(posted, /https:\/\/github.com\/Jamula\/stfc\/actions\/runs\/42/);
+    const actionsUrl = urlsIn(posted).find((url) => url.pathname === "/Jamula/stfc/actions/runs/42");
+    assert.ok(actionsUrl, posted);
+    assert.equal(actionsUrl.protocol, "https:");
+    assert.equal(actionsUrl.hostname, "github.com");
+    assert.equal(actionsUrl.href, "https://github.com/Jamula/stfc/actions/runs/42");
   });
 
   it("reports an undiscoverable redeem run without calling GitHub", async () => {
@@ -516,7 +537,7 @@ describe("discord-handler coverage gaps", { concurrency: 1 }, () => {
       const failure = stderr.text();
       assert.equal(failure.includes("gh workflow run redeem.yml"), true, failure);
       assert.equal(failure.includes("fake failure"), true, failure);
-      assert.equal(failure.includes("api.github.com"), false);
+      assert.equal(urlsIn(failure).some((url) => url.hostname === "api.github.com"), false, failure);
     } finally {
       restore();
     }
