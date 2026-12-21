@@ -546,6 +546,11 @@ describe("dashboard data source loading", () => {
     assert.match(redeemWorkflow, /\.\/scripts\/refresh-account\.ts/,
       "the scheduled workflow must import the TypeScript refresh helper");
     const workflow = parse(redeemWorkflow);
+    const inventory = workflow.jobs.redeem.steps.find(
+      (step: { name?: string }) => step.name === "Load legacy account tokens",
+    );
+    assert.notEqual(inventory.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, inventory.env.STFC_ACCOUNT_REFRESH_RECOVERY,
+      "the scheduled workflow must not replace the prior recovery secret with the fresh secret");
     const tokenSource = workflow.jobs.redeem.steps.find(
       (step: { id?: string }) => step.id === "token_source",
     );

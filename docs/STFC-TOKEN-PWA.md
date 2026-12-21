@@ -192,16 +192,23 @@ account identity; enter login credentials and OTP only in the official browser.
 ### Recovery without a complete account backup
 
 The reviewed recovery workflow references a separate one-time secret named
-`STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854`.
+`STFC_ACCOUNT_REFRESH_B730B692755DB84B6154BEEE6D6C95D9743127B4D7EB13607EF8274AC048CF2A`.
 After independent review, integration, and explicit approval for that name,
 `node scripts/refresh-account.ts --publish` can create it from a private
 interactive terminal. Enter credentials and the OTP only in the official browser.
 The helper checks `/auth/me` and the non-redeeming gift list and pipes the token
 to `gh secret set`; it does not read `.env`, print the token, or alter the
-baseline or existing override. `--verify-only` checks a login without saving it.
+baseline or existing overrides. `--verify-only` checks a login without saving it.
 Capture fails closed if a login attempt is failed, tokenless, ambiguous, or still
 unresolved when the browser closes. A promo POST whose successful response body
 cannot be read is reported as unknown and is never replayed.
+
+The previous secret,
+`STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854`,
+remains available as a fallback and for accounts not covered by the new secret.
+The workflows validate each snapshot and let a later valid override supersede
+an earlier one for the same account. An invalid later snapshot never displaces
+a verified earlier snapshot or the baseline inventory.
 
 The name was randomly generated with 256 bits of entropy; independent accidental
 collisions are extremely unlikely, not impossible. GitHub does not provide

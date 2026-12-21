@@ -116,6 +116,11 @@ describe("Discord PWA trigger-redeem handler", () => {
     assert.ok(tokenSource, "manual dispatch must validate the account-token source");
     assert.equal(tokenSource.if, undefined, "token-source validation must not skip manual runs");
     assert.match(tokenSource.run, /validateAzureTokenConfig/);
+    const inventory = workflow.jobs.redeem.steps.find(
+      (step: { name?: string }) => step.name === "Load legacy account tokens",
+    );
+    assert.ok(inventory.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, "manual dispatch must retain the previous recovery snapshot");
+    assert.ok(inventory.env.STFC_ACCOUNT_REFRESH_RECOVERY, "manual dispatch must also see the fresh recovery snapshot");
     process.env["PWA_GITHUB_DISPATCH_TOKEN"] = TEST_TOKEN;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       fetchCalls.push({ input, init });

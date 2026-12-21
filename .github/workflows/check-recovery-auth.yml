@@ -25,7 +25,8 @@ jobs:
         env:
           STFC_ACCOUNTS: ${{ secrets.STFC_ACCOUNTS }}
           STFC_ACCOUNT_REFRESH: ${{ secrets.STFC_ACCOUNT_REFRESH }}
-          STFC_ACCOUNT_REFRESH_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854 }}
+          STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854 }}
+          STFC_ACCOUNT_REFRESH_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_B730B692755DB84B6154BEEE6D6C95D9743127B4D7EB13607EF8274AC048CF2A }}
           REPOSITORY_VARIABLES: ${{ toJSON(vars) }}
         run: |
           node --input-type=module <<'NODE'
@@ -42,16 +43,19 @@ jobs:
             }
             const accounts = JSON.parse(process.env.STFC_ACCOUNTS ?? '');
             if (!isTokenAccounts(accounts)) throw new Error();
-            const priorOverride = process.env.STFC_ACCOUNT_REFRESH;
-            const overrides = [priorOverride, process.env.STFC_ACCOUNT_REFRESH_RECOVERY].filter(value => value?.trim());
-            const result = await mergeAvailableRefreshedAccounts(process.env.STFC_ACCOUNTS, overrides);
+            const priorOverrides = [
+              process.env.STFC_ACCOUNT_REFRESH,
+              process.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY,
+            ].filter(value => value?.trim());
+            const overrides = [...priorOverrides, process.env.STFC_ACCOUNT_REFRESH_RECOVERY];
+            const result = await mergeAvailableRefreshedAccounts(process.env.STFC_ACCOUNTS, overrides, fetch, { preferLast: true });
             const freshOverrideIndex = overrides.length - 1;
             if (!result.acceptedOverrides[freshOverrideIndex]) {
               console.error('::error::Fresh recovery override failed identity, uniqueness, or gift-access validation; no recovery validation was accepted.');
               process.exit(1);
             }
-            if (priorOverride?.trim() && !result.acceptedOverrides[0]) {
-              console.warn('::warning::The older refresh override was rejected; the accepted fresh override and baseline inventory remain in use.');
+            if (priorOverrides.some((_, index) => !result.acceptedOverrides[index])) {
+              console.warn('::warning::An older refresh override was rejected; the accepted fresh override and baseline inventory remain in use.');
             }
             const effectiveAccounts = result.accounts;
             let authenticated = 0;

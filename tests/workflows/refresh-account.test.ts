@@ -1,6 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  mergeAvailableRefreshedAccounts,
   mergeRefreshedAccount,
   mergeRefreshedAccounts,
   publishFromPage,
@@ -34,6 +35,17 @@ const reply: typeof fetch = async (_url, options) => {
   }
   assert.equal(_url, "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/offers/gifts?available=true");
   return new Response("[]", { headers: { "content-type": "application/json" } });
+};
+
+const identifyByToken: typeof fetch = async (url, options) => {
+  const credential = String((options?.headers as Record<string, string>).Authorization).slice(7);
+  if (String(url).endsWith("/offers/gifts?available=true")) {
+    return new Response("[]", { headers: { "content-type": "application/json" } });
+  }
+  const id = JSON.parse(Buffer.from(credential.split(".")[1]!, "base64url").toString()).accountId;
+  return new Response(JSON.stringify({ payload: { accountId: id } }), {
+    headers: { "content-type": "application/json" },
+  });
 };
 
 function unreadableBodyResponse() {
@@ -209,22 +221,51 @@ describe("manual refresh inventory safety", () => {
   it("preserves separate overrides and rejects two overrides for the same identity", async () => {
     const updatedOne = token("one") + "new";
     const updatedTwo = token("two") + "new";
-    const identify: typeof fetch = async (_url, options) => {
-      const credential = String((options?.headers as Record<string, string>).Authorization).slice(7);
-      if (String(_url).endsWith("/offers/gifts?available=true")) {
-        return new Response("[]", { headers: { "content-type": "application/json" } });
-      }
-      const id = JSON.parse(Buffer.from(credential.split(".")[1]!, "base64url").toString()).accountId;
-      return new Response(JSON.stringify({ payload: { accountId: id } }), {
-        headers: { "content-type": "application/json" },
-      });
-    };
     const one = JSON.stringify({ token: updatedOne });
     const two = JSON.stringify({ token: updatedTwo });
-    assert.deepEqual(await mergeRefreshedAccounts(JSON.stringify(original), [one, two], identify), [
+    assert.deepEqual(await mergeRefreshedAccounts(JSON.stringify(original), [one, two], identifyByToken), [
       { name: "main", token: updatedOne }, { name: "alt", token: updatedTwo },
     ]);
-    await assert.rejects(mergeRefreshedAccounts(JSON.stringify(original), [one, one], identify), /inventory was not changed/);
+    await assert.rejects(mergeRefreshedAccounts(JSON.stringify(original), [one, one], identifyByToken), /inventory was not changed/);
+  });
+
+  it("uses the latest verified recovery snapshot without dropping earlier accounts or accepting invalid replacements", async () => {
+    const prior = token("one") + "prior";
+    const latest = token("one") + "latest";
+    const other = token("two") + "other";
+    const override = (value: string) => JSON.stringify({ token: value });
+    const preferLast = { preferLast: true };
+
+    const valid = await mergeAvailableRefreshedAccounts(JSON.stringify(original),
+      [override(prior), override(other), override(latest)], identifyByToken, preferLast);
+    assert.deepEqual(valid, {
+      accounts: [{ name: "main", token: latest }, { name: "alt", token: other }],
+      rejectedCount: 0,
+      acceptedOverrides: [true, true, true],
+    });
+
+    const rejectLatest: typeof fetch = async (url, options) => {
+      const credential = String((options?.headers as Record<string, string>).Authorization).slice(7);
+      if (credential === latest && String(url).endsWith("/offers/gifts?available=true")) {
+        return new Response("[]", { status: 401, headers: { "content-type": "application/json" } });
+      }
+      return identifyByToken(url, options);
+    };
+    const invalid = await mergeAvailableRefreshedAccounts(JSON.stringify(original),
+      [override(prior), override(latest)], rejectLatest, preferLast);
+    assert.deepEqual(invalid, {
+      accounts: [{ name: "main", token: prior }, original[1]],
+      rejectedCount: 1,
+      acceptedOverrides: [true, false],
+    });
+    assert.deepEqual(await mergeAvailableRefreshedAccounts(JSON.stringify(original),
+      [override(prior), override(prior)], identifyByToken, preferLast), {
+      accounts: [{ name: "main", token: prior }, original[1]],
+      rejectedCount: 0,
+      acceptedOverrides: [true, true],
+    });
+    assert.deepEqual((await mergeAvailableRefreshedAccounts(JSON.stringify(original),
+      [override(prior), override(latest)], identifyByToken)).acceptedOverrides, [true, false]);
   });
 
   it("uses the production gift-list response contract for refresh validation", async () => {
@@ -357,6 +398,7 @@ describe("manual refresh inventory safety", () => {
     assert.equal(workflow.concurrency.group, "stfc-gift-redeemer");
     const run = workflow.jobs.check.steps.at(-1).run;
     assert.match(run, /mergeAvailableRefreshedAccounts/);
+    assert.match(run, /preferLast: true/);
     assert.match(run, /acceptedOverrides\[freshOverrideIndex\]/);
     assert.match(run, /verifiedIdentity\(account\.token\)/);
     assert.match(run, /verifyGiftAccess\(account\.token\)/);
@@ -414,6 +456,7 @@ describe("manual refresh inventory safety", () => {
   it("verifies the effective scheduled inventory and reports prior versus fresh override failures", () => {
     const priorToken = token("two").replace(".signature", ".prior");
     const freshToken = token("two").replace(".signature", ".fresh");
+    const priorNamedToken = token("one").replace(".signature", ".prior-named");
     const workflow = parse(readFileSync(".github/workflows/check-recovery-auth.yml", "utf8"));
     const run: string = workflow.jobs.check.steps.at(-1).run;
     const script = run.match(/node --input-type=module <<'NODE'\r?\n([\s\S]*?)\r?\nNODE/)?.[1];
@@ -442,6 +485,7 @@ describe("manual refresh inventory safety", () => {
           ...process.env,
           STFC_ACCOUNTS: JSON.stringify(original),
           STFC_ACCOUNT_REFRESH: JSON.stringify({ token: priorToken }),
+          STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY: JSON.stringify({ token: priorNamedToken }),
           STFC_ACCOUNT_REFRESH_RECOVERY: JSON.stringify({ token: freshToken }),
           REJECT_GIFT_TOKENS: JSON.stringify(rejectedTokens),
           REPOSITORY_VARIABLES: "{}",
@@ -449,12 +493,12 @@ describe("manual refresh inventory safety", () => {
       },
     );
 
-    const priorRejected = execute([priorToken, original[1]!.token]);
+    const priorRejected = execute([priorToken, original[0]!.token, original[1]!.token]);
     assert.equal(priorRejected.status, 0, priorRejected.stderr);
     assert.match(priorRejected.stderr, /older refresh override was rejected/);
     assert.match(priorRejected.stdout, /2\/2 accounts accepted/);
 
-    const freshRejected = execute([priorToken, original[1]!.token, freshToken]);
+    const freshRejected = execute([priorToken, original[0]!.token, original[1]!.token, freshToken]);
     assert.equal(freshRejected.status, 1);
     assert.match(freshRejected.stderr, /Fresh recovery override failed/);
     assert.doesNotMatch(freshRejected.stdout, /Non-redeeming authentication and gift-list access/);
@@ -578,10 +622,12 @@ describe("manual refresh inventory safety", () => {
         });
         assert.equal(result.status, 0, result.stderr);
         assert.equal(existsSync(output), true);
-        if (mode === "valid" || mode === "identity-transient") {
+        if (mode === "valid" || mode === "identity-transient" || mode === "duplicate") {
           assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), [
-            { name: "main", token: updatedOne }, { name: "alt", token: updatedTwo },
+            { name: "main", token: updatedOne },
+            mode === "duplicate" ? original[1] : { name: "alt", token: updatedTwo },
           ]);
+          assert.doesNotMatch(result.stderr, /refresh override\(s\) were rejected/);
           if (mode === "identity-transient") assert.match(result.stdout, /IDENTITY_ATTEMPTS=2/);
         } else {
           assert.deepEqual(JSON.parse(readFileSync(output, "utf8")), [
@@ -594,6 +640,55 @@ describe("manual refresh inventory safety", () => {
         rmSync(output);
         rmSync(summary, { force: true });
       }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("retains the prior recovery secret as fallback and preserves its other accounts in scheduled redemption", () => {
+    const prior = token("one") + "prior";
+    const fresh = token("one") + "fresh";
+    const other = token("two") + "other";
+    const workflow = parse(readFileSync(".github/workflows/redeem.yml", "utf8"));
+    const step = workflow.jobs.redeem.steps.find((item: { name?: string }) => item.name === "Load legacy account tokens");
+    const script = step.run.match(/node --input-type=module <<'NODE'\r?\n([\s\S]*?)\r?\nNODE/)?.[1];
+    assert.ok(script);
+    const stub = `globalThis.fetch = async (url, opts) => {
+      const credential = opts.headers.Authorization.slice(7);
+      const id = JSON.parse(Buffer.from(credential.split(".")[1], "base64url").toString()).accountId;
+      if (url.endsWith("/auth/me")) return new Response(JSON.stringify({payload:{accountId:id}}), {
+        headers: {"content-type":"application/json"}
+      });
+      if (url.endsWith("/offers/gifts?available=true")) return new Response("[]", {
+        status: credential === process.env.REJECT_TOKEN ? 401 : 200,
+        headers: {"content-type":"application/json"}
+      });
+      throw new Error("unexpected endpoint");
+    };`;
+    const directory = mkdtempSync(join(tmpdir(), "stfc-prior-recovery-"));
+    const output = join(directory, "stfc-accounts.json");
+    const execute = (priorToken: string, freshToken: string, rejected = "") => {
+      const result = spawnSync(process.execPath, ["--input-type=module", "-e", `${stub}\n${script}`], {
+        encoding: "utf8",
+        env: {
+          ...process.env, RUNNER_TEMP: directory, STFC_ACCOUNTS: JSON.stringify(original),
+          STFC_ACCOUNT_REFRESH: "", STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY: JSON.stringify({ token: priorToken }),
+          STFC_ACCOUNT_REFRESH_RECOVERY: JSON.stringify({ token: freshToken }), REJECT_TOKEN: rejected,
+        },
+      });
+      assert.equal(result.status, 0, result.stderr);
+      const accounts = JSON.parse(readFileSync(output, "utf8"));
+      rmSync(output);
+      return { accounts, stderr: result.stderr };
+    };
+    try {
+      assert.deepEqual(execute(prior, fresh).accounts, [{ name: "main", token: fresh }, original[1]]);
+      const fallback = execute(prior, fresh, fresh);
+      assert.deepEqual(fallback.accounts, [{ name: "main", token: prior }, original[1]]);
+      assert.match(fallback.stderr, /1 refresh override\(s\) were rejected/);
+      assert.deepEqual(execute(other, fresh).accounts, [
+        { name: "main", token: fresh }, { name: "alt", token: other },
+      ]);
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
@@ -644,7 +739,8 @@ describe("manual refresh inventory safety", () => {
   });
 
   it("references the same one-time secret in both workflows and the publisher", () => {
-    const name = "STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854";
+    const name = "STFC_ACCOUNT_REFRESH_B730B692755DB84B6154BEEE6D6C95D9743127B4D7EB13607EF8274AC048CF2A";
+    const prior = "STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854";
     const script = readFileSync("scripts/refresh-account.ts", "utf8");
     assert.match(script, new RegExp(`const REFRESH_SECRET_NAME = ["']${name}["']`));
     for (const file of [".github/workflows/redeem.yml", ".github/workflows/check-recovery-auth.yml"]) {
@@ -654,6 +750,7 @@ describe("manual refresh inventory safety", () => {
         (item: { env?: Record<string, string> }) => item.env?.STFC_ACCOUNT_REFRESH_RECOVERY,
       );
       assert.equal(step.env.STFC_ACCOUNT_REFRESH_RECOVERY, `\${{ secrets.${name} }}`);
+      assert.equal(step.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, `\${{ secrets.${prior} }}`);
     }
   });
 });

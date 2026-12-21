@@ -134,6 +134,10 @@ describe(".github/workflows/redeem.yml", () => {
       (entry: { name?: string }) => entry.name === "Load legacy account tokens",
     );
     assert.equal(step.env.STFC_ACCOUNTS, "${{ secrets.STFC_ACCOUNTS }}");
+    assert.match(step.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, /^\$\{\{ secrets\.STFC_ACCOUNT_REFRESH_[A-F0-9]{64} \}\}$/);
+    assert.match(step.env.STFC_ACCOUNT_REFRESH_RECOVERY, /^\$\{\{ secrets\.STFC_ACCOUNT_REFRESH_[A-F0-9]{64} \}\}$/);
+    assert.ok(step.run.indexOf("STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY") < step.run.indexOf("STFC_ACCOUNT_REFRESH_RECOVERY"),
+      "the fresh recovery snapshot must follow the retained prior snapshot");
     assert.match(step.run, /refresh override\(s\) were rejected/);
     assert.ok(step.run.indexOf("await mergeAvailableRefreshedAccounts(") < step.run.indexOf("writeFileSync(join("),
       "only independently validated overrides may enter the temporary inventory");

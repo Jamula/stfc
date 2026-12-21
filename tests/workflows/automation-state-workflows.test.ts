@@ -324,6 +324,12 @@ describe("automation-state account-token workflow contract", () => {
     assert.match(check.run ?? "", /Required fresh recovery override is missing/);
     assert.match(check.run ?? "", /mergeAvailableRefreshedAccounts/);
     assert.match(check.run ?? "", /acceptedOverrides\[freshOverrideIndex\]/);
+    const scheduled = namedStep(redeem, "Load legacy account tokens");
+    assert.deepEqual(
+      [check.env?.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, check.env?.STFC_ACCOUNT_REFRESH_RECOVERY],
+      [scheduled.env?.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY, scheduled.env?.STFC_ACCOUNT_REFRESH_RECOVERY],
+      "manual verification and scheduled redemption must use the same recovery generations",
+    );
   });
 
   it("reads account tokens from private Blob Storage through OIDC with a bounded redeem-only legacy fallback", () => {

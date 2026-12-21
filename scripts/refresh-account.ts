@@ -36,7 +36,7 @@ export type GithubSecretCommandRunner = (
 ) => GithubSecretCommandResult;
 
 const API = "https://cdn-nv3-webstore-api.startrek.digitgaming.com/api/v2/auth/me";
-const REFRESH_SECRET_NAME = "STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854";
+const REFRESH_SECRET_NAME = "STFC_ACCOUNT_REFRESH_B730B692755DB84B6154BEEE6D6C95D9743127B4D7EB13607EF8274AC048CF2A";
 const GITHUB_REPO = "github.com/Jamula/stfc";
 
 function identifier(value: unknown): string | null {
@@ -134,13 +134,14 @@ export async function mergeAvailableRefreshedAccounts(
   raw: string,
   overrides: string[],
   fetchImpl: typeof fetch = fetch,
+  options: { preferLast?: boolean } = {},
 ): Promise<{
   accounts: TokenAccountRecord[];
   rejectedCount: number;
   acceptedOverrides: boolean[];
 }> {
   try {
-    return await applyRefreshOverrides(readInventory(raw), overrides, fetchImpl);
+    return await applyRefreshOverrides(readInventory(raw), overrides, fetchImpl, options.preferLast);
   } catch {
     throw new Error("Account refresh inventory is invalid; inventory was not changed.");
   }
@@ -167,6 +168,7 @@ async function applyRefreshOverrides(
   { accounts, ids }: { accounts: TokenAccountRecord[]; ids: string[] },
   overrides: string[],
   fetchImpl: typeof fetch,
+  preferLast = false,
 ): Promise<{
   accounts: TokenAccountRecord[];
   rejectedCount: number;
@@ -183,7 +185,7 @@ async function applyRefreshOverrides(
         throw new Error();
       }
       const id = await verifiedIdentity(candidateToken, fetchImpl);
-      if (!ids.includes(id) || replacements.has(id)) throw new Error();
+      if (!ids.includes(id) || (!preferLast && replacements.has(id))) throw new Error();
       await verifyGiftAccess(candidateToken, fetchImpl);
       replacements.set(id, candidateToken);
       acceptedOverrides.push(true);

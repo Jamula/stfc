@@ -181,7 +181,8 @@ jobs:
         env:
           STFC_ACCOUNTS: ${{ secrets.STFC_ACCOUNTS }}
           STFC_ACCOUNT_REFRESH: ${{ secrets.STFC_ACCOUNT_REFRESH }}
-          STFC_ACCOUNT_REFRESH_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854 }}
+          STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854 }}
+          STFC_ACCOUNT_REFRESH_RECOVERY: ${{ secrets.STFC_ACCOUNT_REFRESH_B730B692755DB84B6154BEEE6D6C95D9743127B4D7EB13607EF8274AC048CF2A }}
         run: |
           node --input-type=module <<'NODE'
           import { appendFileSync, writeFileSync } from 'node:fs';
@@ -199,12 +200,16 @@ jobs:
             console.error('::error::STFC_ACCOUNTS account schema is invalid; no redemption attempted.');
             process.exit(1);
           }
-          const overrides = [process.env.STFC_ACCOUNT_REFRESH, process.env.STFC_ACCOUNT_REFRESH_RECOVERY].filter(Boolean);
+          const overrides = [
+            process.env.STFC_ACCOUNT_REFRESH,
+            process.env.STFC_ACCOUNT_REFRESH_PRIOR_RECOVERY,
+            process.env.STFC_ACCOUNT_REFRESH_RECOVERY,
+          ].filter(Boolean);
           if (overrides.length) {
             let result;
             try {
               // Validate each snapshot before applying it, keeping earlier verified overrides if a later one fails.
-              result = await mergeAvailableRefreshedAccounts(process.env.STFC_ACCOUNTS, overrides);
+              result = await mergeAvailableRefreshedAccounts(process.env.STFC_ACCOUNTS, overrides, fetch, { preferLast: true });
             } catch {
               console.error('::error::Account refresh inventory is invalid; no redemption attempted.');
               process.exit(1);
