@@ -372,6 +372,19 @@ describe("r2 capture coverage", () => {
     await fs.mkdir(batchDir, { recursive: true });
     const locked = path.join(batchDir, "locked.json");
     await fs.writeFile(locked, "{}", "utf8");
+    if (process.platform !== "win32") {
+      await fs.chmod(locked, 0);
+      try {
+        await assert.rejects(
+          load(dir),
+          /Could not read capture metadata file 'locked\.json'/,
+        );
+      } finally {
+        await fs.chmod(locked, 0o600);
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+      return;
+    }
     const child: ChildProcess = spawn("powershell.exe", [
       "-NoProfile",
       "-Command",

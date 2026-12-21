@@ -1,7 +1,7 @@
 import { before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 const mod = await import("../../scripts/discord-handler.ts");
@@ -9,6 +9,7 @@ const mod = await import("../../scripts/discord-handler.ts");
 const REGISTRY = "data/discord/game-state/_verification-reservations.json";
 const SHA = "a".repeat(64);
 const FAKE_BIN = path.resolve("coverage-discord-handler-fakes");
+const cliSuffix = process.platform === "win32" ? ".exe" : "";
 const r2Config = {
   accountId: "account123",
   accessKeyId: "r2-access-key",
@@ -16,10 +17,13 @@ const r2Config = {
   bucket: "stfc-game-state",
 };
 
-before(() => {
-  const bin = path.join(FAKE_BIN, "bin");
-  const gitExe = path.join(bin, "git.exe");
-  const ghExe = path.join(bin, "gh.exe");
+function cliPath(dir: string, name: string): string {
+  return path.join(dir, `${name}${cliSuffix}`);
+}
+
+function installPublishedCli(bin: string): void {
+  const gitExe = cliPath(bin, "git");
+  const ghExe = cliPath(bin, "gh");
   if (existsSync(gitExe) && existsSync(ghExe)) return;
   const src = path.join(FAKE_BIN, "src");
   mkdirSync(src, { recursive: true });
@@ -35,10 +39,9 @@ before(() => {
     "",
   ].join("\n"));
   writeFileSync(path.join(src, "Program.cs"), [
-    "using System.Diagnostics;",
     "using System.IO;",
-    "string processName = Process.GetCurrentProcess().ProcessName.ToLowerInvariant();",
-    "if (processName == \"git\")",
+    "string invoked = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0]).ToLowerInvariant();",
+    "if (invoked == \"git\")",
     "{",
     "    using Stream input = Console.OpenStandardInput();",
     "    input.CopyTo(Stream.Null);",
@@ -49,14 +52,22 @@ before(() => {
     "    Console.Error.WriteLine(\"fake failure\");",
     "    return 1;",
     "}",
-    "Console.Out.WriteLine(processName == \"gh\" ? \"{}\" : \"abc123\");",
+    "Console.Out.WriteLine(invoked == \"gh\" ? \"{}\" : \"abc123\");",
     "return 0;",
     "",
   ].join("\n"));
   execFileSync("dotnet", ["publish", src, "-c", "Release", "-o", bin, "--nologo"], { stdio: "inherit" });
-  copyFileSync(path.join(bin, "FakeCli.exe"), gitExe);
-  copyFileSync(path.join(bin, "FakeCli.exe"), ghExe);
-});
+  const published = cliPath(bin, "FakeCli");
+  if (!existsSync(published)) {
+    throw new Error(`dotnet publish did not produce ${published}`);
+  }
+  copyFileSync(published, gitExe);
+  copyFileSync(published, ghExe);
+  if (cliSuffix === "") {
+    chmodSync(gitExe, 0o755);
+    chmodSync(ghExe, 0o755);
+  }
+}
 
 function makeStdout() {
   const chunks: string[] = [];
@@ -282,9 +293,9 @@ function installFakeCli(mode: "success" | "failure" | "missing") {
     delete process.env.FAKE_CLI_EXIT;
   } else {
     const bin = path.join(FAKE_BIN, "bin");
-    for (const name of ["git.exe", "gh.exe"]) {
-      if (!existsSync(path.join(bin, name))) {
-        throw new Error(`missing local fake ${name}`);
+    for (const name of ["git", "gh"]) {
+      if (!existsSync(cliPath(bin, name))) {
+        throw new Error(`missing local fake ${name}${cliSuffix}`);
       }
     }
     process.env.PATH = bin;
@@ -302,6 +313,10 @@ function installFakeCli(mode: "success" | "failure" | "missing") {
 }
 
 describe("discord-handler coverage gaps", { concurrency: 1 }, () => {
+  before(() => {
+    installPublishedCli(path.join(FAKE_BIN, "bin"));
+  });
+
   it("rejects malformed client payloads and game-state attachments before side effects", async () => {
     const cases: Array<{ payload: string; pattern: RegExp }> = [
       { payload: "null", pattern: /client_payload must be a JSON object/ },

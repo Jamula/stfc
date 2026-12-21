@@ -120,13 +120,6 @@ async function withoutGitEnv(fn: () => Promise<void>): Promise<void> {
   });
 }
 
-function missingDrivePath(): string {
-  for (const letter of "ZYXWVUTSRQPONMLKJIHGFED") {
-    if (!existsSync(`${letter}:\\`)) return `${letter}:\\missing-ocr-benchmark\\shot.png`;
-  }
-  throw new Error("expected an unused drive letter");
-}
-
 function repoSampleFromParent(absPath: string): string {
   return path.relative(path.dirname(REPO_ROOT), absPath).split(path.sep).join("/");
 }
@@ -319,10 +312,18 @@ describe("ocrBenchmark coverage gaps", () => {
       fsp.realpath = origRealpath;
     }
 
-    await assert.rejects(
-      assertScreenshotDirectorySafe({ screenshotDir: missingDrivePath() }),
-      /Unable to resolve screenshot path/,
-    );
+    const origMissingRoot = fsp.realpath.bind(fsp);
+    fsp.realpath = (async () => {
+      throw Object.assign(new Error("missing"), { code: "ENOENT" });
+    }) as typeof fsp.realpath;
+    try {
+      await assert.rejects(
+        assertScreenshotDirectorySafe({ screenshotDir: path.join(tmpdir(), "missing-root-shot") }),
+        /Unable to resolve screenshot path/,
+      );
+    } finally {
+      fsp.realpath = origMissingRoot;
+    }
 
     const origStat = fsp.stat.bind(fsp);
     fsp.stat = (async (target: unknown, options?: unknown) => {
