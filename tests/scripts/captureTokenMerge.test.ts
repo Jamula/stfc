@@ -730,6 +730,63 @@ describe("mergeIntoEnv error redaction (issue #211)", () => {
     assert.doesNotMatch(maskedOutput, /secret\.jwt\.val/);
   });
 
+  it("rejects invalid backups and cancelled masked input without writing", async () => {
+    assert.throws(() => validateSingleLineBackup('[{"name":"main","token":"aaa.bbb.ccc]'), SyntaxError);
+    assert.throws(() => validateSingleLineBackup("[null]"));
+    assert.throws(() => validateSingleLineBackup("[[]]"));
+    assert.throws(() => validateSingleLineBackup('[{"name":1,"token":"aaa.bbb.ccc"}]'));
+    assert.equal(
+      validateSingleLineBackup('[{ "name" : "main#1" , "token" : "aaa.bbb.ccc" , "n" : 1 }]'),
+      1,
+    );
+
+    const logs: string[] = [];
+    assert.equal(
+      await runRecoverAuth({
+        nodeVersion: "not-a-version",
+        log: (line) => logs.push(line),
+      }),
+      1,
+    );
+    assert.match(logs.join("\n"), /Node\.js 26 or later is required/);
+
+    const privateTerminal = () => {
+      const stdin = Object.assign(new EventEmitter(), {
+        isTTY: true,
+        isRaw: false,
+        setRawMode(value: boolean) {
+          this.isRaw = value;
+        },
+        resume() {},
+        pause() {},
+      });
+      const stdout = { isTTY: true, write() {} };
+      return { stdin, stdout };
+    };
+
+    const backspace = privateTerminal();
+    const backspaced = readMaskedLine("backup: ", backspace);
+    backspace.stdin.emit("data", Buffer.from("ab\x7f\x08c\r"));
+    assert.equal(await backspaced, "c");
+
+    const cancelled = privateTerminal();
+    const cancelPromise = readMaskedLine("backup: ", cancelled);
+    cancelled.stdin.emit("data", Buffer.from("secret\x03"));
+    await assert.rejects(cancelPromise, /cancelled or invalid/);
+
+    const invalid = privateTerminal();
+    const invalidPromise = readMaskedLine("backup: ", invalid);
+    invalid.stdin.emit("data", Buffer.from("\u0001\n"));
+    await assert.rejects(invalidPromise, /cancelled or invalid/);
+
+    const brokenMode = privateTerminal();
+    brokenMode.stdin.setRawMode = () => {
+      throw new Error("raw mode unavailable");
+    };
+    await assert.rejects(readMaskedLine("backup: ", brokenMode), /cancelled or invalid/);
+    await assert.rejects(readMaskedLine("backup: ", { stdin: new EventEmitter() as never, stdout: { isTTY: false, write() {} } as never }), /private interactive terminal/);
+  });
+
   it("quotes hash values for Node and restores the caller's environment", async () => {
     const envFile = makeTmpEnv("");
     const dir = dirname(envFile);

@@ -214,7 +214,24 @@ async function syncPublishedFile(filePath: string): Promise<void> {
   await syncPublishedDirectoryChain(path.dirname(filePath));
 }
 
+// Linux directory fsync cannot be forced to fail by spoofing process.platform,
+// and Windows fails every directory sync, so tests cannot selectively reach
+// the source-tree failure branch without this seam. Unset in production.
+let historicalDirectorySyncForTests:
+  | ((directoryPath: string) => Promise<void>)
+  | undefined;
+
+export function setHistoricalDirectorySyncForTests(
+  syncDirectory: ((directoryPath: string) => Promise<void>) | undefined,
+): void {
+  historicalDirectorySyncForTests = syncDirectory;
+}
+
 async function syncPublishedDirectoryChain(directoryPath: string): Promise<void> {
+  if (historicalDirectorySyncForTests) {
+    await historicalDirectorySyncForTests(directoryPath);
+    return;
+  }
   if (process.platform === "win32") return;
   let directory = path.resolve(directoryPath);
   while (true) {

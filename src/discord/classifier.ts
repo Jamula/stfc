@@ -227,6 +227,8 @@ export interface Tier2Options {
   /** When true, force heuristic-only mode even if the SHA is populated.
    *  Used by integration tests that want to assert "zero fetch". */
   forceSkipDownload?: boolean;
+  /** Test seam for the best-effort mismatched-weight deletion. Unset in production. */
+  unlinkWeight?: (weightPath: string) => Promise<void>;
 }
 
 interface ZeroShotPipeline {
@@ -260,7 +262,7 @@ export async function createTier2Classifier(
       // so the run fails fast (Principle III).
       const weightPath = await probeHuggingFaceWeight(model);
       if (weightPath) {
-        await verifyWeightSha(weightPath, model.weightSha256);
+        await verifyWeightSha(weightPath, model.weightSha256, opts.unlinkWeight);
       } else {
         // TODO(operator): the download path requires network. The unit-test
         // gate above (placeholder SHA → skip) prevents this branch from
@@ -286,7 +288,7 @@ export async function createTier2Classifier(
             `Tier-2 model weight not present after download attempt: ${model.id}`,
           );
         }
-        await verifyWeightSha(downloadedPath, model.weightSha256);
+        await verifyWeightSha(downloadedPath, model.weightSha256, opts.unlinkWeight);
       }
 
       loaded = true;
@@ -406,11 +408,12 @@ async function findOnnxWeight(root: string): Promise<string | null> {
 async function verifyWeightSha(
   weightPath: string,
   expected: string,
+  unlinkWeight: (weightPath: string) => Promise<void> = (target) => fs.unlink(target),
 ): Promise<void> {
   const buf = await fs.readFile(weightPath);
   const actual = createHash("sha256").update(buf).digest("hex");
   if (actual !== expected) {
-    try { await fs.unlink(weightPath); } catch { /* best-effort */ }
+    try { await unlinkWeight(weightPath); } catch { /* best-effort */ }
     throw new ClassifierIntegrityError(
       `Tier-2 model SHA-256 mismatch at ${weightPath}: expected ${expected}, got ${actual}; bad file deleted`,
     );

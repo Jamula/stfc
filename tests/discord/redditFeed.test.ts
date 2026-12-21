@@ -482,4 +482,99 @@ describe("redditFeed — Atom/RSS and OAuth JSON promo discovery (#369)", () => 
       ["t1_empty_body"],
     );
   });
+
+  it("rejects invalid listing shapes, unsafe permalinks, and title-only evidence", () => {
+    assert.throws(() => parseRedditListingPage(null), /JSON object/);
+    assert.throws(() => parseRedditListingPage("nope"), /JSON object/);
+    assert.throws(() => parseRedditListingPage({ data: null }), /missing `data`/);
+    assert.throws(() => parseRedditListingPage({ data: { children: "nope" } }), /data\.children/);
+
+    const rejectedChildren = parseRedditListingPage({
+      data: {
+        children: [
+          null,
+          1,
+          { kind: "t3" },
+          { kind: "t3", data: null },
+          {
+            kind: "t3",
+            data: {
+              id: "numeric-title",
+              title: 42,
+              selftext: "promo code ignored",
+              permalink: "/r/startrekfleetcommand/comments/numeric/title/",
+              created_utc: 1763890000,
+            },
+          },
+        ],
+      },
+    });
+    assert.equal(rejectedChildren.rawEntries, 5);
+    assert.equal(rejectedChildren.rejectedEntries, 5);
+    assert.deepEqual(rejectedChildren.posts, []);
+
+    const badLinks = parseRedditAtomFeedDetailed(`<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>t3_badurl</id>
+    <title>Promo code BADURL1</title>
+    <link href="https://[" />
+    <updated>2026-11-23T10:00:00Z</updated>
+    <content type="html">Claim BADURL1</content>
+  </entry>
+  <entry>
+    <id>t3_userinfo</id>
+    <title>Promo code USERINF1</title>
+    <link href="https://user:pass@www.reddit.com/r/startrekfleetcommand/comments/user/code/" />
+    <updated>2026-11-23T10:01:00Z</updated>
+    <content type="html">Claim USERINF1</content>
+  </entry>
+  <entry>
+    <id>t3_port</id>
+    <title>Promo code PORTCODE1</title>
+    <link href="https://www.reddit.com:8443/r/startrekfleetcommand/comments/port/code/" />
+    <updated>2026-11-23T10:02:00Z</updated>
+    <content type="html">Claim PORTCODE1</content>
+  </entry>
+</feed>`);
+    assert.equal(badLinks.rawEntries, 3);
+    assert.equal(badLinks.rejectedEntries, 3);
+
+    const titleOnly = {
+      id: "t3_titleonly",
+      itemKind: "post" as const,
+      title: "Promo code TITLE26",
+      body: "",
+      permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/title/code/",
+      publishedAt: "2026-11-23T10:00:00Z",
+    };
+    const legacy = extractRedditPromoCandidates([titleOnly]);
+    assert.equal(legacy.candidates[0]?.code, "TITLE26");
+    assert.match(legacy.candidates[0]?.evidenceSnippet ?? "", /TITLE26/);
+
+    const safe = extractRedditSafeCodeRecords(
+      [
+        {
+          id: "t3_blank",
+          itemKind: "post",
+          title: "   ",
+          body: "  ",
+          permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/blank/empty/",
+          publishedAt: "2026-11-23T09:00:00Z",
+        },
+        {
+          id: "t3_raid",
+          itemKind: "post",
+          title: "Promo codes @everyone",
+          body: "Call 555-867-5309 about code RAID26",
+          permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/raid/code/",
+          publishedAt: "2026-11-23T10:00:00Z",
+        },
+      ],
+      { source: "reddit-rss", seenAt: "2026-11-23T12:00:00.000Z" },
+    );
+    assert.equal(safe.postsScanned, 2);
+    assert.equal(safe.droppedModeration, 1);
+    assert.deepEqual(safe.records, []);
+  });
 });

@@ -50,18 +50,22 @@ interface RunResult {
 }
 
 function run(opts: RunOpts): RunResult {
-  const nodeArgs: string[] = [];
+  const nodeArgs: string[] = ["--import", "tsx"];
   if (opts.withStub) {
     nodeArgs.push("--import", STUB);
   }
   nodeArgs.push(SCRIPT, ...opts.args);
 
   // Build env from scratch — DO NOT inherit DISCORD_BOT_TOKEN from the
-  // dev's shell.
+  // dev's shell. Keep V8 coverage collection when a parent c8 run set it.
   const baseEnv: Record<string, string> = {
     PATH: process.env["PATH"] ?? "",
     HOME: process.env["HOME"] ?? "/tmp",
+    SystemRoot: process.env["SystemRoot"] ?? "",
   };
+  if (process.env["NODE_V8_COVERAGE"]) {
+    baseEnv["NODE_V8_COVERAGE"] = process.env["NODE_V8_COVERAGE"];
+  }
   const env = { ...baseEnv, ...(opts.env ?? {}) } as Record<string, string>;
   if (opts.withStub) {
     if (opts.stubStatus !== undefined) env["STUB_STATUS"] = String(opts.stubStatus);

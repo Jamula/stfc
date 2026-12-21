@@ -98,9 +98,10 @@ describe("scripts/discord-monitor-state.ts", () => {
     fs.mkdirSync(path.join(restoreRoot, "data", "promo-code-dead.json"), { recursive: true });
 
     const result = spawnSync(process.execPath, [
+      "--import", "tsx",
       path.join(process.cwd(), "scripts", "discord-monitor-state.ts"),
       "restore", restoreRoot, workspaceRoot, "HEAD",
-    ], { encoding: "utf8" });
+    ], { encoding: "utf8", env: process.env });
 
     assert.equal(result.status, 1);
     assert.match(result.stderr, /dead-code cache.*not a file/i);
@@ -118,9 +119,10 @@ describe("scripts/discord-monitor-state.ts", () => {
       writeFile(restoreRoot, "data/discord/cursors.json", '{"command":"42"}\n');
 
       const result = spawnSync(process.execPath, [
+        "--import", "tsx",
         path.join(process.cwd(), "scripts", "discord-monitor-state.ts"),
         "restore", restoreRoot, workspaceRoot, "HEAD",
-      ], { encoding: "utf8" });
+      ], { encoding: "utf8", env: process.env });
 
       assert.equal(result.status, 0, result.stderr);
       assert.equal(fs.readFileSync(path.join(workspaceRoot, "data/discord/cursors.json"), "utf8"), '{"command":"42"}\n');

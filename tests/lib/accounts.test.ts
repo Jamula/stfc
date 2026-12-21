@@ -160,4 +160,12 @@ describe("loadAccounts", () => {
         err instanceof AccountsConfigError && /not JWT-shaped/.test((err as Error).message),
     );
   });
+
+  it("reports an unreadable account file", () => {
+    assert.throws(
+      () => loadAccounts({ filePath: join(tmpdir(), "stfc-missing-accounts.json") }),
+      (err: unknown) =>
+        err instanceof AccountsConfigError && /could not be read/.test((err as Error).message),
+    );
+  });
 });
