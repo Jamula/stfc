@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
@@ -25,7 +25,6 @@ function asLaunchBrowser(launch: () => Promise<unknown>): LaunchBrowser {
 }
 
 const FAKE_TOKEN = "header.payload.signature";
-const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
 function silentConsole() {
   const priorLog = console.log;
@@ -293,12 +292,15 @@ describe("capture-token remaining flows", { concurrency: 1 }, () => {
     try {
       await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: asLaunchBrowser(async () => browser) });
       assert.equal(process.exitCode, 1);
-      assert.match(logs.lines.join("\n"), /Failed to write failure screenshot/);
-      const diagDir = path.join(REPO_ROOT, "playwright-diagnostics");
-      const diag = JSON.parse(readFileSync(path.join(diagDir, readdirSync(diagDir).filter((name) => name.startsWith("diag-")).at(-1)!), "utf8"));
+      const output = logs.lines.join("\n");
+      assert.match(output, /Failed to write failure screenshot/);
+      const diagPath = output.match(/Diagnostics written to (.+)/)?.[1]?.trim();
+      assert.ok(diagPath);
+      const diag = JSON.parse(readFileSync(diagPath, "utf8"));
       assert.equal(diag.storage.localStorage.session.jwtShape, true);
       assert.equal(diag.cookies[0].value, undefined);
       assert.ok(readFileSync(path.join(shotDir, "dom-inputs.json"), "utf8").includes("INPUT"));
+      rmSync(diagPath, { force: true });
     } finally {
       logs.restore();
       rmSync(shotDir, { recursive: true, force: true });
@@ -319,8 +321,6 @@ describe("capture-token remaining flows", { concurrency: 1 }, () => {
       assert.match(failureLogs.lines.join("\n"), /Failed to write DOM inventory/);
     } finally {
       failureLogs.restore();
-      const diagDir = path.join(REPO_ROOT, "playwright-diagnostics");
-      for (const name of readdirSync(diagDir).filter((entry) => entry.startsWith("diag-"))) rmSync(path.join(diagDir, name), { force: true });
     }
   });
 });

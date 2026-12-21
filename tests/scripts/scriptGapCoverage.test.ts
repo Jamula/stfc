@@ -1,18 +1,37 @@
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 const repo = path.resolve(import.meta.dirname, "../..");
 const driver = path.join(repo, "tests", "scripts", "scriptGapCoverageDrivers.ts");
 const preload = pathToFileURL(path.join(repo, "tests", "scripts", "fixtures", "coverage-preload.ts")).href;
+const tsxLoader = pathToFileURL(path.join(repo, "node_modules", "tsx", "dist", "loader.mjs")).href;
 const fetchStub = path.join(repo, "tests", "scripts", "fixtures", "coverage-fetch-stub.ts");
-const scratch = path.join(repo, "coverage-script-gap", "scratch");
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "stfc-script-gap-"));
+
+function removeScratch(): void {
+  fs.rmSync(scratch, { recursive: true, force: true });
+}
+
+after(removeScratch);
 const token = "coverage-bot-token-not-real";
 const alertTitle = "coverage alert";
 const legacyTitle = "legacy coverage alert";
+
+function isInside(parent: string, child: string): boolean {
+  const relative = path.relative(path.resolve(parent), path.resolve(child));
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+function scrubGitEnv(env: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(env)) {
+    if (key.startsWith("GIT_")) delete env[key];
+  }
+}
 
 function childEnv(extra: Record<string, string | undefined> = {}, scrubGit = false): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -20,20 +39,23 @@ function childEnv(extra: Record<string, string | undefined> = {}, scrubGit = fal
     if (value === undefined) delete env[key];
     else env[key] = value;
   }
-  if (scrubGit) {
-    for (const key of Object.keys(env)) {
-      if (key.startsWith("GIT_")) delete env[key];
-    }
-  }
+  if (scrubGit) scrubGitEnv(env);
+  env["COVERAGE_SCRATCH"] = scratch;
   if (process.env["NODE_V8_COVERAGE"]) env["NODE_V8_COVERAGE"] = process.env["NODE_V8_COVERAGE"];
   return env;
 }
 
-function runNode(args: string[], extra: Record<string, string | undefined> = {}, input?: string, cwd = repo) {
-  return spawnSync(process.execPath, ["--import", "tsx", ...args], {
+function runNode(
+  args: string[],
+  extra: Record<string, string | undefined> = {},
+  input?: string,
+  cwd = repo,
+  scrubGit = cwd !== repo || isInside(scratch, cwd),
+) {
+  return spawnSync(process.execPath, ["--import", tsxLoader, ...args], {
     cwd,
     encoding: "utf8",
-    env: childEnv(extra, cwd !== repo),
+    env: childEnv(extra, scrubGit),
     input,
     timeout: 60_000,
   });
@@ -68,6 +90,11 @@ describe("script gap coverage", () => {
     if (process.env["NODE_V8_COVERAGE"]) {
       assert.equal(childEnv().NODE_V8_COVERAGE, process.env["NODE_V8_COVERAGE"]);
     }
+  });
+
+  it("keeps scratch outside the repository checkout", () => {
+    assert.equal(isInside(repo, scratch), false);
+    assert.equal(isInside(os.tmpdir(), scratch), true);
   });
 
   it("covers imported script branches from a tsx child", () => {
@@ -139,7 +166,7 @@ describe("script gap coverage", () => {
   });
 
   it("covers pre-push rebase paths in scrubbed temporary repositories", () => {
-    const setup = runNode(["--import", preload, driver, "pre-push-git"], {}, undefined, repo);
+    const setup = runNode(["--import", preload, driver, "pre-push-git"], {}, undefined, repo, true);
     assertOk(setup, "pre-push-git");
     const [current, success, conflict] = fs.readFileSync(path.join(scratch, "pre-push-git", "paths.txt"), "utf8").split(/\r?\n/);
     const script = path.join(repo, "scripts", "pre-push.ts");

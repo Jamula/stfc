@@ -7,6 +7,77 @@ import { resolve } from "node:path";
 const REPO = resolve(import.meta.dirname, "../..");
 const KEY = "k".repeat(32);
 
+const NODE_RUNTIME_KEYS = [
+  "PATH",
+  "Path",
+  "PATHEXT",
+  "SystemRoot",
+  "SYSTEMROOT",
+  "WINDIR",
+  "windir",
+  "COMSPEC",
+  "ComSpec",
+  "SystemDrive",
+  "TEMP",
+  "TMP",
+  "TMPDIR",
+  "HOME",
+  "USERPROFILE",
+  "HOMEDRIVE",
+  "HOMEPATH",
+] as const;
+
+const ENTRYPOINT_ENV_KEYS = [
+  "AZURE_TOKEN_BLOB",
+  "GITHUB_TOKEN",
+  "PORT",
+  "PWA_BROWSER_KEY",
+  "PWA_BROWSER_URL",
+  "PWA_TOKEN_API_KEY",
+  "STFC_ALLOWED_USERS",
+  "STFC_MCP_ALLOWED_ORIGINS",
+  "STFC_MCP_AUTH_TOKEN",
+  "STFC_MCP_DATA_SOURCE",
+  "STFC_MCP_HOST",
+  "STFC_MCP_PORT",
+  "STFC_MCP_RATE_LIMIT_PER_MIN",
+  "STFC_MCP_REPO_ROOT",
+  "STFC_MCP_STATE_ROOT",
+  "STFC_MCP_TOKENS",
+  "STFC_MCP_TRUST_SWA_PRINCIPAL",
+  "STFC_OWNER",
+  "STFC_TOKEN_STORAGE_ACCOUNT",
+  "STFC_TOKEN_STORAGE_CONTAINER",
+] as const;
+
+const ENTRYPOINT_ENV = new Set<string>(ENTRYPOINT_ENV_KEYS);
+
+function baselineEnv(overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const key of NODE_RUNTIME_KEYS) {
+    const value = process.env[key];
+    if (value !== undefined) env[key] = value;
+  }
+  if (process.env["NODE_V8_COVERAGE"] !== undefined) {
+    env["NODE_V8_COVERAGE"] = process.env["NODE_V8_COVERAGE"];
+  }
+  for (const key of Object.keys(env)) {
+    if (
+      key.startsWith("PWA_")
+      || key.startsWith("STFC_MCP_")
+      || key.startsWith("STFC_TOKEN_STORAGE_")
+      || ENTRYPOINT_ENV.has(key)
+    ) {
+      delete env[key];
+    }
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
+
 function freePort(): Promise<number> {
   return new Promise((resolvePort, reject) => {
     const server = createServer();
@@ -25,7 +96,7 @@ function runNode(args: string[], env: NodeJS.ProcessEnv, timeout = 20_000) {
   return spawnSync(process.execPath, ["--import", "tsx", ...args], {
     cwd: REPO,
     encoding: "utf8",
-    env: { ...process.env, ...env },
+    env: baselineEnv(env),
     timeout,
   });
 }
@@ -33,7 +104,7 @@ function runNode(args: string[], env: NodeJS.ProcessEnv, timeout = 20_000) {
 async function startAndStop(args: string[], env: NodeJS.ProcessEnv, ready: (child: ReturnType<typeof spawn>) => Promise<void>) {
   const child = spawn(process.execPath, ["--import", "tsx", ...args], {
     cwd: REPO,
-    env: { ...process.env, ...env },
+    env: baselineEnv(env),
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
@@ -48,6 +119,35 @@ async function startAndStop(args: string[], env: NodeJS.ProcessEnv, ready: (chil
 }
 
 describe("PWA process entrypoints", () => {
+  it("does not inherit entrypoint configuration from the parent process", () => {
+    const previousKey = process.env["PWA_TOKEN_API_KEY"];
+    const previousPort = process.env["PORT"];
+    const previousStorage = process.env["STFC_TOKEN_STORAGE_ACCOUNT"];
+    const previousCoverage = process.env["NODE_V8_COVERAGE"];
+    process.env["PWA_TOKEN_API_KEY"] = "parent-secret-key-value-not-for-child";
+    process.env["PORT"] = "8080";
+    process.env["STFC_TOKEN_STORAGE_ACCOUNT"] = "stfctokens";
+    process.env["NODE_V8_COVERAGE"] = previousCoverage ?? "coverage-entrypoint";
+    try {
+      const env = baselineEnv({});
+      assert.equal(env["PWA_TOKEN_API_KEY"], undefined);
+      assert.equal(env["PORT"], undefined);
+      assert.equal(env["STFC_TOKEN_STORAGE_ACCOUNT"], undefined);
+      assert.equal(env["NODE_V8_COVERAGE"], process.env["NODE_V8_COVERAGE"]);
+      assert.equal(env["PATH"], process.env["PATH"]);
+      assert.equal(baselineEnv({ PORT: "9" })["PORT"], "9");
+    } finally {
+      if (previousKey === undefined) delete process.env["PWA_TOKEN_API_KEY"];
+      else process.env["PWA_TOKEN_API_KEY"] = previousKey;
+      if (previousPort === undefined) delete process.env["PORT"];
+      else process.env["PORT"] = previousPort;
+      if (previousStorage === undefined) delete process.env["STFC_TOKEN_STORAGE_ACCOUNT"];
+      else process.env["STFC_TOKEN_STORAGE_ACCOUNT"] = previousStorage;
+      if (previousCoverage === undefined) delete process.env["NODE_V8_COVERAGE"];
+      else process.env["NODE_V8_COVERAGE"] = previousCoverage;
+    }
+  });
+
   it("refuses to start the token API without complete configuration", () => {
     const cases = [
       [{}, /Token API configuration is incomplete/],

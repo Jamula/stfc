@@ -125,7 +125,9 @@ describe("capture-token branch coverage", () => {
 
   it("accepts a positive bigint account id and a redirected identity response", async () => {
     assert.equal(await verifyAccountId(FAKE_TOKEN, "7", async () => new Response("{\"payload\":{\"accountId\":7}}", { status: 200 })), true);
-    assert.equal(await verifyAccountId(FAKE_TOKEN, "7", async () => Object.assign(new Response("{\"payload\":{\"accountId\":7}}", { status: 200 }), { redirected: true })), false);
+    const redirected = new Response("{\"payload\":{\"accountId\":\"7\"}}", { status: 200 });
+    Object.defineProperty(redirected, "redirected", { value: true });
+    assert.equal(await verifyAccountId(FAKE_TOKEN, "7", async () => redirected), false);
     assert.equal(await verifyAccountId(FAKE_TOKEN, "7", async () => { throw new Error("down"); }), false);
   });
 

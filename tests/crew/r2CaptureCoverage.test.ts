@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "node:os";
@@ -372,71 +371,21 @@ describe("r2 capture coverage", () => {
     await fs.mkdir(batchDir, { recursive: true });
     const locked = path.join(batchDir, "locked.json");
     await fs.writeFile(locked, "{}", "utf8");
-    if (process.platform !== "win32") {
-      await fs.chmod(locked, 0);
-      try {
-        await assert.rejects(
-          load(dir),
-          /Could not read capture metadata file 'locked\.json'/,
-        );
-      } finally {
-        await fs.chmod(locked, 0o600);
-        await fs.rm(dir, { recursive: true, force: true });
+    const lockedResolved = path.resolve(locked);
+    const origReadFile = fs.readFile.bind(fs);
+    fs.readFile = (async (target: unknown, options?: unknown) => {
+      if (path.resolve(String(target)) === lockedResolved) {
+        throw Object.assign(new Error("denied"), { code: "EACCES" });
       }
-      return;
-    }
-    const child: ChildProcess = spawn("powershell.exe", [
-      "-NoProfile",
-      "-Command",
-      "$fs = [System.IO.File]::Open($env:STFC_LOCK_PATH, 'Open', 'Read', 'None'); while ($true) { Start-Sleep -Seconds 30 }",
-    ], {
-      env: {
-        PATH: process.env.PATH ?? "",
-        SystemRoot: process.env.SystemRoot ?? "",
-        STFC_LOCK_PATH: locked,
-      },
-      stdio: "ignore",
-      windowsHide: true,
-    });
+      return origReadFile(target as never, options as never);
+    }) as typeof fs.readFile;
     try {
-      const started = Date.now();
-      let lockedFile = false;
-      while (Date.now() - started < 8000) {
-        try {
-          await fs.readFile(locked, "utf8");
-        } catch (err) {
-          if ((err as NodeJS.ErrnoException).code === "EBUSY") {
-            lockedFile = true;
-            break;
-          }
-        }
-        if (child.exitCode !== null) break;
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
-      assert.equal(lockedFile, true);
       await assert.rejects(
         load(dir),
         /Could not read capture metadata file 'locked\.json'/,
       );
     } finally {
-      if (child.exitCode === null) {
-        child.kill();
-        await new Promise((resolve) => {
-          const timer = setTimeout(resolve, 2000);
-          child.once("exit", () => {
-            clearTimeout(timer);
-            resolve(undefined);
-          });
-        });
-      }
-      if (child.exitCode === null && child.pid !== undefined) {
-        spawn("powershell.exe", [
-          "-NoProfile",
-          "-Command",
-          `Stop-Process -Id ${child.pid} -Force`,
-        ], { stdio: "ignore", windowsHide: true });
-        await new Promise((resolve) => setTimeout(resolve, 300));
-      }
+      fs.readFile = origReadFile;
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

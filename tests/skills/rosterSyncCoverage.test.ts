@@ -66,8 +66,9 @@ describe("roster-sync skill coverage gaps", () => {
     assert.equal(empty.exitCode, 1);
     assert.deepEqual(empty.result, { error: "no-screenshots" });
 
+    const characterDevice = process.platform === "win32" ? "\\\\.\\NUL" : "/dev/null";
     const device = await rosterSync({
-      argv: ["--account", "main", "--screenshots", "\\\\.\\NUL", "--dry-run"],
+      argv: ["--account", "main", "--screenshots", characterDevice, "--dry-run"],
       rosterDir: path.join(dir, "roster"),
       officerDatabasePath: "data/crew/officers.json",
       writer: quiet(),

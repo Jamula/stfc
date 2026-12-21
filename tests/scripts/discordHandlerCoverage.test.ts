@@ -1,15 +1,30 @@
-import { before, describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 const mod = await import("../../scripts/discord-handler.ts");
 
 const REGISTRY = "data/discord/game-state/_verification-reservations.json";
 const SHA = "a".repeat(64);
-const FAKE_BIN = path.resolve("coverage-discord-handler-fakes");
 const cliSuffix = process.platform === "win32" ? ".exe" : "";
+let fakeBinRoot: string | undefined;
+
+function fakeBin(): string {
+  if (!fakeBinRoot) {
+    fakeBinRoot = mkdtempSync(path.join(tmpdir(), "stfc-discord-handler-fakes-"));
+  }
+  return fakeBinRoot;
+}
+
+function removeFakeBin(): void {
+  if (!fakeBinRoot) return;
+  rmSync(fakeBinRoot, { recursive: true, force: true });
+  fakeBinRoot = undefined;
+}
+
 const r2Config = {
   accountId: "account123",
   accessKeyId: "r2-access-key",
@@ -25,7 +40,7 @@ function installPublishedCli(bin: string): void {
   const gitExe = cliPath(bin, "git");
   const ghExe = cliPath(bin, "gh");
   if (existsSync(gitExe) && existsSync(ghExe)) return;
-  const src = path.join(FAKE_BIN, "src");
+  const src = path.join(fakeBin(), "src");
   mkdirSync(src, { recursive: true });
   writeFileSync(path.join(src, "FakeCli.csproj"), [
     "<Project Sdk=\"Microsoft.NET.Sdk\">",
@@ -279,25 +294,21 @@ function manifestEntry(overrides: Record<string, unknown> = {}) {
 }
 
 function installFakeCli(mode: "success" | "failure" | "missing") {
-  mkdirSync(FAKE_BIN, { recursive: true });
+  const root = fakeBin();
   const saved = {
     PATH: process.env.PATH,
     Path: process.env.Path,
     FAKE_CLI_EXIT: process.env.FAKE_CLI_EXIT,
   };
   if (mode === "missing") {
-    const empty = path.join(FAKE_BIN, "empty");
+    const empty = path.join(root, "empty");
     mkdirSync(empty, { recursive: true });
     process.env.PATH = empty;
     process.env.Path = empty;
     delete process.env.FAKE_CLI_EXIT;
   } else {
-    const bin = path.join(FAKE_BIN, "bin");
-    for (const name of ["git", "gh"]) {
-      if (!existsSync(cliPath(bin, name))) {
-        throw new Error(`missing local fake ${name}${cliSuffix}`);
-      }
-    }
+    const bin = path.join(root, "bin");
+    installPublishedCli(bin);
     process.env.PATH = bin;
     process.env.Path = bin;
     process.env.FAKE_CLI_EXIT = mode === "failure" ? "1" : "0";
@@ -313,8 +324,8 @@ function installFakeCli(mode: "success" | "failure" | "missing") {
 }
 
 describe("discord-handler coverage gaps", { concurrency: 1 }, () => {
-  before(() => {
-    installPublishedCli(path.join(FAKE_BIN, "bin"));
+  after(() => {
+    removeFakeBin();
   });
 
   it("rejects malformed client payloads and game-state attachments before side effects", async () => {

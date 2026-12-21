@@ -120,6 +120,13 @@ async function withoutGitEnv(fn: () => Promise<void>): Promise<void> {
   });
 }
 
+function missingDrivePath(): string {
+  for (const letter of "ZYXWVUTSRQPONMLKJIHGFED") {
+    if (!existsSync(`${letter}:\\`)) return `${letter}:\\missing-ocr-benchmark\\shot.png`;
+  }
+  throw new Error("expected an unused drive letter");
+}
+
 function repoSampleFromParent(absPath: string): string {
   return path.relative(path.dirname(REPO_ROOT), absPath).split(path.sep).join("/");
 }
@@ -464,6 +471,17 @@ describe("ocrBenchmark coverage gaps", () => {
         listTrackedFiles: () => ["data/crew/notes.md", "data/crew/shot.PNG", "clip.mov"],
       }).sort(),
       ["clip.mov", "data/crew/shot.PNG"],
+    );
+  });
+
+  it("rejects an unused Windows drive as an unresolvable screenshot root", async (t) => {
+    if (process.platform !== "win32") {
+      t.skip("unused drive letters are relative names off Windows");
+      return;
+    }
+    await assert.rejects(
+      assertScreenshotDirectorySafe({ screenshotDir: missingDrivePath() }),
+      /Unable to resolve screenshot path/,
     );
   });
 

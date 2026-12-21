@@ -1,6 +1,7 @@
 import { EventEmitter } from "node:events";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -32,7 +33,11 @@ import {
   verifyGiftAccess,
 } from "../../scripts/refresh-account.ts";
 
-const scratch = path.join(process.cwd(), "coverage-script-gap", "scratch");
+const configuredScratch = process.env["COVERAGE_SCRATCH"]?.trim();
+const ownsScratch = !configuredScratch;
+const scratch = configuredScratch
+  ? path.resolve(configuredScratch)
+  : fs.mkdtempSync(path.join(os.tmpdir(), "stfc-script-gap-"));
 fs.mkdirSync(scratch, { recursive: true });
 
 function token(id: string | number = "one"): string {
@@ -431,22 +436,48 @@ function coverPrePushMocks(): void {
   else process.env["COVERAGE_EXEC_MODE"] = previous;
 }
 
-function scrubGitEnv(): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
+function scrubGitEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
   for (const key of Object.keys(env)) {
     if (key.startsWith("GIT_")) delete env[key];
   }
   return env;
 }
 
+function savedGitEnv(): NodeJS.ProcessEnv {
+  const saved: NodeJS.ProcessEnv = {};
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) saved[key] = process.env[key];
+  }
+  return saved;
+}
+
+function restoreGitEnv(saved: NodeJS.ProcessEnv): void {
+  for (const key of Object.keys(process.env)) {
+    if (key.startsWith("GIT_")) delete process.env[key];
+  }
+  for (const [key, value] of Object.entries(saved)) {
+    if (value !== undefined) process.env[key] = value;
+  }
+}
+
 function runGit(cwd: string, args: string[]): void {
-  const result = spawnSync("git", args, { cwd, env: scrubGitEnv(), encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd, env: scrubGitEnv({ ...process.env }), encoding: "utf8" });
   if (result.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${result.stderr || result.stdout}`);
   }
 }
 
 function coverPrePushGit(): void {
+  const saved = savedGitEnv();
+  scrubGitEnv();
+  try {
+    coverPrePushGitRepos();
+  } finally {
+    restoreGitEnv(saved);
+  }
+}
+
+function coverPrePushGitRepos(): void {
   const root = path.join(scratch, "pre-push-git");
   fs.rmSync(root, { recursive: true, force: true });
   const origin = path.join(root, "origin.git");
@@ -531,21 +562,25 @@ async function assertRejects(promise: Promise<unknown>, pattern: RegExp): Promis
   throw new Error(`expected rejection ${pattern}`);
 }
 
-const scenario = process.argv[2] ?? "functions";
-if (scenario === "functions") {
-  await coverAlerts();
-  await coverDegraded();
-  await coverDiscordMonitor();
-  await coverMerge();
-  await coverRefresh();
-  coverPrePushMocks();
-} else if (scenario === "recover") {
-  await coverRecover();
-} else if (scenario === "pre-push-git") {
-  coverPrePushGit();
-} else if (scenario === "merge-cli-touch") {
-  await coverMerge(process.argv[3] ?? scratch);
-} else {
-  throw new Error(`unknown scenario ${scenario}`);
+try {
+  const scenario = process.argv[2] ?? "functions";
+  if (scenario === "functions") {
+    await coverAlerts();
+    await coverDegraded();
+    await coverDiscordMonitor();
+    await coverMerge();
+    await coverRefresh();
+    coverPrePushMocks();
+  } else if (scenario === "recover") {
+    await coverRecover();
+  } else if (scenario === "pre-push-git") {
+    coverPrePushGit();
+  } else if (scenario === "merge-cli-touch") {
+    await coverMerge(process.argv[3] ?? scratch);
+  } else {
+    throw new Error(`unknown scenario ${scenario}`);
+  }
+} finally {
+  if (ownsScratch) fs.rmSync(scratch, { recursive: true, force: true });
 }
 void pathToFileURL;

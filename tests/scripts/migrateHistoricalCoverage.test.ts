@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
+  chmod,
   lstat,
   mkdir,
   mkdtemp,
@@ -28,6 +29,7 @@ import {
   restoreHistoricalMigrationRepository,
   rollbackHistoricalMigrationUpload,
   runHistoricalMigrationCli,
+  setHistoricalDirectorySyncForTests,
   validateHistoricalMigrationExecution,
   verifyHistoricalMigrationInvariants,
   verifyHistoricalMigrationPlan,
@@ -54,6 +56,23 @@ async function makeRoot(): Promise<string> {
   const testRoot = path.join(os.homedir(), ".stfc-test-migrations");
   await mkdir(testRoot, { recursive: true, mode: 0o700 });
   return mkdtemp(path.join(testRoot, "historical-coverage-"));
+}
+
+function directorySyncDenied(): Error & { code: string } {
+  const error = new Error("operation not permitted") as Error & { code: string };
+  error.code = "EPERM";
+  return error;
+}
+
+function failDirectorySyncInside(rootDir: string): void {
+  const boundary = path.resolve(rootDir);
+  setHistoricalDirectorySyncForTests(async (directoryPath) => {
+    const relative = path.relative(boundary, path.resolve(directoryPath));
+    const inside =
+      relative === "" ||
+      (!relative.startsWith("..") && !path.isAbsolute(relative));
+    if (inside) throw directorySyncDenied();
+  });
 }
 
 async function writeTree(root: string, files: Record<string, string>): Promise<string> {
@@ -1342,19 +1361,31 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
         /inside the migration source worktree/,
       );
 
+      const publicBackupParent = path.join(
+        os.homedir(),
+        ".stfc-test-migrations",
+        `public-backup-${path.basename(root)}`,
+      );
       const originalPlatform = process.platform;
-      Object.defineProperty(process, "platform", { value: "linux" });
       try {
+        await mkdir(publicBackupParent, { recursive: true });
+        await chmod(publicBackupParent, 0o755);
+        if (originalPlatform !== "win32") {
+          const publicInfo = await lstat(publicBackupParent);
+          assert.notEqual(publicInfo.mode & 0o077, 0);
+        }
+        Object.defineProperty(process, "platform", { value: "linux" });
         await assert.rejects(
           applyHistoricalMigrationRepository({
             ...base,
             execution: structuredClone(execution),
-            backupDir: path.join(os.homedir(), ".stfc-test-migrations"),
+            backupDir: publicBackupParent,
           }),
           /owner-controlled private directory/,
         );
       } finally {
         Object.defineProperty(process, "platform", { value: originalPlatform });
+        await rm(publicBackupParent, { recursive: true, force: true });
       }
 
       await writeHistoricalMigrationManifests({ sourceDir, plan });
@@ -2474,14 +2505,28 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
       const sourceDir = await writeTree(root, { "2026-06-02/capture.png": "png" });
       const plan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
       Object.defineProperty(process, "platform", { value: "linux" });
-      const linuxPlan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
-      assert.equal(linuxPlan.files[0]?.sha256, plan.files[0]?.sha256);
-      await assert.rejects(
-        writeHistoricalMigrationManifests({ sourceDir, plan }),
-        /EPERM|operation not permitted|EBUSY/,
-      );
+      try {
+        const linuxPlan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
+        assert.equal(linuxPlan.files[0]?.sha256, plan.files[0]?.sha256);
+      } finally {
+        Object.defineProperty(process, "platform", { value: originalPlatform });
+      }
+      failDirectorySyncInside(sourceDir);
+      try {
+        await assert.rejects(
+          writeHistoricalMigrationManifests({ sourceDir, plan }),
+          (error: unknown) => {
+            assert.ok(error instanceof Error);
+            assert.equal("code" in error ? error.code : undefined, "EPERM");
+            assert.match(error.message, /operation not permitted/);
+            return true;
+          },
+        );
+      } finally {
+        setHistoricalDirectorySyncForTests(undefined);
+      }
     } finally {
-      Object.defineProperty(process, "platform", { value: originalPlatform });
+      setHistoricalDirectorySyncForTests(undefined);
       await rm(root, { recursive: true, force: true });
     }
 
@@ -2493,8 +2538,16 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
     assert.match(invalid.stderr, /Unknown argument/);
     const denied = await runDirect(["--upload"]);
     assert.equal(denied.code, 1);
-    assert.match(denied.stderr, /durable directory fsync/);
     assert.equal(denied.stderr.includes("coverage-secret"), false);
+    if (process.platform === "win32") {
+      assert.match(denied.stderr, /durable directory fsync/);
+    } else {
+      assert.doesNotMatch(denied.stderr, /durable directory fsync/);
+      assert.match(
+        denied.stderr,
+        /historical migration mutation requires --owner-authorized and STFC_GAME_STATE_MIGRATION_OWNER_AUTHORIZED=1/,
+      );
+    }
   });
 
   it("covers remaining plan, restore, apply, and lock denials without live services", async () => {
@@ -2862,7 +2915,6 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
   it("fails closed when non-Windows directory fsync is required during restore", async () => {
     const root = await makeRoot();
     const outside = path.join(os.homedir(), ".stfc-test-migrations", `fsync-${path.basename(root)}`);
-    const originalPlatform = process.platform;
     try {
       const sourceDir = await writeTree(root, { "2026-06-02/capture.png": "png" });
       const plan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
@@ -2890,32 +2942,37 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
         repository_applied: true,
         rolled_back: false,
       });
-      Object.defineProperty(process, "platform", { value: "linux" });
-      await assert.rejects(
-        restoreHistoricalMigrationRepository({
-          sourceDir,
-          plan,
-          execution: structuredClone(ready),
-          authorization: auth(),
-          lifecycleDir,
-          onExecutionUpdate: async () => {},
-        }),
-        /EPERM|operation not permitted|restore metadata/,
-      );
-      await rm(path.join(sourceDir, "2026-06-02", "capture.png"), { force: true });
-      await assert.rejects(
-        restoreHistoricalMigrationRepository({
-          sourceDir,
-          plan,
-          execution: structuredClone(ready),
-          authorization: auth(),
-          lifecycleDir,
-          onExecutionUpdate: async () => {},
-        }),
-        /EPERM|operation not permitted|restore blob/,
-      );
+      await writeFile(path.join(sourceDir, "2026-06-02", "capture.png"), "png", "utf8");
+      failDirectorySyncInside(sourceDir);
+      try {
+        await assert.rejects(
+          restoreHistoricalMigrationRepository({
+            sourceDir,
+            plan,
+            execution: structuredClone(ready),
+            authorization: auth(),
+            lifecycleDir,
+            onExecutionUpdate: async () => {},
+          }),
+          /historical migration repository restore failed: restore metadata 2026-06-02\/manifest\.json: operation not permitted/,
+        );
+        await rm(path.join(sourceDir, "2026-06-02", "capture.png"), { force: true });
+        await assert.rejects(
+          restoreHistoricalMigrationRepository({
+            sourceDir,
+            plan,
+            execution: structuredClone(ready),
+            authorization: auth(),
+            lifecycleDir,
+            onExecutionUpdate: async () => {},
+          }),
+          /historical migration repository restore failed: restore blob 2026-06-02\/capture\.png: operation not permitted/,
+        );
+      } finally {
+        setHistoricalDirectorySyncForTests(undefined);
+      }
     } finally {
-      Object.defineProperty(process, "platform", { value: originalPlatform });
+      setHistoricalDirectorySyncForTests(undefined);
       await rm(root, { recursive: true, force: true });
       await rm(outside, { recursive: true, force: true });
     }
