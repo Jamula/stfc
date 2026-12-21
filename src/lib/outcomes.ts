@@ -116,9 +116,7 @@ const falsy = (v: unknown): boolean => v === false || v === 0;
 export function classifyGiftSkip(gift: GiftLike): Outcome | null {
   if (
     falsy(gift.isClaimable) ||
-    falsy(gift.is_claimable) ||
-    falsy(gift.isGiftable) ||
-    falsy(gift.is_giftable)
+    falsy(gift.is_claimable)
   ) return Outcomes.NOT_CLAIMABLE;
   if (truthy(gift.isClaimed) || truthy(gift.is_claimed)) return Outcomes.ALREADY_CLAIMED;
   if (truthy(gift.isSpecial) || truthy(gift.is_special)) return Outcomes.IS_SPECIAL;

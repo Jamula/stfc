@@ -283,9 +283,9 @@ transient claim failures, the claim is deferred for 24 hours; one claim is
 attempted on the first scheduled run at or after the deadline. Another
 transient failure starts a new 24-hour delay. Successful and definitively
 benign recovery outcomes clear the streak. Explicitly negative
-claimability/giftability flags are definitive skips (`NOT_CLAIMABLE`) but do
+claimability flags are skips (`NOT_CLAIMABLE`) but do
 not erase unresolved transient streaks or close #511; they do not reclassify
-an ambiguous HTTP 500 response. Negative claimability/giftability checks take
+an ambiguous HTTP 500 response. Negative claimability checks take
 precedence over conflicting benign flags so ambiguous conflicting evidence
 fails closed and cannot erase unresolved streak state. Pure
 `NOT_CLAIMABLE` results are benign when no failure history exists; a gift with
@@ -322,11 +322,12 @@ attempted, the account remained degraded, and the persisted streaks and
 open health alert were retained. That run used the legacy token-source
 fallback, so it is not evidence that the canonical Azure token-store path is
 configured; that production acceptance remains tracked by #452. Negative
-`is_claimable`/`is_giftable` fields in the synthetic
+`is_claimable` fields in the synthetic
 `tests/fixtures/loyalty-chests-gated-simulated.json` fixture must skip claim
 POSTs, but a 500 response without those fields remains `TRANSIENT` and
 preserves the independent #511 health signal (which superseded closed alert
-#399 after the state persisted).
+#399 after the state persisted). Giftability flags remain diagnostic only:
+their meaning for claim eligibility has not been established by live evidence.
 
 ### 3.2 Discord Monitor — `src/discord/`
 
