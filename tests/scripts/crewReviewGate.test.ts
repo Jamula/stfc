@@ -1,7 +1,10 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 
 import {
   evaluatePullRequestReviewGate,
@@ -1030,5 +1033,308 @@ describe("crew review gate", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("crew review gate CLI", () => {
+  const script = path.join(import.meta.dirname, "../../scripts/crew-review-gate.ts");
+  const tsxLoader = pathToFileURL(
+    path.resolve(import.meta.dirname, "../../node_modules/tsx/dist/loader.mjs"),
+  ).href;
+
+  function scannerEnv(): NodeJS.ProcessEnv {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("GIT_")) delete env[key];
+    }
+    const loaderFlag = `--import=${tsxLoader}`;
+    if (!env.NODE_OPTIONS?.includes(loaderFlag)) {
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, loaderFlag].filter(Boolean).join(" ");
+    }
+    return env;
+  }
+
+  it("prints usage and rejects unknown arguments without calling GitHub", () => {
+    const env = scannerEnv();
+    const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8", env });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage: node scripts\/crew-review-gate.ts --local/);
+
+    const unknown = spawnSync(process.execPath, [script, "--nope"], { encoding: "utf8", env });
+    assert.equal(unknown.status, 1);
+    assert.match(unknown.stderr, /unknown argument: --nope/);
+
+    const missing = spawnSync(process.execPath, [script, "--repo", "Jamula/stfc"], { encoding: "utf8", env });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /provide at least one PR number/);
+  });
+
+  it("prints the local acceptance matrix for this repository", () => {
+    const run = spawnSync(process.execPath, [script, "--local"], {
+      encoding: "utf8",
+      cwd: path.join(import.meta.dirname, "../.."),
+      env: scannerEnv(),
+    });
+    assert.ok(run.status === 0 || run.status === 1, run.stderr);
+    assert.match(run.stdout, /## v1.5 local acceptance matrix/);
+    assert.match(run.stdout, /\*\*Status:\*\* (READY|BLOCKED)/);
+    assert.match(run.stdout, /does not claim live R2 access/);
+  });
+});
+
+describe("crew review gate coverage gaps", () => {
+  const script = path.join(import.meta.dirname, "../../scripts/crew-review-gate.ts");
+  const shimSource = path.join(import.meta.dirname, "coverageCommandShim.js");
+  const launcherSource = [
+    "using System;",
+    "using System.Diagnostics;",
+    "using System.Text;",
+    "using System.Threading.Tasks;",
+    "class Program {",
+    "  static int Main(string[] args) {",
+    "    string node = Environment.GetEnvironmentVariable(\"FAKE_NODE\");",
+    "    string script = Environment.GetEnvironmentVariable(\"FAKE_SHIM\");",
+    "    var psi = new ProcessStartInfo();",
+    "    psi.FileName = node;",
+    "    psi.UseShellExecute = false;",
+    "    psi.RedirectStandardInput = true;",
+    "    psi.RedirectStandardOutput = true;",
+    "    psi.RedirectStandardError = true;",
+    "    var builder = new StringBuilder();",
+    "    builder.Append(Quote(script));",
+    "    foreach (string arg in args) {",
+    "      builder.Append(' ');",
+    "      builder.Append(Quote(arg));",
+    "    }",
+    "    psi.Arguments = builder.ToString();",
+    "    using (var proc = Process.Start(psi)) {",
+    "      var copyOut = Task.Run(() => proc.StandardOutput.BaseStream.CopyTo(Console.OpenStandardOutput()));",
+    "      var copyErr = Task.Run(() => proc.StandardError.BaseStream.CopyTo(Console.OpenStandardError()));",
+    "      Task.Run(() => {",
+    "        try { Console.OpenStandardInput().CopyTo(proc.StandardInput.BaseStream); } catch { }",
+    "        try { proc.StandardInput.Close(); } catch { }",
+    "      });",
+    "      proc.WaitForExit();",
+    "      try { proc.StandardInput.Close(); } catch { }",
+    "      copyOut.Wait();",
+    "      copyErr.Wait();",
+    "      return proc.ExitCode;",
+    "    }",
+    "  }",
+    "  static string Quote(string arg) {",
+    "    if (arg == null || arg.Length == 0) return \"\\\"\\\"\";",
+    "    if (arg.IndexOfAny(new char[] { ' ', '\\t', '\"' }) < 0) return arg;",
+    "    return \"\\\"\" + arg.Replace(\"\\\"\", \"\\\\\\\"\") + \"\\\"\";",
+    "  }",
+    "}",
+  ].join("\n");
+
+  function scannerEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+    const env = { ...process.env };
+    for (const key of Object.keys(env)) {
+      if (key.startsWith("GIT_")) delete env[key];
+    }
+    const loader = pathToFileURL(
+      path.resolve(import.meta.dirname, "../../node_modules/tsx/dist/loader.mjs"),
+    ).href;
+    const loaderFlag = `--import=${loader}`;
+    if (!env.NODE_OPTIONS?.includes(loaderFlag)) {
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, loaderFlag].filter(Boolean).join(" ");
+    }
+    return Object.assign(env, extra);
+  }
+
+  function ensureGhShim(): string {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), "stfc-gh-shim-"));
+    if (process.platform === "win32") {
+      const source = path.join(dir, "launcher.cs");
+      fs.writeFileSync(source, launcherSource, "utf8");
+      execFileSync(
+        "C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe",
+        ["/nologo", `/out:${path.join(dir, "gh.exe")}`, source],
+        { encoding: "utf8" },
+      );
+    } else {
+      const wrapper = path.join(dir, "gh");
+      fs.writeFileSync(
+        wrapper,
+        "#!/bin/sh\nexport FAKE_ROLE=gh\nexec \"$FAKE_NODE\" \"$FAKE_SHIM\" \"$@\"\n",
+        "utf8",
+      );
+      fs.chmodSync(wrapper, 0o755);
+    }
+    return dir;
+  }
+
+  function ghEnv(mode: string): NodeJS.ProcessEnv {
+    const dir = ensureGhShim();
+    const pathValue = `${dir}${path.delimiter}${process.env.PATH ?? ""}`;
+    return scannerEnv({
+      PATH: pathValue,
+      Path: pathValue,
+      FAKE_NODE: process.execPath,
+      FAKE_SHIM: shimSource,
+      FAKE_ROLE: "gh",
+      FAKE_GH_MODE: mode,
+    });
+  }
+
+  it("accepts offset timestamps and rejects impossible offsets", () => {
+    const valid = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      mergedAt: "2026-12-06T12:00:00+05:30",
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00+00:00",
+        },
+      ],
+    });
+    assert.equal(valid.ready, true);
+
+    for (const mergedAt of ["2026-12-06T12:00:00+24:00", "2026-12-06T12:00:00+00:60"]) {
+      const invalid = evaluatePullRequestReviewGate({
+        ...approvedPullRequest(),
+        mergedAt,
+      });
+      assert.equal(invalid.ready, false);
+      assert.ok(invalid.reasons.some((reason) => reason.includes("mergedAt")));
+    }
+  });
+
+  it("ignores comments that have no timestamp and closed pull requests", () => {
+    const missingTimestamp = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+        },
+      ],
+    });
+    assert.equal(missingTimestamp.reviewerVerdicts[0]?.approved, false);
+
+    const closed = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      state: "CLOSED",
+      mergedAt: null,
+    });
+    assert.equal(closed.ready, false);
+    assert.ok(closed.reasons.some((reason) => reason.includes("CLOSED")));
+    assert.match(formatReviewGateReport({ ready: false, pullRequests: [closed] }), /BLOCKED: pull request state is CLOSED/);
+  });
+
+  it("keeps equal-timestamp approvals in a stable order", () => {
+    const verdict = evaluatePullRequestReviewGate({
+      ...approvedPullRequest(),
+      comments: [
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData approved this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+        {
+          author: { login: "cyrusjamula" },
+          body: `**APPROVE**\nData independently reviewed this PR.\nReviewed revision: \`${TEST_REVISION}\``,
+          createdAt: "2026-12-06T11:00:00Z",
+        },
+      ],
+    });
+    assert.equal(verdict.reviewerVerdicts[0]?.approved, true);
+  });
+
+  it("blocks the source-of-truth gate when a contract flag is missing", () => {
+    const result = evaluateLocalV15Acceptance({
+      pocEvidenceAvailable: false,
+      hasR2SourceContract: false,
+      hasNoCdnBinarySourceContract: false,
+      hasHumanReviewContract: false,
+      hasRosterDiffImplementation: false,
+      hasLocalRosterImportImplementation: false,
+      hasScreenshotPrivacyGuard: false,
+      hasOcrPipeline: false,
+      hasR2AccessImplementation: false,
+      hasRosterSyncWorkflow: false,
+      hasPrAutomation: false,
+      hasReviewGate: false,
+    });
+    assert.equal(result.items[0]?.status, "BLOCKED");
+    assert.match(result.items[0]?.evidence ?? "", /missing/);
+  });
+
+  it("merges comment and review pages that describe the same pull request", () => {
+    const pullRequest = approvedPullRequest();
+    const merged = mergeReviewGateConnections(
+      { pullRequest, nodes: pullRequest.comments ?? [] },
+      { pullRequest, nodes: [] },
+    );
+    assert.equal(merged.comments?.length, pullRequest.comments?.length);
+    assert.deepEqual(merged.reviews, []);
+  });
+
+  it("rejects GraphQL payloads that are errored or incomplete", () => {
+    assert.throws(
+      () => parsePullRequestReviewGateGraphql("{\"errors\":[{\"message\":\"nope\"}]}", 90),
+      /review fetch failed for PR #90/,
+    );
+    assert.throws(
+      () => parsePullRequestReviewGateGraphql("{\"data\":{\"repository\":{\"pullRequest\":null}}}", 90),
+      /incomplete metadata for PR #90/,
+    );
+  });
+
+  it("rethrows the original error when the first review page cannot be fetched", () => {
+    assert.throws(
+      () => collectPaginatedReviewGateConnection(() => {
+        throw new Error("first page down");
+      }),
+      /first page down/,
+    );
+  });
+
+  it("fetches paginated review data through a local gh stand-in", () => {
+    const ready = spawnSync(
+      process.execPath,
+      [script, "--repo=Example/fixture", "--prs=90", "--premerge"],
+      { encoding: "utf8", env: ghEnv("success") },
+    );
+    assert.ifError(ready.error);
+    assert.equal(ready.status, 0, ready.stderr);
+    assert.match(ready.stdout, /READY/);
+    assert.match(ready.stdout, /pre-merge review/);
+
+    const blocked = spawnSync(
+      process.execPath,
+      [script, "--repo", "Example/fixture", "--prs", "90", "--premerge"],
+      { encoding: "utf8", env: ghEnv("blocked") },
+    );
+    assert.ifError(blocked.error);
+    assert.equal(blocked.status, 1, blocked.stdout);
+    assert.match(blocked.stdout, /BLOCKED/);
+
+    const invalidRepo = spawnSync(
+      process.execPath,
+      [script, "--repo", "not-a-repo", "--prs", "90"],
+      { encoding: "utf8", env: ghEnv("success") },
+    );
+    assert.equal(invalidRepo.status, 1);
+    assert.match(invalidRepo.stderr, /invalid repository/);
+
+    const errors = spawnSync(
+      process.execPath,
+      [script, "--repo", "Example/fixture", "--prs", "90"],
+      { encoding: "utf8", env: ghEnv("errors") },
+    );
+    assert.equal(errors.status, 1);
+    assert.match(errors.stderr, /review fetch failed for PR #90/);
+
+    const incomplete = spawnSync(
+      process.execPath,
+      [script, "--repo", "Example/fixture", "--prs", "90"],
+      { encoding: "utf8", env: ghEnv("incomplete") },
+    );
+    assert.equal(incomplete.status, 1);
+    assert.match(incomplete.stderr, /incomplete comments data for PR #90/);
   });
 });

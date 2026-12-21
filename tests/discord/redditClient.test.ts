@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   formatRedditScanStatus,
+  isChallengeOrHtmlBlock,
+  parseRetryAfterMs,
   renderRedditScanSummary,
   runRedditDiscoveryScan,
   validateRedditAtomDocument,
@@ -948,5 +950,525 @@ describe("redditClient — compliant, fail-closed RSS & OAuth promo discovery (#
     assert.equal(exhausted429Multi.status, "partial");
     assert.equal(exhausted429Multi.sources[0]?.status, "rate_limited");
     assert.equal(exhausted429Multi.sources[1]?.status, "ok");
+  });
+
+  it("fails closed on missing OAuth config, invalid bounds, and auto RSS fallback", async () => {
+    const noopFetch: typeof fetch = async () => {
+      throw new Error("fetch must not run when configuration is invalid");
+    };
+
+    const missingOauth = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: noopFetch,
+    });
+    assert.equal(missingOauth.status, "missing_config");
+    assert.match(missingOauth.errorMessage ?? "", /REDDIT_CLIENT_ID/);
+    assert.match(missingOauth.remediation ?? "", /REDDIT_USER_AGENT/);
+
+    const emptySubs = await runRedditDiscoveryScan({
+      mode: "rss",
+      subreddits: [],
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: noopFetch,
+    });
+    assert.equal(emptySubs.status, "missing_config");
+    assert.match(emptySubs.errorMessage ?? "", /At least one subreddit/);
+
+    const badName = await runRedditDiscoveryScan({
+      mode: "rss",
+      subreddits: ["nope!"],
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: noopFetch,
+    });
+    assert.equal(badName.status, "missing_config");
+    assert.match(badName.errorMessage ?? "", /Invalid subreddit name/);
+
+    const badWindow = await runRedditDiscoveryScan({
+      mode: "rss",
+      windowHours: 0,
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: noopFetch,
+    });
+    assert.equal(badWindow.status, "missing_config");
+    assert.match(badWindow.errorMessage ?? "", /windowHours/);
+
+    const inverted = await runRedditDiscoveryScan({
+      mode: "rss",
+      since: FIXED_NOW,
+      until: FIXED_NOW,
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: noopFetch,
+    });
+    assert.equal(inverted.status, "missing_config");
+    assert.match(inverted.errorMessage ?? "", /strictly earlier/);
+
+    const autoRss = await runRedditDiscoveryScan({
+      mode: "auto",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        }),
+    });
+    assert.equal(autoRss.status, "ok");
+    assert.equal(autoRss.accessMethod, "reddit-rss");
+  });
+
+  it("classifies auth, HTML challenges, unexpected HTTP, and exhausted upstream failures", async () => {
+    const oauthEnv = {
+      REDDIT_CLIENT_ID: "cid-cov",
+      REDDIT_CLIENT_SECRET: "csec-cov",
+      REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+    };
+
+    const unauthorized = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async () =>
+        new Response("rejected", {
+          status: 401,
+          headers: { "content-type": "text/plain" },
+        }),
+    });
+    assert.equal(unauthorized.status, "auth_failed");
+    assert.equal(unauthorized.sources.length, 0);
+    assert.match(unauthorized.remediation ?? "", /Developer App credentials/);
+    assert.match(formatRedditScanStatus(unauthorized), /FAILED \(auth_failed\)/);
+    const unauthorizedSummary = renderRedditScanSummary(unauthorized);
+    assert.match(unauthorizedSummary, /> \*\*Error:\*\*/);
+    assert.match(unauthorizedSummary, /> \*\*Next step:\*\*/);
+
+    const malformedToken = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async () =>
+        new Response("not-json", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    assert.equal(malformedToken.status, "auth_failed");
+    assert.match(malformedToken.errorMessage ?? "", /malformed JSON/);
+
+    const nullToken = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async () =>
+        new Response("null", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    assert.equal(nullToken.status, "auth_failed");
+    assert.match(nullToken.errorMessage ?? "", /access_token/);
+
+    const oauthDenied = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async (input) => {
+        if (String(input).includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-cov-denied" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ message: "Forbidden" }), {
+          status: 403,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    assert.equal(oauthDenied.status, "access_denied");
+    assert.match(oauthDenied.remediation ?? "", /OAuth request/);
+    assert.match(renderRedditScanSummary(oauthDenied), /access_denied \| 403/);
+
+    const htmlForbidden = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response("<html><body>Whoa there, pardner</body></html>", {
+          status: 403,
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    assert.equal(htmlForbidden.status, "challenge_blocked");
+    assert.equal(htmlForbidden.sources[0]?.httpStatus, 403);
+
+    const htmlUnavailable = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response("<!doctype html><html>verify you are human</html>", {
+          status: 503,
+          headers: { "content-type": "text/html" },
+        }),
+    });
+    assert.equal(htmlUnavailable.status, "challenge_blocked");
+    assert.equal(htmlUnavailable.sources[0]?.httpStatus, 503);
+
+    const unexpected = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response("missing", {
+          status: 404,
+          headers: { "content-type": "text/plain" },
+        }),
+    });
+    assert.equal(unexpected.status, "network_error");
+    assert.match(unexpected.errorMessage ?? "", /unexpected HTTP 404/);
+
+    const upstreamDelays: number[] = [];
+    let upstreamCalls = 0;
+    const upstream = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 1,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        upstreamDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        upstreamCalls += 1;
+        return new Response("upstream", {
+          status: 500,
+          headers: { "content-type": "text/plain", "retry-after": "1" },
+        });
+      },
+    });
+    assert.equal(upstream.status, "network_error");
+    assert.equal(upstreamCalls, 2);
+    assert.deepEqual(upstreamDelays, [1000]);
+    assert.match(upstream.errorMessage ?? "", /upstream HTTP 500/);
+
+    let plainCalls = 0;
+    const plainFailure = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 1,
+      sleep: async () => {},
+      fetchImpl: async () => {
+        plainCalls += 1;
+        if (plainCalls === 1) throw "socket-down";
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(plainFailure.status, "ok");
+    assert.equal(plainCalls, 2);
+  });
+
+  it("covers atom document gaps, retry-after dates, aborts, and post-body rate limits", async () => {
+    const nowMs = FIXED_NOW.getTime();
+    assert.equal(parseRetryAfterMs("Tue, 24 Nov 2026 12:00:00 GMT", null, nowMs), 86_400_000);
+    assert.equal(parseRetryAfterMs("Mon, 23 Nov 2026 12:00:00 GMT", null, nowMs), 0);
+    assert.equal(parseRetryAfterMs("not-a-date", "1.5", nowMs), 1500);
+    assert.equal(parseRetryAfterMs("not-a-date", "nope", nowMs), undefined);
+
+    assert.equal(isChallengeOrHtmlBlock("application/xhtml+xml", "hello"), true);
+    assert.equal(isChallengeOrHtmlBlock("text/plain", "{not-json whoa there, pardner"), true);
+    assert.equal(
+      isChallengeOrHtmlBlock("application/feed+json", "[{\"note\":\"enable javascript\"}]"),
+      false,
+    );
+    assert.equal(
+      isChallengeOrHtmlBlock("application/atom+xml", "<feed>whoa there, pardner</feed>"),
+      false,
+    );
+
+    assert.match(validateRedditAtomDocument("") ?? "", /empty/);
+    assert.match(validateRedditAtomDocument("   \uFEFF") ?? "", /empty/);
+    assert.equal(
+      validateRedditAtomDocument("<feed><![CDATA[kept]]></feed>"),
+      null,
+    );
+    assert.match(validateRedditAtomDocument("<feed><!-- unclosed") ?? "", /unterminated XML comment/);
+    assert.equal(validateRedditAtomDocument("<feed><!-- note --></feed>"), null);
+    assert.match(
+      validateRedditAtomDocument("<feed><feed></feed></feed>") ?? "",
+      /nested or duplicate/,
+    );
+    assert.match(validateRedditAtomDocument("<feed></entry></feed>") ?? "", /unmatched <\/entry>/);
+    assert.match(
+      validateRedditAtomDocument("<feed><entry><entry></entry></entry></feed>") ?? "",
+      /nested or unclosed <entry>/,
+    );
+    assert.match(validateRedditAtomDocument("<feed><entry></entry><link</feed>") ?? "", /truncated mid-tag/);
+
+    const dated = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      maxBackoffMs: 30_000,
+      fetchImpl: async () =>
+        new Response("Too Many Requests", {
+          status: 429,
+          headers: { "retry-after": "Tue, 24 Nov 2026 12:00:00 GMT" },
+        }),
+    });
+    assert.equal(dated.status, "rate_limited");
+    assert.equal(dated.sources[0]?.rateLimit.retryAfterMs, 86_400_000);
+
+    const aborted = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      timeoutMs: 20,
+      transientRetryCap: 0,
+      fetchImpl: async (_input, init) => {
+        await new Promise<void>((resolve) => {
+          const signal = init?.signal;
+          if (!signal || signal.aborted) {
+            resolve();
+            return;
+          }
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        return new Response(buildAtomXml([]), {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(aborted.status, "network_error");
+    assert.match(aborted.errorMessage ?? "", /timed out/i);
+
+    const brokenBody = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 0,
+      fetchImpl: async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.error(new Error("body stream failed"));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/atom+xml" },
+        });
+      },
+    });
+    assert.equal(brokenBody.status, "network_error");
+    assert.match(brokenBody.errorMessage ?? "", /body stream failed/);
+
+    let bodyReads = 0;
+    const postBodyDelays: number[] = [];
+    let postBodyCalls = 0;
+    const postBodyLimit = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      rateLimitRetryCap: 1,
+      maxBackoffMs: 30_000,
+      sleep: async (ms) => {
+        postBodyDelays.push(ms);
+      },
+      fetchImpl: async () => {
+        postBodyCalls += 1;
+        if (postBodyCalls > 1) {
+          return new Response(buildAtomXml([]), {
+            status: 200,
+            headers: { "content-type": "application/atom+xml" },
+          });
+        }
+        let statusReads = 0;
+        return {
+          get status() {
+            statusReads += 1;
+            return statusReads < 3 ? 200 : 429;
+          },
+          ok: true,
+          headers: new Headers({
+            "content-type": "application/atom+xml",
+            "retry-after": "1",
+          }),
+          text: async () => {
+            bodyReads += 1;
+            return buildAtomXml([]);
+          },
+        } as unknown as Response;
+      },
+    });
+    assert.equal(bodyReads, 1, "429 discovered after the body is consumed must still back off");
+    assert.deepEqual(postBodyDelays, [1000]);
+    assert.equal(postBodyLimit.status, "ok");
+  });
+
+  it("covers pagination caps, future items, invalid OAuth payloads, and unclassified failures", async () => {
+    const oauthEnv = {
+      REDDIT_CLIENT_ID: "cid-cov",
+      REDDIT_CLIENT_SECRET: "csec-cov",
+      REDDIT_USER_AGENT: "script:stfc-test:0.1.0 (by /u/tester)",
+    };
+    const capped = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      maxItems: 1,
+      pageLimit: 5,
+      maxPages: 2,
+      fetchImpl: async () =>
+        new Response(
+          buildAtomXml([
+            {
+              id: "t3_cap1",
+              title: "Promo code CAPONE1",
+              permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/cap1/code/",
+              updated: "2026-11-23T10:00:00Z",
+              content: "&lt;p&gt;Claim CAPONE1&lt;/p&gt;",
+            },
+            {
+              id: "t3_cap2",
+              title: "Promo code CAPTWO2",
+              permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/cap2/code/",
+              updated: "2026-11-23T09:00:00Z",
+              content: "&lt;p&gt;Claim CAPTWO2&lt;/p&gt;",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/atom+xml" } },
+        ),
+    });
+    assert.equal(capped.status, "ok");
+    assert.equal(capped.totals.itemsFetched, 1);
+    assert.equal(capped.sources[0]?.truncatedByCap, true);
+
+    const future = await runRedditDiscoveryScan({
+      mode: "rss",
+      since: new Date("2026-11-01T00:00:00.000Z"),
+      until: new Date("2026-11-02T00:00:00.000Z"),
+      now: () => FIXED_NOW,
+      env: {},
+      fetchImpl: async () =>
+        new Response(
+          buildAtomXml([
+            {
+              id: "t3_future",
+              title: "Promo code FUTURE1",
+              permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/future/code/",
+              updated: "2026-11-23T10:00:00Z",
+              content: "&lt;p&gt;Claim FUTURE1&lt;/p&gt;",
+            },
+          ]),
+          { status: 200, headers: { "content-type": "application/atom+xml" } },
+        ),
+    });
+    assert.equal(future.status, "ok");
+    assert.equal(future.totals.itemsInWindow, 0);
+    assert.equal(future.totals.itemsOutOfWindow, 1);
+
+    let pageCalls = 0;
+    const secondPage = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      pageLimit: 1,
+      maxPages: 2,
+      maxItems: 10,
+      transientRetryCap: 0,
+      fetchImpl: async () => {
+        pageCalls += 1;
+        if (pageCalls === 1) {
+          return new Response(
+            buildAtomXml([
+              {
+                id: "t3_page1",
+                title: "Promo code PAGE261",
+                permalink: "https://www.reddit.com/r/startrekfleetcommand/comments/page1/code/",
+                updated: "2026-11-23T10:00:00Z",
+                content: "&lt;p&gt;Claim PAGE261&lt;/p&gt;",
+              },
+            ]),
+            { status: 200, headers: { "content-type": "application/atom+xml" } },
+          );
+        }
+        throw new Error("connection reset");
+      },
+    });
+    assert.equal(pageCalls, 2);
+    assert.equal(secondPage.sources[0]?.status, "network_error");
+    assert.equal(secondPage.sources[0]?.httpStatus, 200);
+    assert.equal(secondPage.sources[0]?.pagesFetched, 1);
+
+    const invalidJson = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async (input) => {
+        if (String(input).includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-cov-json" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response("not-json", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    assert.equal(invalidJson.status, "invalid_payload");
+    assert.match(invalidJson.errorMessage ?? "", /not valid JSON/);
+
+    const invalidShape = await runRedditDiscoveryScan({
+      mode: "oauth",
+      now: () => FIXED_NOW,
+      env: oauthEnv,
+      fetchImpl: async (input) => {
+        if (String(input).includes("/api/v1/access_token")) {
+          return new Response(JSON.stringify({ access_token: "tok-cov-shape" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+    assert.equal(invalidShape.status, "invalid_payload");
+    assert.match(invalidShape.errorMessage ?? "", /missing `data`/);
+
+    const unclassified = await runRedditDiscoveryScan({
+      mode: "rss",
+      now: () => FIXED_NOW,
+      env: {},
+      transientRetryCap: 0,
+      fetchImpl: async () =>
+        ({
+          status: 200,
+          ok: true,
+          headers: {
+            get() {
+              throw new Error("header boom");
+            },
+          },
+          text: async () => buildAtomXml([]),
+        }) as unknown as Response,
+    });
+    assert.equal(unclassified.status, "network_error");
+    assert.match(unclassified.errorMessage ?? "", /header boom/);
+    assert.match(unclassified.remediation ?? "", /Transient network/);
   });
 });

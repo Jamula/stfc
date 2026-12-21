@@ -29,6 +29,16 @@ import { runOcrBenchmarkCli } from "../../scripts/ocr-benchmark.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 
+function spawnEnvWithoutV8Coverage(): NodeJS.ProcessEnv {
+  // Node re-injects NODE_V8_COVERAGE into child_process spawns when it is
+  // absent. Native `node script.ts` coverage uses a different source map than
+  // tsx and zeroes merged c8 line hits, so point that variable at a discarded
+  // directory instead of c8's temp directory.
+  const env = { ...process.env };
+  env.NODE_V8_COVERAGE = path.join(tmpdir(), "stfc-ocr-discarded-v8-coverage");
+  return env;
+}
+
 function buildSampleBatch(
   count: number,
   datasetKind: "real-screenshots" | "synthetic-dry-run",
@@ -1667,7 +1677,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       const direct = spawnSync(
         process.execPath,
         [path.join(REPO_ROOT, "scripts", "ocr-benchmark.ts"), "--dry-run"],
-        { cwd: REPO_ROOT, encoding: "utf8" },
+        { cwd: REPO_ROOT, encoding: "utf8", env: spawnEnvWithoutV8Coverage() },
       );
       assert.ifError(direct.error);
       assert.equal(direct.status, 0, direct.stderr);
@@ -1676,7 +1686,7 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       const directFromOutside = spawnSync(
         process.execPath,
         [path.join(REPO_ROOT, "scripts", "ocr-benchmark.ts"), "--dry-run"],
-        { cwd: dir, encoding: "utf8" },
+        { cwd: dir, encoding: "utf8", env: spawnEnvWithoutV8Coverage() },
       );
       assert.ifError(directFromOutside.error);
       assert.equal(directFromOutside.status, 0, directFromOutside.stderr);

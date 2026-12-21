@@ -85,10 +85,13 @@ describe(
             message: "Internal Server Error",
             code: 0,
           }),
+          ...(process.env["NODE_V8_COVERAGE"] ? { NODE_V8_COVERAGE: process.env["NODE_V8_COVERAGE"] } : {}),
         };
         const res = spawnSync(
           process.execPath,
           [
+            "--import",
+            "tsx",
             "--import",
             STUB,
             SCRIPT,
@@ -170,10 +173,13 @@ describe(
           PATH: process.env["PATH"] ?? "",
           HOME: process.env["HOME"] ?? "/tmp",
           DISCORD_BOT_TOKEN: SENTINEL,
+          ...(process.env["NODE_V8_COVERAGE"] ? { NODE_V8_COVERAGE: process.env["NODE_V8_COVERAGE"] } : {}),
         };
         const res = spawnSync(
           process.execPath,
           [
+            "--import",
+            "tsx",
             "--import",
             pathToFileURL(
               path.join(
