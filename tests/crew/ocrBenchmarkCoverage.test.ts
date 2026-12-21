@@ -146,6 +146,45 @@ function killPid(pid: number): void {
   }
 }
 
+// PIDs invented by installProcMock. They are not processes this test created.
+const FABRICATED_PROC_PIDS = new Set([
+  900020,
+  900021,
+  900022,
+  900030,
+  900031,
+  900040,
+  900041,
+  900042,
+  900043,
+]);
+
+function installProcessKillGuard(spawnedPids: readonly number[]): () => void {
+  const originalKill = process.kill;
+  const guarded: typeof process.kill = (pid, signal) => {
+    const numericPid = Number(pid);
+    const absolutePid = Math.abs(numericPid);
+    // Never signal fabricated /proc entries. Forward only to this test's child or its process group.
+    if (
+      !Number.isSafeInteger(absolutePid) ||
+      absolutePid === 0 ||
+      FABRICATED_PROC_PIDS.has(absolutePid) ||
+      !spawnedPids.includes(absolutePid)
+    ) {
+      throw Object.assign(new Error("kill ESRCH"), {
+        code: "ESRCH",
+        errno: "ESRCH",
+        syscall: "kill",
+      });
+    }
+    return originalKill(numericPid, signal);
+  };
+  process.kill = guarded;
+  return () => {
+    process.kill = originalKill;
+  };
+}
+
 interface ProcSpec {
   pid: number;
   ppid: number;
@@ -787,6 +826,7 @@ describe("ocrBenchmark coverage gaps", () => {
     const sample = sampleWith([ownedCard("kirk")]);
     const originalKill = ChildProcess.prototype.kill;
     const pids: number[] = [];
+    const restoreProcessKill = installProcessKillGuard(pids);
     try {
       await withPlatform("linux", async () => {
         const restore = installProcMock(pidFile, 3);
@@ -911,6 +951,7 @@ describe("ocrBenchmark coverage gaps", () => {
       });
     } finally {
       ChildProcess.prototype.kill = originalKill;
+      restoreProcessKill();
       for (const pid of pids) {
         if (Number.isSafeInteger(pid) && pid > 0) await killPid(pid);
       }

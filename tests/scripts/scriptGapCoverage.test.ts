@@ -263,7 +263,11 @@ describe("script gap coverage", () => {
     assert.equal(runNode([script, "-h"]).status, 0);
     assert.equal(runNode([script, "--nope"]).status, 1);
     assert.equal(runNode([script]).status, 1);
-    assert.equal(runNode([script, "--description", "hello"]).status, 1);
+    const missingToken = runNode([script, "--description", "hello"], {
+      DISCORD_BOT_TOKEN: undefined,
+    });
+    assert.equal(missingToken.status, 1);
+    assert.match(missingToken.stderr, /DISCORD_BOT_TOKEN env var not set/);
     assert.equal(dry(["--description", ""]).status, 1);
     assert.equal(dry(["--description", "x".repeat(401)]).status, 1);
     assert.equal(dry(["--username", "a"]).status, 1);

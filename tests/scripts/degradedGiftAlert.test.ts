@@ -1,7 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import fs from "node:fs";
 import path from "node:path";
 
 const impl = path.join(import.meta.dirname, "degradedGiftAlert.impl.ts");
@@ -14,11 +13,6 @@ describe("degraded-gift-alert coverage runner", () => {
       if (key.startsWith("NODE_TEST") || key.startsWith("NODE_CHANNEL") || key === "NODE_UNIQUE_ID") {
         delete env[key];
       }
-    }
-    if (env["NODE_V8_COVERAGE"]) {
-      const excluded = path.join(repo, "coverage-script-gap", "excluded");
-      fs.mkdirSync(excluded, { recursive: true });
-      env["NODE_V8_COVERAGE"] = excluded;
     }
     const result = spawnSync(process.execPath, ["--import", "tsx", "--test", impl], {
       cwd: repo,

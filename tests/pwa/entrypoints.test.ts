@@ -109,11 +109,17 @@ async function startAndStop(args: string[], env: NodeJS.ProcessEnv, ready: (chil
   });
   let stderr = "";
   child.stderr?.on("data", (chunk) => { stderr += String(chunk); });
+  // Attach before any await. An entrypoint that dies during health polling
+  // emits exit before cleanup, and a late listener would wait forever.
+  const exited = new Promise<void>((resolveExit) => {
+    child.once("exit", () => resolveExit());
+    if (child.exitCode !== null || child.signalCode !== null) resolveExit();
+  });
   try {
     await ready(child);
   } finally {
-    child.kill();
-    await new Promise((resolveExit) => child.once("exit", resolveExit));
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+    await exited;
   }
   return stderr;
 }

@@ -2,10 +2,40 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 const impl = path.join(import.meta.dirname, "deadTokenAlert.impl.ts");
 const repo = path.resolve(import.meta.dirname, "../..");
+const nativeScript = "dead-token-alert.ts";
+
+function coverageReports(dir: string | undefined): Set<string> {
+  if (!dir || !fs.existsSync(dir)) return new Set();
+  return new Set(fs.readdirSync(dir).filter((name) => name.endsWith(".json")));
+}
+
+// Native `node script.ts` reports use different ranges than tsx and zero merged
+// c8 line hits. Move only those reports aside; do not merge them back.
+function quarantineNativeScriptReports(dir: string, before: Set<string>, scriptName: string): void {
+  if (!fs.existsSync(dir)) return;
+  const excluded = path.join(os.tmpdir(), "stfc-coverage-excluded");
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith(".json") || before.has(name)) continue;
+    const file = path.join(dir, name);
+    let report: { result?: Array<{ url?: string }>; "source-map-cache"?: Record<string, unknown> };
+    try {
+      report = JSON.parse(fs.readFileSync(file, "utf8")) as typeof report;
+    } catch {
+      continue;
+    }
+    const coversScript = (report.result ?? []).some((item) => item.url?.includes(scriptName) === true);
+    const hasTsxSourceMap = Object.keys(report["source-map-cache"] ?? {}).some((url) => url.includes(scriptName));
+    if (!coversScript || hasTsxSourceMap) continue;
+    fs.mkdirSync(excluded, { recursive: true });
+    fs.copyFileSync(file, path.join(excluded, name));
+    fs.unlinkSync(file);
+  }
+}
 
 describe("dead-token-alert coverage runner", () => {
   it("runs the alert suite in a tsx child and keeps V8 coverage", () => {
@@ -15,17 +45,18 @@ describe("dead-token-alert coverage runner", () => {
         delete env[key];
       }
     }
-    if (env["NODE_V8_COVERAGE"]) {
-      const excluded = path.join(repo, "coverage-script-gap", "excluded");
-      fs.mkdirSync(excluded, { recursive: true });
-      env["NODE_V8_COVERAGE"] = excluded;
-    }
+    const coverageDir = env["NODE_V8_COVERAGE"];
+    const before = coverageReports(coverageDir);
     const result = spawnSync(process.execPath, ["--import", "tsx", "--test", impl], {
       cwd: repo,
       encoding: "utf8",
       env,
       timeout: 120_000,
     });
-    assert.equal(result.status, 0, result.stderr || result.stdout);
+    try {
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+    } finally {
+      if (coverageDir) quarantineNativeScriptReports(coverageDir, before, nativeScript);
+    }
   });
 });
