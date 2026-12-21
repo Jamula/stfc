@@ -242,6 +242,35 @@ describe("runAll", () => {
     assert.doesNotMatch(fs.readFileSync(summaryFile, "utf8"), /DEGRADED/);
   });
 
+  it("claims eligible gifts even when their giftability flag is false", async () => {
+    const claims: Array<string | number> = [];
+    const fake = makeFakeClient({
+      listGifts: async () => ({
+        items: [
+          { bundleId: 77, title: "Free chest", is_giftable: 0 },
+          { bundleId: 78, title: "Another chest", isGiftable: false, isClaimable: true },
+          { bundleId: 79, title: "Unavailable chest", is_giftable: 0, isClaimable: false },
+        ],
+      }),
+      claimGift: async (bundleId) => {
+        claims.push(bundleId);
+        return { success: true, bundleId };
+      },
+    });
+
+    const { result, exitCode } = await runAll({
+      accounts: [{ name: "main", token: makeJwt({ exp: 9999999999 }) }],
+      clientFactory: () => fake as unknown as ApiClient,
+      promoCodesPath: emptyPromoFile(),
+    });
+
+    assert.equal(exitCode, 0);
+    assert.deepEqual(claims, [77, 78]);
+    assert.deepEqual(result.accounts[0]!.items.map((item) => item.outcome), [
+      Outcomes.CLAIMED, Outcomes.CLAIMED, Outcomes.NOT_CLAIMABLE,
+    ]);
+  });
+
   it("multi-account: one OK, one TokenExpired → both reported, exitCode 0", async () => {
     const goodFake = makeFakeClient({
       listGifts: async () => ({
@@ -528,7 +557,7 @@ describe("runAll", () => {
     let claims = 0;
     const fake = makeFakeClient({
       listGifts: async () => ({
-        items: giftVisible ? [{ bundleId: 77, title: "Loyalty Chest", isClaimable: true }] : [],
+        items: giftVisible ? [{ bundleId: 77, title: "Loyalty Chest", isClaimable: true, is_giftable: 0 }] : [],
       }),
       claimGift: async () => {
         claims += 1;

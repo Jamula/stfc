@@ -70,11 +70,9 @@ describe("classifyGiftSkip", () => {
   it("isAtMax → AT_MAX", () => {
     assert.equal(classifyGiftSkip({ isAtMax: true }), Outcomes.AT_MAX);
   });
-  it("explicit false isClaimable/is_giftable values → NOT_CLAIMABLE", () => {
+  it("explicit false claimability values → NOT_CLAIMABLE", () => {
     assert.equal(classifyGiftSkip({ isClaimable: false }), Outcomes.NOT_CLAIMABLE);
     assert.equal(classifyGiftSkip({ is_claimable: 0 }), Outcomes.NOT_CLAIMABLE);
-    assert.equal(classifyGiftSkip({ isGiftable: false }), Outcomes.NOT_CLAIMABLE);
-    assert.equal(classifyGiftSkip({ is_giftable: 0 }), Outcomes.NOT_CLAIMABLE);
     assert.equal(
       classifyGiftSkip({ isClaimable: false, is_claimable: 1 }),
       Outcomes.NOT_CLAIMABLE,
@@ -85,11 +83,12 @@ describe("classifyGiftSkip", () => {
       Outcomes.NOT_CLAIMABLE,
       "negative claimability takes precedence over claimed",
     );
-    assert.equal(
-      classifyGiftSkip({ is_giftable: 0, isAtMax: true }),
-      Outcomes.NOT_CLAIMABLE,
-      "negative giftability takes precedence over at-max",
-    );
+    assert.equal(classifyGiftSkip({ isClaimable: false, isGiftable: false }), Outcomes.NOT_CLAIMABLE);
+  });
+  it("does not interpret giftability as claimability", () => {
+    assert.equal(classifyGiftSkip({ isGiftable: false }), null);
+    assert.equal(classifyGiftSkip({ is_giftable: 0, isClaimable: true }), null);
+    assert.equal(classifyGiftSkip({ is_giftable: 0, isAtMax: true }), Outcomes.AT_MAX);
   });
   it("numeric isClaimable=0 on camelCase or snake_case → NOT_CLAIMABLE", () => {
     assert.equal(classifyGiftSkip({ isClaimable: 0 }), Outcomes.NOT_CLAIMABLE);
