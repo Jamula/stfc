@@ -4,7 +4,13 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, it } from "node:test";
-import { main } from "../../scripts/capture-token.ts";
+import { main, type CaptureMainDependencies } from "../../scripts/capture-token.ts";
+
+type LaunchBrowser = NonNullable<CaptureMainDependencies["launchBrowser"]>;
+
+function asLaunchBrowser(launch: () => Promise<unknown>): LaunchBrowser {
+  return launch as unknown as LaunchBrowser;
+}
 
 const FAKE_TOKEN = "header.payload.signature";
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -139,7 +145,7 @@ describe("capture-token CLI seams", () => {
       return true;
     }) as typeof process.stdout.write;
     try {
-      await main(["--ci", "--timeout", "2"], { launchBrowser: async () => browser.browser });
+      await main(["--ci", "--timeout", "2"], { launchBrowser: asLaunchBrowser(async () => browser.browser) });
       assert.equal(process.exitCode ?? 0, 0);
       assert.equal(browser.closed(), true);
       assert.deepEqual(JSON.parse(stdout.join("")), { name: "main", token: FAKE_TOKEN });
@@ -159,7 +165,7 @@ describe("capture-token CLI seams", () => {
     const browser = frozenBrowser();
     const logs = silentConsole();
     try {
-      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: async () => browser.browser });
+      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: asLaunchBrowser(async () => browser.browser) });
       assert.equal(process.exitCode, 1);
       assert.match(logs.lines.join("\n"), /Timed out after 1s/);
       assert.match(logs.lines.join("\n"), /Diagnostics written to/);

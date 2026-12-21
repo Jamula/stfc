@@ -102,7 +102,7 @@ if (process.env["COVERAGE_PROMPT"] !== undefined) {
   readline.createInterface = (() => ({
     question: async () => process.env["COVERAGE_PROMPT"] ?? "NO",
     close() {},
-  })) as typeof readline.createInterface;
+  })) as unknown as typeof readline.createInterface;
 }
 
 if (process.env["COVERAGE_STDOUT_THROW"] === "1") {
@@ -133,7 +133,7 @@ if (process.env["COVERAGE_MOCK_BROWSER"] === "1") {
       },
       async close() {},
     };
-  }) as typeof playwright.chromium.launch;
+  }) as unknown as typeof playwright.chromium.launch;
 
   globalThis.fetch = (async (input: unknown) => {
     if (process.env["COVERAGE_FETCH_MODE"] === "throw") throw new Error("network down");

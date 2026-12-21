@@ -484,7 +484,11 @@ describe("r2 capture coverage", () => {
     const source = authorizedSource(async (url, init) => {
       const href = String(url);
       const headers = init?.headers as Record<string, string>;
-      assert.match(headers.Authorization, new RegExp(
+      const authorization = headers.Authorization;
+      const signedAt = headers["x-amz-date"];
+      assert.ok(authorization);
+      assert.ok(signedAt);
+      assert.match(authorization, new RegExp(
         `^AWS4-HMAC-SHA256 Credential=${ACCESS_KEY}/\\d{8}/wnam/s3/aws4_request, ` +
         "SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=[a-f0-9]{64}$",
       ));
@@ -492,7 +496,7 @@ describe("r2 capture coverage", () => {
         headers["x-amz-content-sha256"],
         createHash("sha256").update("").digest("hex"),
       );
-      assert.match(headers["x-amz-date"], /^\d{8}T\d{6}Z$/);
+      assert.match(signedAt, /^\d{8}T\d{6}Z$/);
       if (href.endsWith("/photo.jpg")) return new Response(JPEG, { status: 200 });
       if (href.endsWith("/anim.webp")) return new Response(WEBP, { status: 200 });
       if (href.includes("cap%21%28name%29.png")) return new Response(PNG, { status: 200 });

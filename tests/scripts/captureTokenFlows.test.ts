@@ -14,8 +14,15 @@ import {
   promptAndSubmitOtp,
   validateToken,
   verifyAccountId,
+  type CaptureMainDependencies,
   type OtpEntry,
 } from "../../scripts/capture-token.ts";
+
+type LaunchBrowser = NonNullable<CaptureMainDependencies["launchBrowser"]>;
+
+function asLaunchBrowser(launch: () => Promise<unknown>): LaunchBrowser {
+  return launch as unknown as LaunchBrowser;
+}
 
 const FAKE_TOKEN = "header.payload.signature";
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -122,13 +129,13 @@ function loginPage(options: {
     },
     keyboard: { type: async (digit: string) => filled.push(`key:${digit}`) },
     $: async (selector: string) => {
-      if (selector.includes("onetrust") && options.cookie) return element({ click: async () => clicks.push("cookie") });
-      if (selector.includes("email") && options.email !== false) return element({ fill: async (value) => filled.push(value) });
-      if (selector.includes("password") && options.password) return element({ fill: async () => filled.push("password") });
+      if (selector.includes("onetrust") && options.cookie) return element({ click: async () => { clicks.push("cookie"); } });
+      if (selector.includes("email") && options.email !== false) return element({ fill: async (value) => { filled.push(value); } });
+      if (selector.includes("password") && options.password) return element({ fill: async () => { filled.push("password"); } });
       if ((selector.includes("Continue") || selector.includes("submit") || selector.includes("ant-btn")) && options.continueButton !== false) {
-        return element({ click: async () => clicks.push("continue") });
+        return element({ click: async () => { clicks.push("continue"); } });
       }
-      if (selector.includes("Verify") && options.continueButton !== false) return element({ click: async () => clicks.push("verify") });
+      if (selector.includes("Verify") && options.continueButton !== false) return element({ click: async () => { clicks.push("verify"); } });
       if (selector.includes("alert") && options.otpError) return element({ text: options.otpError });
       return null;
     },
@@ -254,7 +261,7 @@ describe("capture-token remaining flows", { concurrency: 1 }, () => {
       return true;
     }) as typeof process.stdout.write;
     try {
-      await main(["--ci", "--name", "alt", "--timeout", "5"], { launchBrowser: async () => browser });
+      await main(["--ci", "--name", "alt", "--timeout", "5"], { launchBrowser: asLaunchBrowser(async () => browser) });
       await new Promise((resolve) => setTimeout(resolve, 30));
       assert.equal(process.exitCode ?? 0, 0);
       const payload = stdout.join("").match(/\{[^\n]+\}/);
@@ -284,7 +291,7 @@ describe("capture-token remaining flows", { concurrency: 1 }, () => {
     };
     const logs = silentConsole();
     try {
-      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: async () => browser });
+      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: asLaunchBrowser(async () => browser) });
       assert.equal(process.exitCode, 1);
       assert.match(logs.lines.join("\n"), /Failed to write failure screenshot/);
       const diagDir = path.join(REPO_ROOT, "playwright-diagnostics");
@@ -307,7 +314,7 @@ describe("capture-token remaining flows", { concurrency: 1 }, () => {
     };
     const failureLogs = silentConsole();
     try {
-      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: async () => failingBrowser });
+      await main(["--ci", "--debug", "--timeout", "1"], { launchBrowser: asLaunchBrowser(async () => failingBrowser) });
       assert.match(failureLogs.lines.join("\n"), /Failed to write diagnostics/);
       assert.match(failureLogs.lines.join("\n"), /Failed to write DOM inventory/);
     } finally {

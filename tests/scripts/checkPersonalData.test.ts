@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { chmodSync, copyFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -957,7 +957,7 @@ function runCoverageAudit(
   tempRoot: string,
   env: NodeJS.ProcessEnv,
   args: string[] = [],
-): ReturnType<typeof spawnSync> {
+): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, [coverageScript, ...args], {
     cwd: tempRoot,
     encoding: "utf8",

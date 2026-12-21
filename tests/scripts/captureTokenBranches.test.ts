@@ -43,7 +43,7 @@ function loginPage(options: { cookie?: boolean; signIn?: boolean; continueButton
     waitForTimeout: async () => {},
     keyboard: { type: async () => {} },
     $: async (selector: string) => {
-      if (selector.includes("onetrust") && options.cookie) return element({ click: async () => clicks.push("cookie") });
+      if (selector.includes("onetrust") && options.cookie) return element({ click: async () => { clicks.push("cookie"); } });
       if (selector.includes("email")) return element();
       if ((selector.includes("Continue") || selector.includes("submit") || selector.includes("ant-btn")) && options.continueButton !== false) return element();
       if (selector.includes("Verify") && options.continueButton !== false) return element();
