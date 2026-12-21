@@ -1272,6 +1272,7 @@ describe("discordMonitor / workflow YAML assertions (T027)", () => {
     assert.match(yaml, /refresh override\(s\) were rejected/);
     assert.ok(yaml.indexOf("await mergeAvailableRefreshedAccounts(") < yaml.indexOf("writeFileSync(join("),
       "validate overrides before writing the scheduled inventory");
+    assert.match(yaml, /preferLast: true/, "verified newer recovery snapshots must take precedence");
   });
 
   it("the legacy token-store migration remains manual-only", () => {
