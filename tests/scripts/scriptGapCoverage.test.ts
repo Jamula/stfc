@@ -12,6 +12,9 @@ const preload = pathToFileURL(path.join(repo, "tests", "scripts", "fixtures", "c
 const tsxLoader = pathToFileURL(path.join(repo, "node_modules", "tsx", "dist", "loader.mjs")).href;
 const fetchStub = path.join(repo, "tests", "scripts", "fixtures", "coverage-fetch-stub.ts");
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "stfc-script-gap-"));
+const refreshSecretName = fs.readFileSync(path.join(repo, "scripts", "refresh-account.ts"), "utf8")
+  .match(/const REFRESH_SECRET_NAME = "([^"]+)"/)?.[1];
+if (!refreshSecretName) throw new Error("refresh secret name missing");
 
 function removeScratch(): void {
   fs.rmSync(scratch, { recursive: true, force: true });
@@ -214,7 +217,7 @@ describe("script gap coverage", () => {
       COVERAGE_PROMPT: "YES",
       COVERAGE_MOCK_BROWSER: "1",
       COVERAGE_GH_MODE: "exists",
-      COVERAGE_SECRET_NAME: "STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854",
+      COVERAGE_SECRET_NAME: refreshSecretName,
     });
     assert.equal(blocked.status, 1, blocked.stderr);
     const unexpected = runNode(["--import", preload, recover], { COVERAGE_SPAWN_MODE: "throw" });

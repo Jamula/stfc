@@ -33,6 +33,12 @@ import {
   verifyGiftAccess,
 } from "../../scripts/refresh-account.ts";
 
+const refreshSecretName = fs.readFileSync(
+  path.join(import.meta.dirname, "../../scripts/refresh-account.ts"),
+  "utf8",
+).match(/const REFRESH_SECRET_NAME = "([^"]+)"/)?.[1];
+if (!refreshSecretName) throw new Error("refresh secret name missing");
+
 const configuredScratch = process.env["COVERAGE_SCRATCH"]?.trim();
 const ownsScratch = !configuredScratch;
 const scratch = configuredScratch
@@ -316,7 +322,7 @@ async function coverRefresh(): Promise<void> {
     },
   } as never, { fetchImpl: fetchOk }), /already exists/);
   process.env["COVERAGE_GH_MODE"] = "exists";
-  process.env["COVERAGE_SECRET_NAME"] = "STFC_ACCOUNT_REFRESH_61690F065F04521CBA2CAE742A6BEC0DB2606A8E38A2FF74AEA5E1CB58D4E854";
+  process.env["COVERAGE_SECRET_NAME"] = refreshSecretName;
   await assertRejects(publishFromPage(browser as never, context as never, {
     async goto() {
       context.emit("request", {

@@ -1374,7 +1374,7 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
           const publicInfo = await lstat(publicBackupParent);
           assert.notEqual(publicInfo.mode & 0o077, 0);
         }
-        Object.defineProperty(process, "platform", { value: "linux" });
+        Object.defineProperty(process, "platform", { value: "linux", configurable: true });
         await assert.rejects(
           applyHistoricalMigrationRepository({
             ...base,
@@ -1384,7 +1384,7 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
           /owner-controlled private directory/,
         );
       } finally {
-        Object.defineProperty(process, "platform", { value: originalPlatform });
+        Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
         await rm(publicBackupParent, { recursive: true, force: true });
       }
 
@@ -2504,12 +2504,12 @@ describe("historical migration coverage gaps", { concurrency: 1 }, () => {
     try {
       const sourceDir = await writeTree(root, { "2026-06-02/capture.png": "png" });
       const plan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
-      Object.defineProperty(process, "platform", { value: "linux" });
+      Object.defineProperty(process, "platform", { value: "linux", configurable: true });
       try {
         const linuxPlan = await buildHistoricalMigrationPlan({ sourceDir, bucket: "stfc-game-state" });
         assert.equal(linuxPlan.files[0]?.sha256, plan.files[0]?.sha256);
       } finally {
-        Object.defineProperty(process, "platform", { value: originalPlatform });
+        Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
       }
       failDirectorySyncInside(sourceDir);
       try {
