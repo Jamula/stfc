@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { registerHooks } from "node:module";
@@ -198,11 +198,18 @@ describe("classifier tier-2 coverage", () => {
     globalState.__stfcTransformersPipeline = async () => {
       await mkdir(path.dirname(weightPath), { recursive: true });
       await writeFile(weightPath, bytes);
-      await chmod(weightPath, 0o444);
       return async () => ({ labels: ["tip"], scores: [0.9] });
     };
-    const mismatch = await createTier2Classifier({ modelConfigPath: configPath });
+    let unlinkAttempts = 0;
+    const mismatch = await createTier2Classifier({
+      modelConfigPath: configPath,
+      unlinkWeight: async () => {
+        unlinkAttempts += 1;
+        throw Object.assign(new Error("unlink denied"), { code: "EPERM" });
+      },
+    });
     await assert.rejects(mismatch.load(), ClassifierIntegrityError);
+    assert.equal(unlinkAttempts, 1);
   });
 
   it("routes heuristic fall-through through an injected tier-2 classifier", async () => {

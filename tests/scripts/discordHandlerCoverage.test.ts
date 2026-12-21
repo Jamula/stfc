@@ -1,6 +1,6 @@
 import { after, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -40,48 +40,80 @@ function installPublishedCli(bin: string): void {
   const gitExe = cliPath(bin, "git");
   const ghExe = cliPath(bin, "gh");
   if (existsSync(gitExe) && existsSync(ghExe)) return;
-  const src = path.join(fakeBin(), "src");
-  mkdirSync(src, { recursive: true });
-  writeFileSync(path.join(src, "FakeCli.csproj"), [
-    "<Project Sdk=\"Microsoft.NET.Sdk\">",
-    "  <PropertyGroup>",
-    "    <OutputType>Exe</OutputType>",
-    "    <TargetFramework>net10.0</TargetFramework>",
-    "    <ImplicitUsings>enable</ImplicitUsings>",
-    "    <Nullable>enable</Nullable>",
-    "  </PropertyGroup>",
-    "</Project>",
+  mkdirSync(bin, { recursive: true });
+  if (process.platform === "win32") {
+    installWindowsCli(bin, gitExe);
+  } else {
+    installNodeCli(bin, gitExe, "git");
+    installNodeCli(bin, ghExe, "gh");
+  }
+  if (process.platform === "win32") return;
+  chmodSync(gitExe, 0o755);
+  chmodSync(ghExe, 0o755);
+}
+
+function installNodeCli(bin: string, destination: string, role: "git" | "gh"): void {
+  const script = path.join(bin, "fake-cli.js");
+  if (!existsSync(script)) {
+    writeFileSync(script, [
+      "const role = String(process.env.FAKE_ROLE || \"\").toLowerCase();",
+      "function finish() {",
+      "  process.stderr.write(\"fake-cli\\n\");",
+      "  if (process.env.FAKE_CLI_EXIT === \"1\") {",
+      "    process.stderr.write(\"fake failure\\n\");",
+      "    process.exit(1);",
+      "  }",
+      "  process.stdout.write(role === \"gh\" ? \"{}\\n\" : \"abc123\\n\");",
+      "  process.exit(0);",
+      "}",
+      "if (role === \"git\") {",
+      "  process.stdin.on(\"data\", function () {});",
+      "  process.stdin.on(\"end\", finish);",
+      "} else {",
+      "  finish();",
+      "}",
+      "",
+    ].join("\n"));
+  }
+  writeFileSync(destination, [
+    "#!/bin/sh",
+    `export FAKE_ROLE=${role}`,
+    `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"`,
     "",
   ].join("\n"));
-  writeFileSync(path.join(src, "Program.cs"), [
+}
+
+function installWindowsCli(bin: string, gitExe: string): void {
+  const source = path.join(bin, "FakeCli.cs");
+  writeFileSync(source, [
+    "using System;",
     "using System.IO;",
-    "string invoked = Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? Environment.GetCommandLineArgs()[0]).ToLowerInvariant();",
-    "if (invoked == \"git\")",
-    "{",
-    "    using Stream input = Console.OpenStandardInput();",
-    "    input.CopyTo(Stream.Null);",
+    "class Program {",
+    "  static int Main() {",
+    "    string invoked = Path.GetFileNameWithoutExtension(Environment.GetCommandLineArgs()[0]).ToLowerInvariant();",
+    "    if (invoked == \"git\") {",
+    "      using (Stream input = Console.OpenStandardInput()) input.CopyTo(Stream.Null);",
+    "    }",
+    "    Console.Error.WriteLine(\"fake-cli\");",
+    "    if (Environment.GetEnvironmentVariable(\"FAKE_CLI_EXIT\") == \"1\") {",
+    "      Console.Error.WriteLine(\"fake failure\");",
+    "      return 1;",
+    "    }",
+    "    Console.Out.WriteLine(invoked == \"gh\" ? \"{}\" : \"abc123\");",
+    "    return 0;",
+    "  }",
     "}",
-    "Console.Error.WriteLine(\"fake-cli\");",
-    "if (Environment.GetEnvironmentVariable(\"FAKE_CLI_EXIT\") == \"1\")",
-    "{",
-    "    Console.Error.WriteLine(\"fake failure\");",
-    "    return 1;",
-    "}",
-    "Console.Out.WriteLine(invoked == \"gh\" ? \"{}\" : \"abc123\");",
-    "return 0;",
     "",
   ].join("\n"));
-  execFileSync("dotnet", ["publish", src, "-c", "Release", "-o", bin, "--nologo"], { stdio: "inherit" });
-  const published = cliPath(bin, "FakeCli");
-  if (!existsSync(published)) {
-    throw new Error(`dotnet publish did not produce ${published}`);
+  const compiler = path.join(process.env.WINDIR ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+  if (!existsSync(compiler)) {
+    throw new Error("Windows fake CLI needs the built-in Framework csc.exe, not the .NET SDK");
   }
-  copyFileSync(published, gitExe);
-  copyFileSync(published, ghExe);
-  if (cliSuffix === "") {
-    chmodSync(gitExe, 0o755);
-    chmodSync(ghExe, 0o755);
+  const compiled = spawnSync(compiler, ["/nologo", `/out:${gitExe}`, source], { encoding: "utf8" });
+  if (compiled.status !== 0) {
+    throw new Error(compiled.stdout || compiled.stderr || "csc failed");
   }
+  copyFileSync(gitExe, path.join(bin, "gh.exe"));
 }
 
 function makeStdout() {

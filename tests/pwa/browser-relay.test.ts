@@ -1,6 +1,6 @@
 import { describe, it, mock } from "node:test";
 import assert from "node:assert/strict";
-import type { Server } from "node:http";
+import { ServerResponse, type Server } from "node:http";
 import { request as httpRequest } from "node:http";
 import { LoginSessionError, type LoginSessionManager } from "../../pwa-browser/src/login-sessions.js";
 import { createBrowserRelayServer } from "../../pwa-browser/src/server.js";
@@ -179,11 +179,28 @@ describe("browser relay server", () => {
   });
 
   it("skips a late write when the response is already closed", async () => {
+    let entered!: () => void;
+    const cancelEntered = new Promise<void>((resolve) => { entered = resolve; });
+    let releaseCancel!: () => void;
+    const cancelReleased = new Promise<void>((resolve) => { releaseCancel = resolve; });
+    let finished!: () => void;
+    const handlerFinished = new Promise<void>((resolve) => { finished = resolve; });
+    const writes: number[] = [];
+    const originalWriteHead = ServerResponse.prototype.writeHead;
+    ServerResponse.prototype.writeHead = function (this: ServerResponse, statusCode: number, ...rest: unknown[]) {
+      writes.push(statusCode);
+      return originalWriteHead.apply(this, [statusCode, ...rest] as Parameters<ServerResponse["writeHead"]>);
+    } as ServerResponse["writeHead"];
     const server = createBrowserRelayServer(service({
-      cancel: (_id) => new Promise((resolve) => {
-        setTimeout(() => resolve(), 50);
-      }),
+      cancel: async () => {
+        entered();
+        await cancelReleased;
+        queueMicrotask(finished);
+      },
     }), SECRET);
+    const socketClosed = new Promise<void>((resolve) => {
+      server.on("connection", (socket) => socket.on("close", () => resolve()));
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     const address = server.address();
     assert.ok(address && typeof address !== "string");
@@ -199,16 +216,27 @@ describe("browser relay server", () => {
         "Content-Length": Buffer.byteLength(payload),
       },
     });
+    req.on("error", () => {});
     req.end(payload);
-    req.on("response", (res) => {
-      res.resume();
-      req.destroy();
-    });
-    await new Promise((resolve) => setTimeout(resolve, 80));
     try {
+      await cancelEntered;
+      const closed = new Promise<void>((resolve) => req.on("close", () => resolve()));
+      req.destroy();
+      await closed;
+      await socketClosed;
+      assert.equal(req.destroyed, true);
+      releaseCancel();
+      await handlerFinished;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.equal(writes.length, 0);
       assert.equal((await fetch(`http://127.0.0.1:${address.port}/healthz`)).status, 200);
     } finally {
-      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+      ServerResponse.prototype.writeHead = originalWriteHead;
+      server.closeAllConnections();
+      await Promise.race([
+        new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve())),
+        new Promise<void>((resolve) => setTimeout(resolve, 500)),
+      ]);
     }
   });
 });
