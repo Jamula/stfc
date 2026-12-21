@@ -104,6 +104,26 @@ describe("check-api-auth CI gate", () => {
     );
   });
 
+  it("scans parser edge cases and the default api directory", () => {
+    const result = runGate(join(FIXTURES, "parserEdges"));
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stderr, /noMention\.ts/);
+    assert.match(result.stderr, /missing requireAllowedUser\/requireOwner import/);
+    assert.match(result.stderr, /emptyHandler\.ts/);
+    assert.match(result.stderr, /handler body is empty/);
+    assert.doesNotMatch(result.stderr, /richHandler\.ts/);
+
+    const defaultDir = spawnSync("node", [SCRIPT], { encoding: "utf-8", cwd: REPO_ROOT });
+    assert.equal(defaultDir.status, 0, defaultDir.stderr);
+    assert.match(defaultDir.stdout, /handler\(s\) checked/);
+
+    const missingValue = spawnSync("node", [SCRIPT, "--api-dir"], {
+      encoding: "utf-8",
+      cwd: REPO_ROOT,
+    });
+    assert.equal(missingValue.status, 0, missingValue.stderr);
+  });
+
   it("exits 0 when the auth guard is the first statement INSIDE a leading try block", () => {
     // The canonical pattern from the swa-auth-shape-review skill wraps the
     // handler body in `try { requireAllowedUser(req); … } catch (e) { errorResponse(e) }`.

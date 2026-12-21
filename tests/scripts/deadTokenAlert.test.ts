@@ -714,3 +714,141 @@ describe("dead-token-alert — resolve", () => {
     assert.equal(calls.length, 1);
   });
 });
+
+describe("dead-token-alert — source, label, and lookup edges", () => {
+  it("rejects unknown sources and selects higher-priority or default labels", () => {
+    assert.throws(() => describeAccountTokenSource("blob"), /unknown account-token source: blob/);
+    assert.match(describeAccountTokenSource("azure"), /Azure Blob/);
+    assert.match(describeAccountTokenSource("secret"), /STFC_ACCOUNTS/);
+
+    assert.throws(() => selectAlertIssues({}, { title: TITLE }), /issue list must be an array/);
+    assert.throws(() => selectAlertIssues([], { title: "" }), /non-empty title/);
+
+    const selected = selectAlertIssues(
+      [
+        { number: 4, title: TITLE, labels: ["bug", "priority:p0"] },
+        { number: 2, title: TITLE, labels: ["bug", "priority:p1"] },
+        { number: 8, title: TITLE, labels: ["bug", "priority:p3"] },
+        { number: 3, title: TITLE, labels: "bug" },
+        null,
+      ],
+      { title: TITLE, requiredLabels: ["bug", "priority:p1"] },
+    );
+    assert.deepEqual(selected.map((item) => item.number), [2, 4]);
+
+    const defaults = selectAlertIssues(
+      [{ number: 9, title: TITLE, labels: [{ name: "bug" }] }],
+      { title: TITLE },
+    );
+    assert.equal(defaults[0]?.number, 9);
+  });
+
+  it("parses string lookup results and reports non-Error close failures", () => {
+    const logs = recorder();
+    const found = findAlertIssue({
+      title: TITLE,
+      requiredLabels: ["bug"],
+      listIssues: () => JSON.stringify([{ number: 7, title: TITLE, labels: [{ name: "bug" }] }]),
+      log: logs.log,
+    });
+    assert.equal(found.number, 7);
+
+    const failed = resolveDeadTokenAlert({
+      title: TITLE,
+      requiredLabels: ["bug"],
+      resolutionComment: "closed after refresh",
+      listIssues: () => [{ number: 7, title: TITLE, labels: [{ name: "bug" }] }],
+      closeIssue: () => {
+        throw "close failed";
+      },
+      log: logs.log,
+    });
+    assert.equal(failed.status, "close-failed");
+    assert.match(logs.lines.join("\n"), /close failed/);
+
+    assert.throws(
+      () => resolveDeadTokenAlert({
+        title: TITLE,
+        requiredLabels: ["bug"],
+        tokenSource: "blob",
+        listIssues: () => [],
+        closeIssue: () => {},
+        log: () => {},
+      }),
+      /unknown account-token source: blob/,
+    );
+
+    const blank = closeRecorder();
+    const closed = resolveDeadTokenAlert({
+      title: TITLE,
+      requiredLabels: ["bug"],
+      tokenSource: "  ",
+      runUrl: "https://example.com/run/1",
+      listIssues: () => [{ number: 7, title: TITLE, labels: [{ name: "bug" }] }],
+      closeIssue: blank.closeIssue,
+      log: () => {},
+    });
+    assert.equal(closed.status, "closed");
+    assert.match(blank.calls[0]?.comment ?? "", /Token accepted again as of https:\/\/example.com\/run\/1/);
+  });
+
+  it("describes the selected account-token source from the CLI", () => {
+    const described = spawnSync(process.execPath, [ALERT_SCRIPT, "describe-source"], {
+      encoding: "utf8",
+      env: { ...process.env, TOKEN_SOURCE: "azure" },
+    });
+    assert.equal(described.status, 0, described.stderr);
+    assert.match(described.stdout, /Azure Blob/);
+
+    const missing = spawnSync(process.execPath, [ALERT_SCRIPT, "describe-source"], {
+      encoding: "utf8",
+      env: { ...process.env, TOKEN_SOURCE: "   " },
+    });
+    assert.equal(missing.status, 1);
+    assert.match(missing.stderr, /TOKEN_SOURCE is required/);
+
+    const usage = spawnSync(process.execPath, [ALERT_SCRIPT, "nope"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        LEGACY_TITLE: "  legacy alert  ",
+        REQUIRED_LABELS: " bug , , priority:p1 ",
+      },
+    });
+    assert.equal(usage.status, 1);
+    assert.match(usage.stderr, /usage: dead-token-alert.ts/);
+
+    const blankEnv = spawnSync(process.execPath, [ALERT_SCRIPT, "nope"], {
+      encoding: "utf8",
+      env: { ...process.env, LEGACY_TITLE: "   ", REQUIRED_LABELS: "   " },
+    });
+    assert.equal(blankEnv.status, 1);
+  });
+
+  it("uses lookup and resolve defaults when optional hooks are omitted", () => {
+    const logs: string[] = [];
+    const originalError = console.error;
+    console.error = (line?: unknown) => {
+      logs.push(String(line));
+    };
+    try {
+      const none = resolveDeadTokenAlert({
+        title: TITLE,
+        listIssues: () => [],
+      });
+      assert.equal(none.status, "none");
+      assert.match(logs.join("\n"), /nothing to resolve/);
+    } finally {
+      console.error = originalError;
+    }
+
+    assert.throws(
+      () => findAlertIssue({
+        title: TITLE,
+        listIssues: () => null as unknown as string,
+        log: () => {},
+      }),
+      /expected a JSON array/,
+    );
+  });
+});

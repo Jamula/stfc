@@ -41,6 +41,11 @@ describe("legacy account-token migration validation", () => {
       [{ name: "main", token: TOKEN }, { name: "main", token: TOKEN }],
     ];
 
+    const missingPath = spawnSync(process.execPath, [SCRIPT], { encoding: "utf8" });
+    assert.equal(missingPath.status, 1);
+    assert.match(missingPath.stderr, /Account-token file path is required/);
+    assert.equal(missingPath.stdout, "");
+
     for (const value of invalid) {
       const result = validateMigrationData(value);
       assert.notEqual(result.status, 0);

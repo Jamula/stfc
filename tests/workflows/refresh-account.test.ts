@@ -185,6 +185,36 @@ describe("manual refresh inventory safety", () => {
     }
   });
 
+  it("accepts numeric account ids and rejects redirects, non-JSON, and malformed credentials", async () => {
+    const numeric = await verifiedIdentity(fresh, async () => new Response(
+      '{"payload":{"accountId":42}}',
+      { status: 200, headers: { "content-type": "application/json" } },
+    ));
+    assert.equal(numeric, "42");
+
+    await assert.rejects(verifiedIdentity(fresh, async () => new Response(
+      '{"payload":{"accountId":-1}}',
+      { status: 200, headers: { "content-type": "application/json" } },
+    )), /unavailable/);
+
+    await assert.rejects(verifiedIdentity("not-a-token", async () => {
+      throw new Error("must not fetch");
+    }), /Invalid credential shape/);
+
+    const redirected = new Response("{}", { status: 302, headers: { location: "https://example.invalid" } });
+    Object.defineProperty(redirected, "redirected", { value: true });
+    await assert.rejects(verifiedIdentity(fresh, async () => redirected), /Redirected/);
+
+    await assert.rejects(verifiedIdentity(fresh, async () => new Response("ok", {
+      status: 200,
+      headers: { "content-type": "text/plain" },
+    })), /Expected JSON/);
+
+    await assert.rejects(verifiedIdentity(fresh, async () => new Response("{}", {
+      status: 200,
+    })), /Expected JSON/);
+  });
+
   it("replaces exactly the verified identity, preserving labels and every other account", async () => {
     const refreshed = `${fresh.slice(0, -9)}newsignature`;
     const merged = await mergeRefreshedAccount(JSON.stringify(original), JSON.stringify({ token: refreshed }), reply);

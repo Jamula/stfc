@@ -44,4 +44,11 @@ describe("crew staleness", () => {
     assert.equal(result.days, 0);
     assert.match(result.message, /future/i);
   });
+
+  it("reports a roster inside the warn window as fresh", () => {
+    const result = evaluateStaleness(baseRoster, new Date("2026-05-06T00:00:00Z"));
+    assert.equal(result.level, "fresh");
+    assert.equal(result.days, 5);
+    assert.match(result.message, /fresh \(5d old; warn 7d \/ error 14d\)/);
+  });
 });

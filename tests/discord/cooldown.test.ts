@@ -225,6 +225,20 @@ describe("cooldown → state writer integration", () => {
   });
 });
 
+describe("isInCooldown invalid timestamps", () => {
+  it("treats an unparseable suppression timestamp as not cooling down", () => {
+    const map: CooldownMap = {
+      BADCODE: {
+        firstFailedAt: "2026-05-01T00:00:00Z",
+        lastFailedAt: "2026-05-01T00:00:00Z",
+        suppressedUntil: "not-a-date",
+        failureOutcomes: ["CODE_INVALID_OR_EXPIRED"],
+      },
+    };
+    assert.equal(isInCooldown(map, "BADCODE", new Date("2026-05-02T00:00:00Z")), false);
+  });
+});
+
 function entry(firstFailedAt: string, suppressedUntil: string): CooldownMap[string] {
   return {
     firstFailedAt,

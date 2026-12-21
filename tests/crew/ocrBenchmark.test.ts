@@ -1685,4 +1685,143 @@ describe("ocrBenchmark — scorer, diff metrics, guardrails, and #85 report (#85
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it("rejects incomplete CLI flags and builds local command adapters before a missing manifest fails", async () => {
+    const capture = () => {
+      const out: string[] = [];
+      const err: string[] = [];
+      return {
+        out,
+        err,
+        writer: {
+          stdout: (text: string) => out.push(text),
+          stderr: (text: string) => err.push(text),
+        },
+      };
+    };
+
+    const help = capture();
+    const helpRes = await runOcrBenchmarkCli(["-h", "--dir", "explicit-shots"], {
+      writer: help.writer,
+    });
+    assert.equal(helpRes.exitCode, 0);
+    assert.match(help.out.join(""), /--dry-run/);
+
+    const unknown = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--nope"], { repoRoot: REPO_ROOT, writer: unknown.writer })).exitCode,
+      2,
+    );
+    assert.match(unknown.err.join(""), /Unknown argument '--nope'/);
+
+    const missingValue = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--officers"], { repoRoot: REPO_ROOT, writer: missingValue.writer })).exitCode,
+      2,
+    );
+    assert.match(missingValue.err.join(""), /--officers requires a value/);
+
+    const blankNumber = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--vision-model-mb", ""], { repoRoot: REPO_ROOT, writer: blankNumber.writer })).exitCode,
+      2,
+    );
+    const negativeNumber = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--crop-model-mb", "-1"], { repoRoot: REPO_ROOT, writer: negativeNumber.writer })).exitCode,
+      2,
+    );
+    assert.match(negativeNumber.err.join(""), /non-negative/);
+
+    const highConfidence = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--confidence-threshold", "1.5"], { repoRoot: REPO_ROOT, writer: highConfidence.writer })).exitCode,
+      2,
+    );
+    assert.match(highConfidence.err.join(""), /between 0 and 1/);
+
+    const noAdapters = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--dir", "missing-shots"], { repoRoot: REPO_ROOT, writer: noAdapters.writer })).exitCode,
+      2,
+    );
+    assert.match(noAdapters.err.join(""), /No adapters configured/);
+
+    const cropMissingModel = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--crop-cmd", "node"], { repoRoot: REPO_ROOT, writer: cropMissingModel.writer })).exitCode,
+      2,
+    );
+    assert.match(cropMissingModel.err.join(""), /--crop-cmd requires --crop-model-mb/);
+
+    const visionMissingModel = capture();
+    assert.equal(
+      (await runOcrBenchmarkCli(["--vision-cmd", "node"], { repoRoot: REPO_ROOT, writer: visionMissingModel.writer })).exitCode,
+      2,
+    );
+    assert.match(visionMissingModel.err.join(""), /--vision-cmd requires --vision-model-mb/);
+
+    const dir = await fs.mkdtemp(path.join(tmpdir(), "stfc-ocr-cli-flags-"));
+    try {
+      const forced = capture();
+      assert.equal(
+        (await runOcrBenchmarkCli(["--init-template", dir], { repoRoot: REPO_ROOT, writer: forced.writer })).exitCode,
+        0,
+      );
+      const forcedAgain = capture();
+      assert.equal(
+        (await runOcrBenchmarkCli(["--init-template", dir, "--force"], {
+          repoRoot: REPO_ROOT,
+          writer: forcedAgain.writer,
+        })).exitCode,
+        0,
+        forcedAgain.err.join(""),
+      );
+
+      const missingOfficers = capture();
+      assert.equal(
+        (await runOcrBenchmarkCli(["--dry-run", "--officers", "missing-officers.json", "--confidence-threshold", "0"], {
+          repoRoot: REPO_ROOT,
+          cwd: dir,
+          writer: missingOfficers.writer,
+        })).exitCode,
+        1,
+      );
+
+      const commands = capture();
+      const commandRes = await runOcrBenchmarkCli(
+        [
+          "--dir",
+          dir,
+          "--crop-cmd",
+          process.execPath,
+          "--crop-arg",
+          "--version",
+          "--crop-model-mb",
+          "1",
+          "--crop-cold-start-seconds",
+          "0.5",
+          "--crop-review-seconds",
+          "2",
+          "--crop-cpu-only",
+          "--vision-cmd",
+          process.execPath,
+          "--vision-arg",
+          "--version",
+          "--vision-model-mb",
+          "2",
+          "--vision-cold-start-seconds",
+          "1",
+          "--vision-review-seconds",
+          "3",
+          "--vision-cpu-only",
+        ],
+        { repoRoot: REPO_ROOT, writer: commands.writer },
+      );
+      assert.equal(commandRes.exitCode, 1, commands.err.join(""));
+      assert.match(commands.err.join(""), /Missing screenshot file|manifest\.json|ENOENT/i);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

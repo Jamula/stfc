@@ -76,6 +76,9 @@ describe("readPromoCodes", () => {
         '{"private-cache-content"',
         '[]',
         '{"private-cache-content":{"first_seen_outcome":"CODE_REDEEMED"}}',
+        '{"":{"marked_dead_at":"2026-05-15T00:00:00.000Z","first_seen_outcome":"CODE_INVALID_OR_EXPIRED","accounts_tried":["main"]}}',
+        '{"CODE":null}',
+        '{"CODE":[]}',
       ]) {
         fs.writeFileSync(file, raw);
         await assert.rejects(readDeadCodes(file), (err: unknown) => {
