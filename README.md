@@ -312,6 +312,19 @@ npm test
 npm run typecheck
 ```
 
+The dashboard's Playwright test exercises real Chromium, including mobile and
+keyboard navigation. Install it with `npm run playwright:install`; the PR gate
+requires Chromium rather than skipping the browser test when it is missing.
+
+For an opt-in local Aspire dashboard, install the .NET 10 SDK and run
+`dotnet run --project dev/AppHost/AppHost.csproj` after `npm --prefix web ci`.
+The host starts only the Vite frontend; it does not start the Functions API,
+authenticate users, deploy anything, or redeem gifts. The Vite proxy still
+expects a separately started local API on port 7071. Local OpenTelemetry
+exports request counts and spans to the Aspire dashboard without request URLs,
+headers, or bodies; it is disabled by default outside this host. This does not enable
+production telemetry or populate the control panel's telemetry tab.
+
 To run skills locally against your own account, copy your `STFC_ACCOUNTS` JSON
 into a `.env` file in the repo root:
 

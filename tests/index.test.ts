@@ -2,6 +2,7 @@
 // suite means appending a single import line.
 //
 // Run with: npm test
+import "./web/telemetry.test.ts";
 import "./lib/jwt.test.ts";
 import "./workflows/refresh-account.test.ts";
 import "./lib/accounts.test.ts";

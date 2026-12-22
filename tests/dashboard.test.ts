@@ -783,7 +783,8 @@ describe("dashboard tab browser rendering", () => {
       } catch (error) {
         if (
           error instanceof Error &&
-          /Executable doesn't exist at .+/.test(error.message)
+          /Executable doesn't exist at .+/.test(error.message) &&
+          process.env.REQUIRE_PLAYWRIGHT !== "1"
         ) {
           t.skip("Chromium executable not installed");
           return;
@@ -897,6 +898,16 @@ describe("dashboard tab browser rendering", () => {
       };
 
       await waitForTabText("stfc-redeems-tab", "literal markdown");
+      assert.equal(await page.getByRole("tab", { name: "Redeems", selected: true }).count(), 1);
+      await page.setViewportSize({ width: 375, height: 812 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await page.getByRole("tab", { name: "Digests" }).focus();
+      await page.keyboard.press("Enter");
+      await waitForTabText("stfc-digests-tab", "No digests data available.");
+      assert.equal(await page.getByRole("tab", { name: "Digests", selected: true }).count(), 1);
+      await page.getByRole("tab", { name: "Redeems" }).click();
+      await waitForTabText("stfc-redeems-tab", "literal markdown");
+      await page.setViewportSize({ width: 1280, height: 720 });
       const redeemDom = await page.evaluate(() => {
         const root = document.querySelector("stfc-app")?.shadowRoot
           ?.querySelector("stfc-redeems-tab")?.shadowRoot;
@@ -955,7 +966,7 @@ describe("dashboard tab browser rendering", () => {
       await waitForTabText("stfc-discord-tab", "Redemption run accepted.");
       assert.equal(dispatchAttempts, 2, "redemption dispatch must use the mocked API route");
       assert.deepEqual(requests, [
-        "redeems", "digests", "telemetry", "crew", "runs",
+        "redeems", "digests", "redeems", "digests", "telemetry", "crew", "runs",
         "digests", "runs", "digests", "runs",
       ]);
     } finally {
