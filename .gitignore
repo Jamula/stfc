@@ -7,6 +7,8 @@ pnpm-debug.log*
 # Node
 node_modules
 dist
+dev/AppHost/bin/
+dev/AppHost/obj/
 
 # Local config
 .env

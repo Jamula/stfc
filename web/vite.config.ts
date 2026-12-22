@@ -2,6 +2,53 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import { metrics, SpanStatusCode, trace } from "@opentelemetry/api";
+import { NodeSDK } from "@opentelemetry/sdk-node";
+
+function localTelemetry(): Plugin {
+  let sdk: NodeSDK | undefined;
+  return {
+    name: "local-telemetry",
+    apply: "serve",
+    configureServer(server) {
+      if (process.env.STFC_LOCAL_OTEL !== "1") return;
+      if (!process.env.OTEL_EXPORTER_OTLP_ENDPOINT) {
+        throw new Error("STFC_LOCAL_OTEL requires OTEL_EXPORTER_OTLP_ENDPOINT");
+      }
+      sdk = new NodeSDK();
+      sdk.start();
+      const tracer = trace.getTracer("stfc-web-dev");
+      const requests = metrics.getMeter("stfc-web-dev").createCounter("stfc.web.requests");
+      server.middlewares.use((request, response, next) => {
+        const method = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(request.method ?? "")
+          ? request.method!
+          : "OTHER";
+        const span = tracer.startSpan("web.request", { attributes: { "http.request.method": method } });
+        let ended = false;
+        const finish = () => {
+          if (ended) return;
+          ended = true;
+          if (response.writableFinished) {
+            const status = response.statusCode;
+            span.setAttribute("http.response.status_code", status);
+            if (status >= 500) span.setStatus({ code: SpanStatusCode.ERROR });
+            requests.add(1, { "http.request.method": method, "http.response.status_code": status });
+          } else {
+            span.setStatus({ code: SpanStatusCode.ERROR });
+            requests.add(1, { "http.request.method": method });
+          }
+          span.end();
+        };
+        response.once("finish", finish);
+        response.once("close", finish);
+        next();
+      });
+      server.httpServer?.once("close", () => {
+        void sdk?.shutdown().catch((error: unknown) => console.error("OpenTelemetry shutdown failed:", error));
+      });
+    },
+  };
+}
 
 function publishDocumentation(): Plugin {
   const docsRoot = fileURLToPath(new URL("../docs/", import.meta.url));
@@ -55,7 +102,7 @@ const apiProxy = {
 
 export default defineConfig({
   base: "/",
-  plugins: [publishDocumentation()],
+  plugins: [localTelemetry(), publishDocumentation()],
   server: { proxy: apiProxy },
   preview: { proxy: apiProxy },
   build: {

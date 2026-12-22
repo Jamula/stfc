@@ -31,7 +31,7 @@ jobs:
   test-gate:
     name: npm test (required)
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -48,6 +48,10 @@ jobs:
             worker/package-lock.json
             pwa-browser/package-lock.json
             pwa-token-api/package-lock.json
+
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1  # v5
+        with:
+          dotnet-version: 10.0.x
 
       - name: Scan changed artifacts for secrets
         env:
@@ -70,9 +74,15 @@ jobs:
       - run: npm ci
         working-directory: pwa-token-api
 
+      - run: npx playwright install --with-deps chromium
+
       - run: npm run typecheck
 
+      - run: dotnet build dev/AppHost/AppHost.csproj --nologo
+
       - run: npm test
+        env:
+          REQUIRE_PLAYWRIGHT: "1"
 
       - run: npm run typecheck
         working-directory: pwa-browser

@@ -621,6 +621,25 @@ describe("workflow consolidation", () => {
       "root checks must run after root npm ci",
     );
 
+    const chromiumInstallIndex = steps.findIndex(
+      (step) => step.run?.trim() === "npx playwright install --with-deps chromium",
+    );
+    assert.ok(
+      chromiumInstallIndex > rootInstallIndex && chromiumInstallIndex < rootTestIndex,
+      "the required gate must install Chromium before running dashboard tests",
+    );
+    assert.equal(steps[rootTestIndex]?.env?.REQUIRE_PLAYWRIGHT, "1",
+      "the required gate must fail rather than skip when Chromium is missing");
+
+    const dotnetSetupIndex = steps.findIndex(
+      (step) => step.uses?.startsWith("actions/setup-dotnet@") && step.with?.["dotnet-version"] === "10.0.x",
+    );
+    const appHostBuildIndex = steps.findIndex(
+      (step) => step.run?.trim() === "dotnet build dev/AppHost/AppHost.csproj --nologo",
+    );
+    assert.ok(dotnetSetupIndex >= 0 && appHostBuildIndex > dotnetSetupIndex,
+      "the required gate must build the AppHost with the .NET 10 SDK installed");
+
     const apiInstallIndex = steps.findIndex(
       (step) =>
         step.run?.trim() === "npm ci" &&
