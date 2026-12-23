@@ -7,6 +7,7 @@ inserted at the top**, so the most recent run is always visible first.
 
 | Date (UTC) | Time (UTC) | Account | Gifts claimed |
 | --- | --- | --- | --- |
+| 2026-12-23 | 10:53 | main | 10 Min Free Chest |
 | 2026-12-23 | 03:37 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-22 | 23:35 | main | 4 Hr Free Chest, 10 Min Free Chest |
 | 2026-12-22 | 18:44 | main | Daily Mission Key Drop, 22, 4 Hr Free Chest, Gowron Copy, 10 Min Free Chest, Gowron Copy |
